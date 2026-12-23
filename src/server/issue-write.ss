@@ -103,13 +103,14 @@
               (else (run! "UPDATE notification SET updated_unix = ? WHERE id = ?" (now) (id-of old))))))))
      to)))
 
-;; an entry of the dashboard, for who did it and who watches. kind: a number of Forgejo's ActionType
-(def (feed! u repo pull? kind content comment)
+(def (everyone-watching repo) (map (cut hash-ref <> 'user_id) (rows "SELECT user_id FROM watch WHERE repo_id = ?" (id-of repo))))
+;; an entry of the dashboard, for who did it and who watches. kind: a number of Forgejo's ActionType; pull?: 'code for a push
+(def (feed! u repo pull? kind content comment (ref ""))
   (let* ((me (id-of u)) (owner (user-by-id (hash-ref repo 'owner_id))) (away (who-blocked u)) (at (now))
-         (add (lambda (id) (insert! "action" 'user_id id 'op_type kind 'act_user_id me 'repo_id (id-of repo) 'comment_id comment 'ref_name "" 'is_private (if (on? (hash-ref repo 'is_private)) 1 0) 'content content 'created_unix at))))
+         (add (lambda (id) (insert! "action" 'user_id id 'op_type kind 'act_user_id me 'repo_id (id-of repo) 'comment_id comment 'ref_name ref 'is_private (if (on? (hash-ref repo 'is_private)) 1 0) 'content content 'created_unix at))))
     (add me)
     (when (and owner (eqv? (hash-ref owner 'type) 1) (not (eqv? me (id-of owner)))) (add (id-of owner)))
-    (for-each (lambda (id) (let (w (and (not (eqv? id me)) (not (memv id away)) (user-by-id id))) (when (and w (may-read? w repo pull?)) (add id)))) (watchers repo pull?))))
+    (for-each (lambda (id) (let (w (and (not (eqv? id me)) (not (memv id away)) (user-by-id id))) (when (and w (if (eq? pull? 'code) (can? (mode-of w (id-of repo)) repo 1 1) (may-read? w repo pull?))) (add id)))) (if (eq? pull? 'code) (everyone-watching repo) (watchers repo pull?)))))
 (def (feed-text i s) (go-json [(number->string (hash-ref i 'index)) s]))
 (def (abridged s)
   (let (line (let (n (string-index s #\newline)) (if n (substring s 0 n) s)))

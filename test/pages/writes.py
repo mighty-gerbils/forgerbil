@@ -56,29 +56,42 @@ STEPS = [
 ]
 PAGES = [f"{T}/issues/{n}" for n in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 35, 36, 37)] + [f"{T}/pulls/{n}" for n in (30, 31, 32)] + [T + "/issues", T + "/issues?state=closed", T + "/pulls", "/", T + "/issues/new", T + "/issues/new?milestone=1&title=a&body=b"] + [T + x for x in ("/labels", "/labels?sort=mostissues", "/milestones", "/milestones?state=closed", "/milestones?q=first&sort=name", "/milestones/new", "/milestones/3/edit", "/milestones/99/edit", "/milestone/1", "/milestone/1?state=closed", "/milestone/3", "/milestone/99")] + ["/drew/sample/labels", "/drew/diffs/labels", "/drew/markdown/labels", "/drew/markdown/milestones"]
 TABLES = "issue comment issue_user issue_label issue_assignees issue_watch reaction label milestone notification action repository issue_content_history review issue_index issue_dependency pull_request".split()
+ANY_ORDER = False; IGNORED = (); BY_ID = "issue comment label milestone repository pull_request review".split()
+LABEL = lambda folder, text: text          # another test's way to name what differs by its nature
+FOLDER = {REF: "ref-copy", OURS: "copy"}
 def rows(folder, table):
     # through podman: the files belong to the container's users
     out = subprocess.run(["podman", "unshare", "sqlite3", "-json", f"{SCRATCH}/{folder}/data/forgejo.db", f"SELECT * FROM `{table}`"], capture_output=True, text=True, check=True).stdout
-    keep = table in ("issue", "comment", "label", "milestone", "repository", "pull_request", "review"); l = []
+    keep = table in BY_ID; l = []
     for r in json.loads(out or "[]"):
+        for k in IGNORED: r.pop(k, None)
+        if r.get("has_merged"): r.pop("status", None)      # whatever the last look at it said
         for k in list(r):
             if k.endswith("_unix") and r[k] and k != "deadline_unix": r[k] = "a time" if r[k] < START else "now"
+        if r.get("commit_time", 0) >= START: r["commit_time"] = "now"
         if "created" in r: r["created"] = "now" if r["created"] > START * 10**9 else "a time"
         if not keep: r.pop("id", None)
-        l.append(json.dumps(r, sort_keys=True))
+        l.append(LABEL(folder, json.dumps(r, sort_keys=True)))
     return l if keep else sorted(l)
 norm = lambda b: re.sub(r"localhost:301[789]", "HOST", re.sub(r'datetime=\\?"[^"]*"|\\?"[^"]*">now|content="\d{4}-\d\d-\d\dT[^"]*"', "", b.decode("utf8", "replace")))
-def main():
+def answers(base, o, steps):                # what one server says to each; a step may also be a function of its address
+    cs = {}; out = []
+    for step in steps:
+        if callable(step): out.append(step(base)); continue
+        who, method, path, fields, kind = step; fields = {k: v(base) if callable(v) else v for k, v in fields.items()} if fields else fields
+        st, ct, loc, body = send(o[base, who], base, method, path.replace("{c}", cs.get("c", "0")), fields, kind); body = norm(body); m = re.search(r"issuecomment-(\d+)", body)
+        if m: cs.setdefault("c", m[1])
+        out.append((st, ct.split(";")[0] if ct else ct, loc, "(a page)" if "<!DOCTYPE" in body else body.strip()))
+    return out
+def main(STEPS=STEPS, TABLES=TABLES, PAGES=PAGES, before=lambda: None):
     global START
-    START = int(time.time()); bad = 0; o = {(b, u): signed(b, u) if u else urllib.request.build_opener(Stay()) for b in (REF, OURS) for u in (D, R, N)}; cs = {}
-    for i, (who, method, path, fields, kind) in enumerate(STEPS):
-        a = []
-        for b in (REF, OURS):
-            st, ct, loc, body = send(o[b, who], b, method, path.replace("{c}", cs.get(b, "0")), fields, kind); body = norm(body)
-            m = re.search(r"issuecomment-(\d+)", body)
-            if m and b not in cs: cs[b] = m[1]
-            a.append((st, ct.split(";")[0] if ct else ct, loc, "(a page)" if "<!DOCTYPE" in body else body.strip()))
-        same = a[0] == a[1] or (a[0][0] >= 400 and a[1][0] >= 400 and "json" not in str(a[0][1])) or ("/markup" in path and a[0][3] == a[1][3]); bad += not same
+    from concurrent.futures import ThreadPoolExecutor
+    START = int(time.time()); bad = 0; o = {(b, u): signed(b, u) if u else urllib.request.build_opener(Stay()) for b in (REF, OURS) for u in (D, R, N)}; before()
+    with ThreadPoolExecutor(2) as pool: said = list(pool.map(lambda b: answers(b, o, STEPS), (REF, OURS)))
+    for step, *a in zip(STEPS, *said):
+        who, method, path, fields, kind = (step.__doc__, "", "", "", "") if callable(step) else step
+        a = [tuple(LABEL(FOLDER[b], x) if isinstance(x, str) else x for x in v) for b, v in zip((REF, OURS), a)]
+        same = a[0] == a[1] or (not callable(step) and a[0][0] >= 400 and a[1][0] >= 400 and "json" not in str(a[0][1])) or ("/markup" in path and a[0][3] == a[1][3]); bad += not same
         if not same or "-v" in sys.argv: print("same" if same else "DIFF", f"{who} {method} {path} {str(fields)[:90]}\n    ref  {str(a[0])[:700]}" + ("" if same else f"\n    ours {str(a[1])[:700]}"))
     time.sleep(2)
     for b in (REF, OURS): compare.fetch(o[b, D], b, "/drew/sample/labels")   # takes the last note ("deleted"), if there still is one
@@ -88,7 +101,7 @@ def main():
         x, y = rows("ref-copy", t), rows("copy", t)
         if x == y: continue
         bad += 1; print("DIFF table", t, len(x), len(y)); shown = 0
-        if t in ("issue", "comment", "label", "milestone", "repository", "pull_request", "review"):
+        if t in BY_ID:
             X, Y = ({json.loads(r)["id"]: json.loads(r) for r in l} for l in (x, y))
             for k in sorted(set(X) | set(Y)):
                 p, q = X.get(k), Y.get(k)
@@ -97,8 +110,9 @@ def main():
             for l, n in ((sorted(set(x) - set(y)), "ref "), (sorted(set(y) - set(x)), "ours")): [print("   ", n, r[:420]) for r in l[:5]]
     import difflib
     for p in PAGES:
-        a, b = (compare.fetch(o[x, D], x, p) for x in (REF, OURS)); clean = lambda r: [re.sub(r"localhost:301[789]|\d\d:\d\d:\d\d", "HOST", re.sub(r'(datetime|title)="[^"]*\d\d:\d\d[^"]*"', "", x)) for x in compare.pieces(r[1], r[2])]
-        d = [l for l in difflib.unified_diff(clean(a), clean(b), "ref", "ours", lineterm="", n=0)] if a[0] == b[0] else [f"{a[0]} {b[0]}"]
+        a, b = (compare.fetch(o[x, D], x, p) for x in (REF, OURS)); clean = lambda r, base: [re.sub(r"localhost:301[789]|\d\d:\d\d:\d\d", "HOST", re.sub(r'(datetime|title)="[^"]*\d\d:\d\d[^"]*"', "", LABEL(FOLDER[base], x))) for x in compare.pieces(r[1], r[2])]
+        if ANY_ORDER and a[0] == b[0] and sorted(clean(a, REF)) == sorted(clean(b, OURS)): continue
+        d = [l for l in difflib.unified_diff(clean(a, REF), clean(b, OURS), "ref", "ours", lineterm="", n=0)] if a[0] == b[0] else [f"{a[0]} {b[0]}"]
         if d: bad += 1; print("DIFF page", p); [print("   ", l[:260]) for l in d[:14]]
     print(f"{len(STEPS)} steps, {len(TABLES)} tables, {len(PAGES)} pages: {bad} differ"); return bad > 0
-sys.exit(main())
+if __name__ == "__main__": sys.exit(main())

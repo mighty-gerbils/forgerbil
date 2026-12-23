@@ -1,7 +1,7 @@
 ;;; repo.ss: a repository's code pages, and git over HTTP.
 (import :std/error :std/io :std/net/http/server :std/string/misc :std/encoding/zlib :std/crypto/digest :std/text/pregexp
         "../template/value" "settings" "locale" "helpers" "db" "model" "git" "web" "language" "markup" "odd")
-(export with-repo assign-repo! reference-names no-such-page repo-page git-request define-repo-page! assign-ref! resolve ref-commit known-commit commit-object author first-line take lines-of raw-file)
+(export after-push follower with-repo assign-repo! reference-names no-such-page repo-page git-request define-repo-page! assign-ref! resolve ref-commit known-commit commit-object author first-line take lines-of raw-file)
 
 ;; the pages other modules serve below a repository: the first name after it => (rq repo o mode directory refs home rest)
 (def repo-pages (make-hash-table-string))
@@ -218,7 +218,8 @@
                      (u8vector-append (string->utf8 (string-append (pad (number->string (+ 4 (string-length first)) 16) 4 #f #t) first "0000")) out))
         (begin (log-line "git " service ": " errors) (plain 500 "git failed\n"))))))
 
-(def (serve rq (req : Request) (res : ResponseHandler) repo doer service push?)
+(def follower (make-parameter void))       ; (doer repo the-refs-before): pushes.ss
+(def (serve rq (req : Request) (res : ResponseHandler) repo doer service push? (before (if push? (all-refs (repo-path repo)) [])))
   (using (writer (res.begin! (status-code->status 200) (append [(cons "Content-Type" (string-append "application/x-" service "-result")) '("Transfer-Encoding" . "chunked")] no-cache)) : BufferedWriter)
     (let-values (((code errors)
                   (run-git (repo-path repo) [(substring service 4 (string-length service)) "--stateless-rpc" "."]
@@ -229,7 +230,7 @@
                            (lambda (out) (drain out (lambda (b n) (writer.write b 0 n) (writer.flush))))
                            env: (protocol rq))))
       (unless (eqv? code 0) (log-line "git " service " in " (repo-path repo) ": " errors))
-      (when push? (after-push repo doer))
+      (when push? (after-push repo doer) ((follower) doer repo before))
       (writer.close))))
 
 ;; what Forgejo's hook records of the branches: which there are, and where they point
@@ -247,6 +248,6 @@
                  ((or (on? (hash-ref old 'is_deleted)) (not (equal? (hash-ref old 'commit_id) cid)))
                   (run! "UPDATE branch SET commit_id = ?, commit_message = ?, pusher_id = ?, is_deleted = 0, deleted_by_id = 0, deleted_unix = 0, commit_time = ?, updated_unix = ? WHERE id = ?" cid (first-line (commit-message c)) (hash-ref doer 'id) (commit-committer-time c) now (hash-ref old 'id)))))))
           commits)
-         (for-each (lambda (r) (unless (member (hash-ref r 'name) names) (run! "UPDATE branch SET is_deleted = 1, deleted_by_id = ?, deleted_unix = ? WHERE id = ?" (hash-ref doer 'id) now (hash-ref r 'id))))
+         (for-each (lambda (r) (unless (member (hash-ref r 'name) names) (run! "UPDATE branch SET is_deleted = 1, deleted_by_id = ?, deleted_unix = ?, updated_unix = ? WHERE id = ?" (hash-ref doer 'id) now now (hash-ref r 'id))))
                    (rows "SELECT id, name FROM branch WHERE repo_id = ? AND is_deleted = 0" id))
          (run! "UPDATE repository SET is_empty = ?, updated_unix = ? WHERE id = ?" (if (null? names) 1 0) now id))))))

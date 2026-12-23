@@ -1,0 +1,303 @@
+;;; merges.ss: opening pull requests from a comparison of branches, merging them, and what else changes them
+;;; (routers/web/repo/compare.go, pull.go, services/pull/merge*.go, update*.go). A merge is made of git's objects in the
+;;; repository itself, without a checkout, and only then the branch moves: when it moved in between, nothing happened.
+;;; Protected branches: their rules aren't ported, so nothing here changes a repository that has some.
+(import :std/io :std/net/http/server :std/string/misc :std/text/pregexp
+        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "web" "repo" "markup" "commits" "issues" "issue-view" "issue-write" "issue-forms" "pulls" "pushes")
+(export)
+
+(def merging (make-mutex 'merging))         ; one at a time
+
+;;; git's objects
+
+;; what a git command says that reads input; #f when it refuses
+(def (git-fed directory arguments input env)
+  (let (out (u8vector))
+    (let-values (((code _) (run-git directory arguments (lambda ((stdin : Writer)) (let (b (if (string? input) (string->utf8 input) input)) (stdin.write b 0 (u8vector-length b)))) (lambda (r) (set! out (all-of r))) env: env)))
+      (and (eqv? code 0) (text-of out)))))
+;; (name . address) as a commit has them
+(def (identity u) (let (m (pregexp-match "^(.*) <([^<>]*)>$" (signature u))) (cons (cadr m) (caddr m))))
+(def (commit! directory tree parents message author committer) ; => the new commit's id
+  (let* ((at (string-append (number->string (now)) " +0000")) (clean (git-fed directory ["stripspace"] message []))
+         (id (git-fed directory (append ["commit-tree" tree] (append-map* (lambda (p) ["-p" p]) parents) ["-F" "-"]) (or clean message)
+                      [(string-append "GIT_AUTHOR_NAME=" (car author)) (string-append "GIT_AUTHOR_EMAIL=" (cdr author)) (string-append "GIT_AUTHOR_DATE=" at) (string-append "GIT_COMMITTER_NAME=" (car committer)) (string-append "GIT_COMMITTER_EMAIL=" (cdr committer)) (string-append "GIT_COMMITTER_DATE=" at)])))
+    (let (id (and id (string-trim id))) (if (object-id? id) id (error "git could not make a commit")))))
+(def (tree-of directory id) (commit-tree (read-commit directory id)))
+(def (append-map* f l) (apply append (map f l)))
+
+;; the commits of head that base hasn't, put on top of base one after another. A commit keeps all it says (also what this
+;; server doesn't know, as jj's change-id) but its signature. What base has already under another id is left out. => (values id #f), or (values #f [the commit in conflict, git's words])
+(def (replayed directory base head committer)
+  (let loop ((l (filter object-id? (string-split (or (git-text directory "rev-list" "--reverse" "--topo-order" "--no-merges" "--cherry-pick" "--right-only" (string-append base "..." head) "--") "") #\newline))) (onto base))
+    (if (null? l) (values onto #f)
+      (let* ((c (read-commit directory (car l))) (parent (if (pair? (commit-parents c)) (car (commit-parents c)) #f)))
+        (let-values (((tree files words) (if parent (merged-tree directory onto (car l) parent) (merged-tree directory onto (car l)))))
+          (cond
+           ((not tree) (values #f [(car l) words]))
+           ((string=? tree (tree-of directory onto)) (loop (cdr l) onto))  ; it's there already
+           (else (loop (cdr l) (rewritten! directory (car l) tree onto committer)))))))))
+(def (rewritten! directory id tree parent committer)
+  (let* ((b (git-bytes directory "cat-file" "commit" id)) (end (let loop ((i 0)) (if (and (= 10 (u8vector-ref b i)) (= 10 (u8vector-ref b (+ i 1)))) i (loop (+ i 1)))))
+         (lines (let loop ((i 0) (start 0) (out [])) (cond ((= i end) (reverse (cons (subu8vector b start i) out))) ((= 10 (u8vector-ref b i)) (loop (+ i 1) (+ i 1) (cons (subu8vector b start i) out))) (else (loop (+ i 1) start out)))))
+         (starts? (lambda (l word) (let (w (string->utf8 word)) (and (>= (u8vector-length l) (u8vector-length w)) (equal? (subu8vector l 0 (u8vector-length w)) w)))))
+         (kept (let loop ((l lines) (dropping? #f) (out []))
+                 (cond ((null? l) (reverse out)) ((starts? (car l) " ") (loop (cdr l) dropping? (if dropping? out (cons (car l) out))))
+                       ((ormap (lambda (w) (starts? (car l) w)) '("tree " "parent " "gpgsig" "mergetag ")) (loop (cdr l) #t out))
+                       ((starts? (car l) "committer ") (loop (cdr l) #f (cons (string->utf8 (string-append "committer " (car committer) " <" (cdr committer) "> " (number->string (now)) " +0000")) out)))
+                       (else (loop (cdr l) #f (cons (car l) out))))))
+         (line (lambda (l) (u8vector-append l (u8vector 10)))) (new (apply u8vector-append (append (map line (append [(string->utf8 (string-append "tree " tree)) (string->utf8 (string-append "parent " parent))] kept)) [(subu8vector b (+ end 1) (u8vector-length b))])))
+         (made (git-fed directory ["hash-object" "-t" "commit" "-w" "--stdin"] new [])) (made (and made (string-trim made))))
+    (if (object-id? made) made (error "git could not rewrite a commit" id))))
+
+;; => (values the commit the branch moves to, #f), or (values #f, why not)
+(def (merged directory style base head message u poster)
+  (let* ((me (identity u)) (joined (lambda (parents author head) (let-values (((tree files words) (merged-tree directory base head))) (if tree (values (commit! directory tree parents message author me) #f) (values #f [#f words]))))))
+    (cond
+     ((string=? style "merge") (joined [base head] me head))
+     ((string=? style "squash") (joined [base] (squash-author directory base head poster u) head))
+     ((string=? style "fast-forward-only") (if (equal? (merge-base directory base head) base) (values head #f) (values #f 'diverged)))
+     (else
+      (let-values (((id why) (if (equal? (merge-base directory base head) base) (values head #f) (replayed directory base head me))))
+        (cond ((not id) (values #f why)) ((string=? style "rebase") (values id #f)) (else (values (commit! directory (tree-of directory id) [base id] message me me) #f))))))))
+;; whoever opened the pull request, under the name of their own commits in it if there are any
+(def (squash-author directory base head poster u)
+  (let (ids (commits-between directory base head))
+    (load-commits! directory ids)
+    (let (c (and poster (ormap (lambda (id) (let* ((c (read-commit directory id)) (a (user-of-email (commit-author-email c)))) (and a (eqv? (id-of a) (id-of poster)) c))) ids)))
+      (cond (c (cons (commit-author-name c) (commit-author-email c))) (else (identity (or poster u)))))))
+
+(def (move-branch! u repo branch old new)   ; new #f: gone. => did it
+  (let* ((directory (repo-path repo)) (ref (string-append "refs/heads/" branch)))
+    (and (if new (git-text directory "update-ref" ref new old) (git-text directory "update-ref" "-d" ref old))
+         (begin (after-push repo u) (later (lambda () (pushed! u repo [[ref old new]]))) #t))))
+
+;;; Merging
+
+(def (with-details rq key summary words)
+  (fragment rq "base/alert_details" (go-map 'Message key 'Summary summary 'Details (string-append* (map (lambda (l) (string-append (html-text l) "<br>")) (string-split words #\newline))))))
+(def (string-append* l) (apply string-append l))
+(def (conflict! rq why)
+  (flash! rq "error"
+          (if (car why) (with-details rq (tr "repo.pulls.rebase_conflict" (car why)) (tr "repo.pulls.rebase_conflict_summary") (cadr why))
+            (with-details rq (tr "repo.pulls.merge_conflict") (tr "repo.pulls.merge_conflict_summary") (cadr why)))))
+(def (merge-form rq u repo o mode directory i form rest)
+  (with-lock merging
+    (lambda ()
+      (let* ((i (issue-by-id (id-of i))) (pr (row "SELECT * FROM pull_request WHERE issue_id = ?" (id-of i))) (config (unit-config repo 3)) (style (form-value form "do")) (known (find (lambda (s) (string=? (cdr s) style)) styles))
+             (branch (text (hash-ref pr 'base_branch))) (base (branch-commit directory branch)) (head (commit-id directory (head-ref pr))) (home (branch-commit directory (text (hash-ref repo 'default_branch)))) (link (link-to-issue repo i)) (status (hash-ref pr 'status))
+             (expected (form-value form "head_commit_id")) (noted (lambda (key) (flash! rq "error" (tr-text key)) (go-to link))))
+        (cond
+         ((pair? rest) (not-found rq))
+         ((on? (hash-ref pr 'has_merged)) (json-error "repo.pulls.has_merged")) ((closed? i) (json-error "repo.pulls.is_closed")) ((not (may-merge? u pr)) (json-error "repo.pulls.update_not_allowed"))
+         ((string=? style "manually-merged") (plain 501 "Marking a pull request as merged by hand is not ported yet.\n")) ((yes? (form-value form "merge_when_checks_succeed")) (plain 501 "Merging later is not ported yet.\n"))
+         ((work-in-progress (text (hash-ref i 'name))) (json-error "repo.pulls.no_merge_wip")) ((or (not (memv status '(2 5))) (not base) (not head)) (json-error "repo.pulls.no_merge_not_ready"))
+         ((open-dependencies? repo i) (json-error "repo.issues.dependency.pr_close_blocked")) ((blocked-here? u repo i) (json-error "repo.pulls.blocked_by_user"))
+         ((or (not known) (not (style-allowed? config (car known)))) (json-error "repo.pulls.invalid_merge_option"))
+         ((and (string=? style "rebase") home (ormap (lambda (folder) (entry-at directory home [folder "default_merge_message" "REBASE_TEMPLATE.md"])) '(".forgejo" ".gitea"))) (plain 501 "A template for the message of rebased commits is not ported yet.\n"))
+         ((and (not (string=? expected "")) (not (string=? expected head))) (noted "repo.pulls.head_out_of_date"))
+         (else
+          (let-values (((title _) (merge-message repo i pr directory home style)))
+            (let* ((given (string-trim (form-value form "merge_title_field"))) (more (string-trim (form-value form "merge_message_field"))) (message (string-append (if (string=? given "") title given) (if (string=? more "") "" (string-append "\n\n" more)))))
+              (let-values (((new why) (merged directory style base head message u (user-by-id (hash-ref i 'poster_id)))))
+                (cond
+                 ((eq? why 'diverged) (json-error "repo.pulls.no_merge_not_ready")) ((not new) (conflict! rq why) (go-to link))
+                 ((not (git-text directory "update-ref" (string-append "refs/heads/" branch) new base)) (noted "repo.pulls.merge_out_of_date"))
+                 (else
+                  (in-transaction (lambda () (now-merged! u repo i pr new base head directory)))
+                  (after-push repo u) (later (lambda () (pushed! u repo [[(string-append "refs/heads/" branch) base new]])))
+                  (when (yes? (form-value form "delete_branch_after_merge")) (delete-merged-branch! rq u repo i pr))
+                  (go-to link))))))))))))
+(def (now-merged! u repo i pr new base head directory)
+  (run! "UPDATE issue SET is_closed = 1, closed_unix = ? WHERE id = ?" (now) (id-of i)) (count-labels! (id-of i)) (count-milestone! (hash-ref i 'milestone_id))
+  (add-comment! u repo i 28)
+  (run! "UPDATE pull_request SET has_merged = 1, merged_commit_id = ?, merger_id = ?, merged_unix = ?, conflicted_files = '[]' WHERE id = ?" new (id-of u) (now) (id-of pr))
+  (run! "DELETE FROM pull_auto_merge WHERE pull_id = ?" (id-of pr))
+  (stop-watch! u repo i)
+  (feed! u repo #t 11 (feed-text i (text (hash-ref i 'name))) 0) (notify! u repo i 0)
+  ;; what it said it closes or opens
+  (let (l (foldl (lambda (c out) (cons (cons (hash-ref c 'issue_id) (hash-ref c 'ref_action)) (filter (lambda (p) (not (eqv? (car p) (hash-ref c 'issue_id)))) out))) []
+                 (rows "SELECT issue_id, ref_action FROM comment WHERE ref_repo_id = ? AND ref_issue_id = ? AND ref_action IN (1, 2) ORDER BY id" (id-of repo) (id-of i))))
+    (for-each (lambda (p) (let (other (issue-by-id (car p))) (when other (set-closed! u (repo-by-id (hash-ref other 'repo_id)) other (eqv? (cdr p) 1))))) (reverse l))))
+
+;;; The branch it came from
+
+(def (other-pulls? pr) (pair? (filter (lambda (p) (not (eqv? (id-of p) (id-of pr)))) (open-pulls "head" (hash-ref pr 'head_repo_id) (text (hash-ref pr 'head_branch))))))
+;; => #t, or why not: 'default, 'protected, 'gone
+(def (delete-branch! u repo branch)
+  (let (old (branch-commit (repo-path repo) branch))
+    (cond ((string=? branch (text (hash-ref repo 'default_branch))) 'default) ((protected? (id-of repo)) 'protected) ((not old) 'gone) ((move-branch! u repo branch old #f) #t) (else 'gone))))
+(def (retarget-others! u pr)                ; pull requests for that branch are now for the one it went into
+  (when (and (setting-on? "repository.pull-request.RETARGET_CHILDREN_ON_MERGE" #t) (eqv? (hash-ref pr 'head_repo_id) (hash-ref pr 'base_repo_id)))
+    (for-each (lambda (other) (set-target! u other (text (hash-ref pr 'base_branch)))) (open-pulls "base" (hash-ref pr 'head_repo_id) (text (hash-ref pr 'head_branch))))))
+(def (branch-deleted! u repo i pr) (in-transaction (lambda () (add-comment! u repo i 11 'old_ref (text (hash-ref pr 'head_branch))))))
+(def (delete-merged-branch! rq u repo i pr)
+  (let ((head (repo-by-id (hash-ref pr 'head_repo_id))) (failed (lambda (why) (flash! rq "error" (tr-text (string-append "repo.pulls.delete_after_merge.head_branch." why))))))
+    (when (and head (not (other-pulls? pr)))
+      (if (not (may-write-code? u (id-of head))) (failed "insufficient_branch")
+        (begin
+          (retarget-others! u pr)
+          (case (delete-branch! u head (text (hash-ref pr 'head_branch))) ((#t) (branch-deleted! u repo i pr)) ((default) (failed "is_default")) ((protected) (failed "is_protected")) (else (void))))))))
+(def (cleanup-form rq u repo o mode directory i form rest)
+  (let* ((pr (row "SELECT * FROM pull_request WHERE issue_id = ?" (id-of i))) (head (repo-by-id (hash-ref pr 'head_repo_id))) (branch (text (hash-ref pr 'head_branch))))
+    (if (or (pair? rest) (not (or (on? (hash-ref pr 'has_merged)) (closed? i))) (not head) (pair? (open-pulls "head" (id-of head) branch)) (not (may-write-code? u (id-of head)))) (not-found rq)
+      (let* ((at (branch-commit (repo-path head) branch)) (name (string-append (hash-ref head 'owner_name) "/" branch)) (full (string-append (hash-ref head 'owner_name) "/" (hash-ref head 'name) ":" branch)))
+        (cond
+         ((not at) (flash! rq "error" (safe-text (tr "repo.branch.deletion_failed" name))))
+         ((not (equal? at (commit-id directory (head-ref pr)))) (flash! rq "error" (safe-text (tr "repo.branch.delete_branch_has_new_commits" name))))
+         (else
+          (retarget-others! u pr)
+          (if (eq? #t (delete-branch! u head branch)) (begin (branch-deleted! u repo i pr) (flash! rq "success" (safe-text (tr "repo.branch.deletion_success" full))))
+            (flash! rq "error" (safe-text (tr "repo.branch.deletion_failed" full))))))
+        (go-to (link-to-issue repo i))))))
+
+;;; Another branch to merge into. => #t, or why not: 'closed 'merged 'equal 'gone, or the pull request that is there already
+
+(def (set-target! u pr branch)
+  (let* ((i (issue-by-id (hash-ref pr 'issue_id))) (repo (repo-by-id (hash-ref pr 'base_repo_id))) (directory (repo-path repo)) (old (text (hash-ref pr 'base_branch))) (new (branch-commit directory branch))
+         (there (find (lambda (p) (and (eqv? (hash-ref p 'base_repo_id) (id-of repo)) (string=? branch (text (hash-ref p 'base_branch))))) (open-pulls "head" (hash-ref pr 'head_repo_id) (text (hash-ref pr 'head_branch))))))
+    (cond
+     ((string=? old branch) #t) ((on? (hash-ref pr 'has_merged)) 'merged) ((closed? i) 'closed) ((not new) 'gone) ((equal? new (commit-id directory (head-ref pr))) 'equal) (there there)
+     (else
+      (in-transaction (lambda () (run! "UPDATE pull_request SET base_branch = ? WHERE id = ? AND has_merged = 0" branch (id-of pr)) (add-comment! u repo i 25 'old_ref old 'new_ref branch)))
+      (look-at-pull! (pull-row (id-of pr))) #t))))
+(def (target-form rq u repo o mode directory rest form)
+  (let* ((i (and (= (length rest) 2) (string=? (cadr rest) "target_branch") (pregexp-match "^[1-9][0-9]{0,14}$" (car rest)) (issue-row repo (string->number (car rest))))) (branch (string-trim (form-value form "target_branch"))))
+    (cond
+     ((not (and i (pull? i) (can? mode repo 3 1))) (not-found rq)) ((not (or (mine? u i) (write? mode repo i))) (forbidden)) ((string=? branch "") (plain 204 ""))
+     (else
+      (let* ((r (set-target! u (row "SELECT * FROM pull_request WHERE issue_id = ?" (id-of i)) branch)) (failed (lambda (status words (why words)) (flash! rq "error" words) (json-answer status (go-map 'error why 'user_error words)))))
+        (case r
+          ((#t) (json-answer 200 (go-map 'base_branch branch))) ((closed) (failed 409 (tr-text "repo.pulls.is_closed"))) ((merged) (failed 409 (tr-text "repo.pulls.has_merged"))) ((equal) (failed 400 (tr-text "repo.pulls.nothing_to_compare"))) ((gone) (not-found rq))
+          (else (failed 409 (safe-text (tr "repo.pulls.has_pull_request" (string-append (repo-link repo) "/pulls/" (number->string (hash-ref r 'index))) (string-append (hash-ref repo 'owner_name) "/" (hash-ref repo 'name)) (hash-ref r 'index)))
+                        (let (n (lambda (k) (number->string (hash-ref r k)))) (string-append "pull request already exists for these targets [id: " (n 'id) ", issue_id: " (n 'issue_id) ", head_repo_id: " (n 'head_repo_id) ", base_repo_id: " (n 'base_repo_id) ", head_branch: " (text (hash-ref r 'head_branch)) ", base_branch: " (text (hash-ref r 'base_branch)) "]"))))))))))
+
+;;; The branch brought up to date with the one it is for
+
+(def (update-form rq u repo o mode directory i form rest)
+  (with-lock merging
+    (lambda ()
+      (let* ((pr (row "SELECT * FROM pull_request WHERE issue_id = ?" (id-of i))) (head-repo (repo-by-id (hash-ref pr 'head_repo_id))) (style (let (s (query rq "style")) (if (string=? s "") (form-value form "style") s))) (rebase? (string=? style "rebase"))
+             (branch (text (hash-ref pr 'head_branch))) (base-branch (text (hash-ref pr 'base_branch))) (there (and head-repo (repo-path head-repo))) (old (and there (branch-commit there branch))) (back (lambda () (redirect (link-to-issue repo i)))) (failed (lambda (words) (flash! rq "error" words) (back))))
+        (cond
+         ((or (pair? rest) (closed? i) (on? (hash-ref pr 'has_merged)) (not head-repo) (not old)) (not-found rq))
+         ((or (not (may-write-code? u (id-of head-repo))) (protected? (id-of head-repo)) (and rebase? (not (config-on? (unit-config head-repo 3) 'AllowRebaseUpdate #t)))) (failed (tr-text "repo.pulls.update_not_allowed")))
+         (else
+          (let (base (branch-commit directory base-branch))
+            (cond
+             ((or (not base) (not (or (eqv? (id-of repo) (id-of head-repo)) (git-text there "fetch" "--no-tags" "--no-write-fetch-head" "--quiet" "--end-of-options" directory (string-append "refs/heads/" base-branch))))) (not-found rq))
+             ((equal? (merge-base there base old) base) (failed (string-append "HeadBranch of PR " (number->string (hash-ref pr 'index)) " is up to date: pull request is up to date")))
+             (else
+              (let-values (((new why) (if rebase? (replayed there base old (identity u)) (merged there "merge" old base (string-append "Merge branch '" base-branch "' into " branch) u #f))))
+                (cond ((not new) (conflict! rq why) (back)) ((not (move-branch! u head-repo branch old new)) (failed (tr-text "repo.pulls.merge_out_of_date"))) (else (flash! rq "success" (tr-text "repo.pulls.update_branch_success")) (back)))))))))))))
+
+;;; Opened again. => #t, or an answer
+
+(reopen-pull
+ (lambda (u repo i directory)
+   (let* ((pr (row "SELECT * FROM pull_request WHERE issue_id = ?" (id-of i))) (head (repo-by-id (hash-ref pr 'head_repo_id))) (branch (text (hash-ref pr 'head_branch))) (base-branch (text (hash-ref pr 'base_branch)))
+          (there (find (lambda (p) (and (eqv? (hash-ref p 'base_repo_id) (id-of repo)) (string=? base-branch (text (hash-ref p 'base_branch))))) (open-pulls "head" (hash-ref pr 'head_repo_id) branch))))
+     (cond
+      ((not (branch-commit directory base-branch)) (json-error "repo.pulls.reopen_failed.base_branch")) ((not (and head (branch-commit (repo-path head) branch))) (json-error "repo.pulls.reopen_failed.head_branch"))
+      (there (json-error "repo.pulls.open_unmerged_pull_exists" (hash-ref there 'index)))
+      (else (being-looked-at! pr) (later (lambda () (bring-head! pr) (look-at-pull! (pull-row (id-of pr)) #f))) #t)))))
+(after-delete (lambda (directory i) (when (pull? i) (git-text directory "update-ref" "-d" (string-append "refs/pull/" (number->string (hash-ref i 'index)) "/head")))))
+
+;;; A comparison: /compare/base...head, base..head, base...owner:head, base...owner/repository:head, or only the head
+
+(defstruct compared (base-name head-name direct? same? head-repo base head base-kind head-kind kind) final: #t) ; base, head: commits; kinds: branch, tag or commit; kind: #f, "diff" or "patch"
+(def (compare-names repo s)                 ; => (values base head direct?)
+  (let* ((home (text (hash-ref repo 'default_branch))) (at (lambda (mark) (text-at s mark))) (dots (at "...")))
+    (cond ((string=? s "") (values home home #f)) (dots (values (substring s 0 dots) (substring s (+ dots 3) (string-length s)) #f))
+          ((at "..") => (lambda (i) (values (substring s 0 i) (substring s (+ i 2) (string-length s)) #t))) (else (values home s #f)))))
+(def (named-commit directory name)          ; => (values id kind) or #f twice
+  (let ((branch (branch-commit directory name)) (tag (and (ref-name? name) (commit-id directory (string-append "refs/tags/" name)))))
+    (cond (branch (values branch 'branch)) (tag (values tag 'tag)) ((pregexp-match "^[0-9a-f]{4,64}$" name) (let (id (commit-id directory name)) (values id (and id 'commit)))) (else (values #f #f)))))
+(def (fork-of owner-id repo) (row "SELECT * FROM repository WHERE owner_id = ? AND ((fork_id = ? AND is_fork = 1) OR id = ? OR (fork_id > 0 AND is_fork = 1 AND fork_id = ?)) AND id <> ? LIMIT 1" owner-id (id-of repo) (or (hash-ref repo 'fork_id) 0) (or (hash-ref repo 'fork_id) 0) (id-of repo)))
+(def (compared-in repo s u)                 ; #f: nothing there, or not for u
+  (let*-values (((base-name head-name direct?) (compare-names repo s)) ((kind) (cond ((string-suffix? ".diff" head-name) "diff") ((string-suffix? ".patch" head-name) "patch") (else #f))) ((head-name) (if kind (substring head-name 0 (- (string-length head-name) (string-length kind) 1)) head-name)))
+    (let* ((colon (string-index head-name #\:)) (whose (and colon (string-split (substring head-name 0 colon) #\/))) (branch (if colon (substring head-name (+ colon 1) (string-length head-name)) head-name)) (owner (and whose (pair? whose) (user-by-name (car whose))))
+           (head-repo (cond ((not colon) repo) ((not owner) #f) ((= (length whose) 2) (repo-by-name owner (cadr whose))) ((not (= (length whose) 1)) #f) ((eqv? (id-of owner) (hash-ref repo 'owner_id)) repo) (else (fork-of (id-of owner) repo)))))
+      (and head-repo (not (string-index branch #\:)) (or (eqv? (id-of head-repo) (id-of repo)) (can? (if u (mode-of u (id-of head-repo)) (access-mode #f (user-by-id (hash-ref head-repo 'owner_id)) head-repo)) head-repo 1 1))
+           (let-values (((base base-kind) (named-commit (repo-path repo) base-name)) ((head head-kind) (named-commit (repo-path head-repo) branch)))
+             (and base head (make-compared base-name branch direct? (eqv? (id-of head-repo) (id-of repo)) head-repo base head base-kind head-kind kind)))))))
+;; both repositories' objects, for a comparison across two
+(def (with-both c repo thunk) (if (compared-same? c) (thunk) (parameterize ((more-environment [(string-append "GIT_ALTERNATE_OBJECT_DIRECTORIES=" (repo-path repo) "/objects")])) (thunk))))
+(def (pull-between c repo) (find (lambda (p) (and (eqv? (hash-ref p 'base_repo_id) (id-of repo)) (string=? (compared-base-name c) (text (hash-ref p 'base_branch))))) (open-pulls "head" (id-of (compared-head-repo c)) (compared-head-name c))))
+(def (branches-of repo) (branch-names (all-refs (repo-path repo)) (text (hash-ref repo 'default_branch))))
+(def (tags-of repo) (map (cut hash-ref <> 'tag_name) (rows "SELECT tag_name FROM release WHERE repo_id = ? AND sha1 <> '' ORDER BY created_unix DESC" (id-of repo))))
+
+(define-repo-page! "compare"
+  (lambda (rq repo o mode directory refs home rest)
+    (let* ((u (rq-user rq)) (c (and (can? mode repo 1 1) (compared-in repo (joined rest "/") u))))
+      (if (not c) (not-found rq)
+        (let* ((there (repo-path (compared-head-repo c))) (base (compared-base c)) (head (compared-head c)))
+          (with-both c repo
+            (lambda ()
+              (let* ((from (if (compared-direct? c) base (or (merge-base there base head) base))) (pull? (and (not (compared-direct? c)) (eq? (compared-base-kind c) 'branch) (eq? (compared-head-kind c) 'branch))))
+                (if (compared-kind c)
+                  (let (a (git-answer rq there (if (string=? (compared-kind c) "diff") ["diff" "--no-ext-diff" "--no-textconv" "-M" base head] ["format-patch" "--no-ext-diff" "--no-signature" "--stdout" (string-append head "..." base)])))
+                    (let (body (answer-body a)) (make-answer (answer-status a) (answer-headers a) (if (procedure? body) (lambda (req res) (with-both c repo (lambda () (body req res)))) body))))
+                  (comparison rq u repo o mode directory refs c there from head pull?)))))))))) 
+(def (comparison rq u repo o mode directory refs c there from head pull?)
+  (let* ((head-repo (compared-head-repo c)) (head-owner (user-by-id (hash-ref head-repo 'owner_id))) (head-object (if (compared-same? c) o (repo-object head-repo head-owner (repo-units head-repo)))) (direct? (compared-direct? c)) (separator (if direct? ".." "...")) (kind (lambda (k of) (eq? (of c) k)))
+         (tag (and (kind 'tag compared-head-kind) (git-text there "rev-parse" "--verify" "--quiet" "--end-of-options" (string-append "refs/tags/" (compared-head-name c))))) (head* (if tag (string-trim tag) head)) (nothing? (or (string=? head* (compared-base c)) (and (not direct?) (string=? head* from)))) (empty? (and nothing? pull? (not (and (string=? (compared-base-name c) (compared-head-name c)) (compared-same? c))) (not (config-on? (unit-config repo 3) 'AutodetectManualMerge #f))))
+         (commits (if nothing? [] (commits-between there from head))) (one (and (= (length commits) 1) (read-commit there (car commits)))) (words (and one (string-trim (commit-message one)))) (n (and words (string-index words #\newline)))
+         (title (cond ((not one) (compared-head-name c)) (else (string-trim (first-line words))))) (body (if n (substring words (+ n 1) (string-length words)) "")) (there-is (and pull? (pull-between c repo))))
+    (set-view! rq)
+    (put! rq 'IsPull #t 'PageIsComparePull pull? 'DirectComparison direct? 'CompareSeparator separator 'OtherCompareSeparator (if direct? "..." "..") 'BaseName (hash-ref repo 'owner_name) 'BaseBranch (compared-base-name c) 'HeadBranch (compared-head-name c) 'HeadUser (user-object head-owner) 'HeadRepo head-object 'BaseCompareRepo o
+      'BaseIsCommit (kind 'commit compared-base-kind) 'BaseIsBranch (kind 'branch compared-base-kind) 'BaseIsTag (kind 'tag compared-base-kind) 'HeadIsCommit (kind 'commit compared-head-kind) 'HeadIsBranch (kind 'branch compared-head-kind) 'HeadIsTag (kind 'tag compared-head-kind)
+      'PullRequestWorkInProgressPrefixes (map string-trim (string-split (setting "repository.pull-request.WORK_IN_PROGRESS_PREFIXES" "WIP:,[WIP]") #\,)) 'CommitRepoLink (repo-link head-repo) 'AfterCommitID head 'BeforeCommitID from
+      'PullRequestCtx (new-object 'PullRequestContext 'BaseRepo o 'SameRepo (compared-same? c) 'Allowed (and u #t) 'HeadInfoSubURL ""))
+    (if nothing? (put! rq 'IsNothingToCompare #t 'AllowEmptyPr empty?)
+      (begin
+        (assign-diff! rq repo there from head)
+        (let (link (lambda (kind id) (string-append (repo-link head-repo) "/" kind "/commit/" id)))
+          (put! rq 'SourcePath (link "src" head) 'RawPath (link "raw" head) 'BeforeSourcePath (link "src" from) 'BeforeRawPath (link "raw" from) 'Commits (listed there commits) 'CommitCount (length commits) 'title title 'content body 'Username (hash-ref head-repo 'owner_name) 'Reponame (hash-ref head-repo 'name)))))
+    (cond
+     ((flag-of rq "file-only") (page rq 200 "repo/diff/box"))
+     (else
+      (put! rq 'Tags (tags-of repo) 'HeadBranches (branches-of head-repo) 'Branches (branches-of repo) 'HeadTags (tags-of head-repo))
+      (cond
+       (there-is (put! rq 'HasPullRequest #t 'PullRequest (let* ((i (issue-by-id (hash-ref there-is 'issue_id))) (issue (issue-object i repo o)) (p (field issue 'PullRequest []))) (set-field! p 'Issue issue) p)) (page rq 200 "repo/diff/compare"))
+       (else
+        (when (and pull? u (or (not nothing?) empty?)) (choices! rq u repo o mode directory refs #t []))
+        (let* ((short (lambda (id) (substring id 0 10))) (words (string-append (short from) separator (short (or tag head)))))
+          (put! rq 'Comparing words 'Title (string-append "Comparing " words)))
+        (upload-context! rq (repo-link repo))
+        (put! rq 'IsDiffCompare #t 'IsProjectsEnabled (can? mode repo 8 2) 'CanWriteToHeadRepo (and u (not (compared-same? c)) (can? (mode-of u (id-of head-repo)) head-repo 1 2)) 'HasIssuesOrPullsWritePermission (can? mode repo 3 2) 'AllowMaintainerEdit (config-on? (unit-config repo 3) 'DefaultAllowMaintainerEdit #f) 'TitleQuery (query rq "title") 'BodyQuery (query rq "body"))
+        (page rq 200 "repo/diff/compare")))))))
+
+;;; Opening one: the comparison's form
+
+(define-form! "compare"
+  (lambda (rq u repo o mode directory rest form)
+    (let* ((c (and (can? mode repo 1 1) (can? mode repo 3 1) (compared-in repo (joined rest "/") u))) (title (form-value form "title")) (write? (can? mode repo 3 2)) (chosen (lambda (name) (if write? (filter (lambda (n) (> n 0)) (map whole (string-split (form-value form name) #\,))) []))) (assignees (append (chosen "assignee_ids") (chosen "assignee_id"))))
+      (cond
+       ((not c) (not-found rq))
+       ((blank-text? title) (json-error "repo.issues.new.title_empty")) ((longer? title 255) (json-answer 400 (go-map 'errorMessage (string-append "form.Title" (tr-text "form.max_size_error" "255")) 'renderFormat "text")))
+       ((not (and (eq? (compared-base-kind c) 'branch) (eq? (compared-head-kind c) 'branch) (not (compared-direct? c)))) (plain 400 "A pull request is from a branch into a branch.\n"))
+       ((and (compared-same? c) (string=? (compared-base-name c) (compared-head-name c))) (json-error "repo.pulls.nothing_to_compare"))
+       ((pull-between c repo) (json-error "repo.pulls.open_unmerged_pull_exists" (hash-ref (pull-between c repo) 'index)))
+       ((not (andmap (cut assignable? repo <>) assignees)) (plain 400 "This user can't be assigned.\n")) ((blocked? u (hash-ref repo 'owner_id)) (json-error "repo.pulls.blocked_by_user"))
+       ((> (whole (form-value form "project_id")) 0) (plain 501 "Projects are not ported yet.\n"))
+       (else (go-to (link-to-issue repo (open-pull! u repo c title (form-value form "content") (chosen "label_ids") assignees (if write? (whole (form-value form "milestone_id")) 0) (yes? (form-value form "allow_maintainer_edit"))))))))))
+(def (open-pull! u repo c title content labels assignees milestone edit?)
+  (let* ((directory (repo-path repo)) (made #f)
+         (i (in-transaction
+             (lambda ()
+               (let (i (new-issue! u repo title content milestone labels assignees "" #t))
+                 (insert! "pull_request" 'type 0 'status 1 'conflicted_files "null" 'commits_ahead 0 'commits_behind 0 'changed_protected_files "null" 'issue_id (id-of i) 'index (hash-ref i 'index) 'head_repo_id (id-of (compared-head-repo c)) 'base_repo_id (id-of repo)
+                          'head_branch (compared-head-name c) 'base_branch (compared-base-name c) 'merge_base "" 'allow_maintainer_edit (if edit? 1 0) 'has_merged 0 'merged_commit_id "" 'merger_id 0 'merged_unix 0 'flow 0)
+                 (let* ((pr (row "SELECT * FROM pull_request WHERE issue_id = ?" (id-of i))) (head (bring-head! pr)))
+                   (unless head (error "the commits of a new pull request could not be brought here"))
+                   (look-at-pull! pr)
+                   (let (l (commits-between directory (or (merge-base directory (compared-base c) head) (compared-base c)) head))
+                     (when (pair? l) (push-comment! u repo i #f (reverse l)))))
+                 i)))))
+    (in-transaction (lambda () (announce-issue! u repo i)))
+    i))
+
+(define-long-action! "merge" merge-form)
+(define-long-action! "cleanup" cleanup-form)
+(define-long-action! "update" update-form)
+(define-form! "pull" target-form)

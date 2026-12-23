@@ -312,8 +312,9 @@
 
 (def (metas-names metas) (and (hash-table? metas) (hash-get metas 'names)))
 (def (message-html s names link)
-  (let (nodes (with-references s names (cons url-pattern link-patterns)))
-    (html->string (if link (map (lambda (n) (if (XMLText? n) (link-to link "default-link muted" [n]) n)) nodes) nodes))))
+  (let ((nodes (with-references s names (cons url-pattern link-patterns)))
+        (linked (lambda (n) (cond ((XMLText? n) (link-to link "default-link muted" [n])) ((equal? (and (element? n "span") (attribute n "class")) "issue-keyword") (element "span" (attributes n) [(link-to link "default-link muted" (XMLElement-children n))])) (else n)))))
+    (html->string (if link (map linked nodes) nodes))))
 (def (with-code s) (html (pregexp-replace* "`([^`]+)`" s "<code class=\"inline-code-block\">\\1</code>")))
 (def (head-of s) (let (i (string-index s #\newline)) (if i (substring s 0 i) s)))
 (define-helper! "RenderCommitMessage" (lambda (ctx message (metas #f)) (with-code (message-html (head-of (string-trim (go-text message))) (metas-names metas) #f))))

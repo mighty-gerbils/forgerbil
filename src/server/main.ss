@@ -1,6 +1,6 @@
 ;;; main.ss: Forgerbil's server. FORGERBIL_LISTEN (inet4:127.0.0.1:3018), FORGERBIL_CONFIG (Forgejo's app.ini), FORGERBIL_ASSETS.
 (import :std/error :std/interface :std/io :std/log :std/net/http/server :std/net/uri :std/string/misc :std/text/pregexp
-        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "repo" "commits" "issues" "issue-view" "pulls" "issue-forms" "issue-sets" "activity")
+        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "repo" "commits" "issues" "issue-view" "pulls" "issue-forms" "issue-sets" "pushes" "merges" "activity")
 (export main)
 
 (def (home rq)
@@ -92,6 +92,7 @@
   (let ((address (getenv "FORGERBIL_LISTEN" "inet4:127.0.0.1:3018")) (log (console-log-sink)))
     (using (log : LogSink) (log.set-level! WARN))
     (using (server (new-http-server (ServerConfig listen: [address] log: log max-request-line: 16384 max-headers: 65536 mux: (ServerMux (make-one-handler (new-closure-handler handle))))) : Server)
+      (look-again!)
       (server.start!)
       (log-line "forgerbil: listening on " address)
       (thread-sleep! +inf.0))))

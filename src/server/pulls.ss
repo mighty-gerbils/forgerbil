@@ -14,7 +14,11 @@
 (def (may-merge? doer pr) (and doer (may-write-code? doer (hash-ref pr 'base_repo_id)) (not (protected? (hash-ref pr 'base_repo_id)))))
 
 (def (head-ref pr) (string-append "refs/pull/" (number->string (hash-ref pr 'index)) "/head"))
-(def (branch-commit directory name) (commit-id directory (string-append "refs/heads/" name)))
+;; what git allows in a name, so that none is read as more than a name (main^, main:file, main@{1})
+(def (ref-name? s)
+  (and (not (string=? s "")) (not (text-at s "..")) (not (text-at s "@{"))
+       (let loop ((i 0)) (or (= i (string-length s)) (let (c (string-ref s i)) (and (char>? c #\space) (not (memv c '(#\^ #\~ #\: #\? #\* #\[ #\\ #\delete))) (loop (+ i 1))))))))
+(def (branch-commit directory name) (and (ref-name? name) (commit-id directory (string-append "refs/heads/" name))))
 (def (merge-base directory a b) (remembered [directory 'base a b] (lambda () (let (s (git-text directory "merge-base" "--" a b)) (and s (let (l (string-split s #\newline)) (and (pair? l) (object-id? (car l)) (car l))))))))
 (def (commits-between directory from to)
   (remembered [directory 'between from to] (lambda () (filter object-id? (string-split (or (git-text directory "log" "--format=%H" (string-append from ".." to) "--") "") #\newline)))))
@@ -108,7 +112,7 @@
 (def (pushed-commits! c directory)
   (let* ((t (with-catch (lambda (_) #f) (lambda () (string->json (field c 'Content []) (JSONReadOptions object-as-hash: #t))))) (get (lambda (k) (and (hash-table? t) (or (hash-get t k) (hash-get t (symbol->string k)))))) (ids (let (l (get 'commit_ids)) (if (list? l) (filter object-id? l) []))) (force? (eq? #t (get 'is_force_push))))
     (set-field! c 'IsForcePush force?)
-    (if (and force? (= (length ids) 2)) (begin (set-field! c 'OldCommit (car ids)) (set-field! c 'NewCommit (cadr ids)))
+    (if (and force? (= (length ids) 2)) (begin (set-field! c 'OldCommit (car ids)) (set-field! c 'NewCommit (cadr ids)) (set-field! c 'Commits (map (lambda (_) (new-object 'SignCommitWithStatuses 'Status (void) 'Statuses [])) ids)))
       (let (l (listed directory (filter (lambda (id) (commit-id directory id)) ids))) (set-field! c 'Commits l) (set-field! c 'CommitsNum (length l))))))
 
 (def (reviewers! rq repo i pr issue)

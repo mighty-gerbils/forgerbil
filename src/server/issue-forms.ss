@@ -31,6 +31,8 @@
 
 (def actions (make-hash-table-string))      ; name => (rq u repo o mode directory i form rest)
 (def (define-action! name handler) (hash-put! actions name handler))
+(def long-actions (make-hash-table-string)) ; the same for pull requests, but they make their transactions themselves: git works in between
+(def (define-long-action! name handler) (hash-put! long-actions name handler))
 (def (write? mode repo i) (can? mode repo (if (pull? i) 3 2) 2))
 (def (mine? u i) (eqv? (id-of u) (hash-ref i 'poster_id)))
 (def (link-to-issue repo i) (issue-link repo (hash-ref i 'index) (pull? i)))
@@ -242,6 +244,10 @@
       => (lambda (handler)
            (let (i (issue-row repo (string->number (car rest))))
              (if (and i (can? mode repo (if (pull? i) 3 2) 1)) (in-transaction (lambda () (handler rq u repo o mode directory i form (cddr rest)))) (not-found rq)))))
+     ((and at-pulls? (pair? (cdr rest)) (pregexp-match "^[1-9][0-9]{0,14}$" (car rest)) (hash-get long-actions (cadr rest)))
+      => (lambda (handler)
+           (let (i (issue-row repo (string->number (car rest))))
+             (if (and i (pull? i) (can? mode repo 3 1)) (begin (run! "UPDATE issue_user SET is_read = 1 WHERE uid = ? AND issue_id = ?" (id-of u) (id-of i)) (handler rq u repo o mode directory i form (cddr rest))) (not-found rq)))))
      (else (not-found rq)))))
 (define-form! "issues" (issue-form #f))
 (define-form! "pulls" (issue-form #t))
@@ -250,3 +256,5 @@
   (lambda (rq u repo o mode directory rest form)
     (let ((s (form-value form "text")) (mode (form-value form "mode")))
       (cond ((pair? rest) (not-found rq)) ((member mode '("comment" "gfm" "markdown" "")) (html-answer (go-text (marked s rq (and (string=? mode "comment") (reference-names repo u directory)))))) (else (plain 501 "Previews of files are not ported yet.\n"))))))
+
+(define-helper! "ExecuteTemplate" (lambda (ctx name data) (html (render templates name data ctx))))
