@@ -78,6 +78,7 @@
             (let (e (and type (pair? names) (entry-at directory id names)))
               (if (and e (equal? (entry-type e) "blob")) (raw-file directory e) (not-found rq)))))
          ((and home (hash-get repo-pages (car rest))) => (lambda (handler) (handler rq repo o mode directory refs home (cdr rest))))
+         ((hash-get repo-pages (car rest)) (not-found rq))  ; a repository with nothing in it
          (else (no-such-page rq)))))))
 
 ;; a file as it is: never as a type a browser would run

@@ -224,12 +224,16 @@
 (def (sign-in-first rq) (set-cookie! rq "redirect_to" (query-escape (current-url rq)) 0) (redirect "/user/login"))
 (def forms (make-hash-table-string))        ; the first name below a repository => (rq u repo o mode directory rest form)
 (def (define-form! name handler) (hash-put! forms name handler))
+;; one that reads what is sent by itself, a file say: the whole path below the repository => (rq u repo mode)
+(def raw-forms (make-hash-table-string))
+(def (define-raw-form! name handler) (hash-put! raw-forms name handler))
 (def (repo-form rq owner-name repo-name rest)
   (with-repo rq owner-name repo-name
     (lambda (owner repo mode)
       (let ((u (rq-user rq)) (handler (and (pair? rest) (hash-get forms (car rest)))))
         (cond
          ((not handler) (not-found rq)) ((not u) (redirect "/user/login")) ((on? (hash-ref repo 'is_archived)) (not-found rq))
+         ((hash-get raw-forms (joined rest "/")) => (lambda (handler) (handler rq u repo mode)))
          (else
           (let ((form (form rq)) (o (assign-repo! rq owner repo mode)))
             (put! rq 'repo-row repo)

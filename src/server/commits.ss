@@ -98,9 +98,8 @@
       (lambda (req (res : ResponseHandler))
         (let (headers '(("Content-Type" . "text/plain; charset=utf-8") ("X-Content-Type-Options" . "nosniff") ("Cache-Control" . "max-age=0, private, must-revalidate")))
           (if (equal? (rq-method rq) "HEAD") (res.write! (status-code->status 200) headers (u8vector))
-            (using (writer (res.begin! (status-code->status 200) headers) : BufferedWriter)
-              (run-git directory arguments #f (lambda (out) (drain out (lambda (b n) (writer.write b 0 n)))))
-              (writer.close)))))))
+            (stream! rq res headers
+              (lambda (take) (let-values (((code errors) (run-git directory arguments #f (cut drain <> take)))) (unless (eqv? code 0) (error "git failed" errors))))))))))
 (def (raw-diff rq directory id c kind)
   (let* ((parents (commit-parents c)) (parent (and (pair? parents) (car parents))))
     (git-answer rq directory

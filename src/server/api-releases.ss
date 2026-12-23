@@ -1,6 +1,6 @@
 ;;; api-releases.ss: releases and their files in the API (routers/api/v1/repo/release.go, release_tags.go, release_attachment.go).
 (import :std/io :std/net/uri :std/net/http/server :std/string/misc :std/text/pregexp
-        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "multipart" "web" "repo" "issues" "issue-write" "code-write" "releases" "api" "api-objects"
+        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "multipart" "web" "repo" "issues" "issue-write" "code-write" "releases" "archives" "api" "api-objects"
         (only-in "api-read" code ok listed! every-of like empty? home-of) (only-in "api-write" nothing refuse) (only-in "api-code" protected-words))
 (export #t)
 
@@ -12,7 +12,7 @@
   (let* ((of (cut hash-ref a <>)) (url (text (of 'external_url))))
     (vector "id" (of 'id) "name" (text (of 'name)) "size" (number (of 'size)) "download_count" (number (of 'download_count)) "created_at" (time-of (of 'created_unix)) "uuid" (of 'uuid) "browser_download_url" (cond ((not (string=? url "")) url) (by-name (string-append by-name (path-escape (text (of 'name))))) (else (string-append (app-url) "attachments/" (of 'uuid)))) "type" (if (string=? url "") "attachment" "external"))))
 (def (files-json c r)                       ; by their names when no two share one, else by their uuids
-  (let* ((l (files-of r)) (names (list-sort string<? (map (lambda (a) (text (hash-ref a 'name))) l))) (unique? (or (null? names) (not (ormap string=? names (append (cdr names) [""]))))))
+  (let* ((l (files-of r)) (unique? (different-names? l)))
     (map (cut file-json <> (and unique? (string-append (repo-page-url (call-repo c)) "/releases/download/" (path-escape (text (hash-ref r 'tag_name))) "/"))) l)))
 (def (release-json c r new?)                ; new?: just made, and then Forgejo says nothing of a draft's downloads
   (let* ((of (cut hash-ref r <>)) (repo (call-repo c)) (id (of 'id)) (url (string-append (repo-api-url repo) "/releases/" (number->string id))) (page (repo-page-url repo)) (tag (text (of 'tag_name))) (at (path-escape-segments tag)) (yes (lambda (k) (and (on? (of k)) #t)))
@@ -99,7 +99,6 @@
                       (begin (unless (web-address? url) (stop 400 (string-append "Invalid external URL: '" url "'"))) (add-file! (call-user c) (call-repo c) r (if (string=? name "") (address-name url) name) #f url))))
             (set! done? twice?) (json 201 (file-json a))))
         (when (and kept (not done?)) (delete-file (file-path (car kept))))))))
-(def (base-name s) (let (i (string-rindex s #\/)) (if i (substring s (+ i 1) (string-length s)) s)))
 (def (address-name url)                     ; what an address ends in, or its server
   (let* ((m (pregexp-match "^[^/]*//([^/?#]*)([^?#]*)" url)) (l (filter (lambda (s) (not (string=? s ""))) (string-split (caddr m) #\/)))) (if (null? l) (if (string=? (caddr m) "") (cadr m) "/") (uri-decode (last l)))))
 (define-repo-change! "PATCH" "releases/:/assets/:" code 4
@@ -112,3 +111,12 @@
       (json 201 (file-json (the-file c release-id id))))))
 (define-repo-change! "DELETE" "releases/:/assets/:" code 4
   (lambda (c release-id id) (releases-writer! c) (let (a (the-file c release-id id)) (run! "DELETE FROM attachment WHERE id = ?" (id-of a)) (drop-file! a) (nothing 204))))
+
+;;; Archives
+
+(define-repo-api! "archive/*" code 1
+  (lambda (c name)
+    (when (empty? c) (missing)) (unless (archives?) (missing))
+    (let-values (((ref id kind) (archive-named (repo-path (call-repo c)) name)))
+      (unless kind (stop 400 (string-append "unknown format: " name))) (unless id (stop 404 (string-append "unrecognized repository reference: " ref)))
+      (archive-answer (call-rq c) (call-repo c) ref id kind (cdr (assoc (cadr kind) '(("zip" . "application/zip") ("tar.gz" . "application/gzip") ("bundle" . "application/octet-stream")))) (cadr kind) #f))))

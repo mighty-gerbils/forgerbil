@@ -1,6 +1,6 @@
 ;;; main.ss: Forgerbil's server. FORGERBIL_LISTEN (inet4:127.0.0.1:3018), FORGERBIL_CONFIG (Forgejo's app.ini), FORGERBIL_ASSETS.
 (import :std/error :std/interface :std/io :std/log :std/net/http/server :std/net/uri :std/string/misc :std/text/pregexp :std/time/timeout
-        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "repo" "commits" "issues" "issue-view" "pulls" "issue-forms" "issue-sets" "pushes" "merges" "reviews" "activity" (only-in "api" api) (prefix-in "api-read" read/) (prefix-in "api-write" write/) (prefix-in "api-pulls" pulls/) (prefix-in "api-code" code/) (prefix-in "api-releases" releases/) (only-in "releases" attachment-page))
+        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "repo" "commits" "issues" "issue-view" "pulls" "issue-forms" "issue-sets" "pushes" "merges" "reviews" "activity" (only-in "api" api as-caller!) (only-in "release-pages" archive-page) (prefix-in "api-read" read/) (prefix-in "api-write" write/) (prefix-in "api-pulls" pulls/) (prefix-in "api-code" code/) (prefix-in "api-releases" releases/) (only-in "releases" attachment-page))
 (export main)
 
 (def (home rq)
@@ -49,6 +49,8 @@
 
 ;;; Where a request goes
 
+(def (loads-files? rest) (and (pair? rest) (or (member (car rest) '("raw" "media")) (and (string=? (car rest) "releases") (pair? (cdr rest)) (string=? (cadr rest) "download")))))
+
 (def (route rq)
   (let ((names (rq-path rq)) (get? (member (rq-method rq) '("GET" "HEAD"))) (post? (equal? (rq-method rq) "POST")))
     (match names
@@ -61,7 +63,8 @@
       (["attachments" id] (if get? (attachment-page rq id) (not-found rq)))
       ([owner repo "info" "refs"] (git-request rq owner repo "info/refs"))
       ([owner repo (? (cut member <> '("git-upload-pack" "git-receive-pack")) action)] (git-request rq owner repo action))
-      ([owner repo . rest] (if get? (repo-page rq owner repo (if (and (pair? rest) (equal? (last rest) "")) (take-off-last rest) rest)) (if (or post? (equal? (rq-method rq) "DELETE")) (repo-form rq owner repo rest) (not-found rq))))
+      ([owner repo "archive" . rest] (as-caller! rq owner repo) (if (or get? post?) (archive-page rq owner repo rest) (not-found rq)))
+      ([owner repo . rest] (when (and get? (loads-files? rest)) (as-caller! rq owner repo)) (if get? (repo-page rq owner repo (if (and (pair? rest) (equal? (last rest) "")) (take-off-last rest) rest)) (if (or post? (equal? (rq-method rq) "DELETE")) (repo-form rq owner repo rest) (not-found rq))))
       (else (not-found rq)))))
 (def (take-off-last l) (if (null? (cdr l)) [] (cons (car l) (take-off-last (cdr l)))))
 
@@ -84,6 +87,7 @@
              (lambda ()
                (match (rq-path rq)
                  (["api" "v1" . names] (api rq names))   ; no session: a page of another site can't use someone's
+                 ((? (lambda (names) (not (and (no-nul-in? names) (no-nul-in? (rq-query rq)))))) (plain 404 "Not found.\n"))
                  (else
                   (let (token (cookie rq (session-cookie)))
                     (set! (rq-session rq) token) (set! (rq-user rq) (session-user token)) (prepare! rq)

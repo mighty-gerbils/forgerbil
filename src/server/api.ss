@@ -27,7 +27,7 @@
 (def (salt-hex s) (if (= (string-length s) 10) s (apply string-append (map (lambda (b) (string-append (if (< b 16) "0" "") (number->string b 16))) (u8vector->list (string->utf8 s))))))
 (def (basic-pair h)                         ; (name . password), or #f
   (let* ((s (with-catch (lambda (_) "") (lambda () (utf8->string (base64-decode (string-trim (substring h 6 (string-length h)))))))) (i (string-index s #\:)))
-    (and i (cons (substring s 0 i) (substring s (+ i 1) (string-length s))))))
+    (and i (no-nul? s) (cons (substring s 0 i) (substring s (+ i 1) (string-length s))))))
 
 (def (who-asks rq)                          ; => a call
   (let* ((h (string-trim (or (header rq "Authorization") ""))) (words (filter (lambda (w) (not (string=? w ""))) (string-split h #\space)))
@@ -82,6 +82,15 @@
      ((and (let (needed (setting "security.GLOBAL_TWO_FACTOR_REQUIREMENT" "none")) (or (string=? needed "all") (and (string=? needed "admin") (on? (hash-ref u 'is_admin))))) (not (second-factor? u)))
       (stop 403 "This server asks every account like this one for a second factor.")))))
 (def (site-admin? c) (and (eq? (call-only c) 'all) (call-user c) (on? (hash-ref (call-user c) 'is_admin))))
+;; for a page that programs load files from: whoever sends a name or a token is that one, and it has to reach this repository
+(def (as-caller! rq owner-name repo-name)
+  (when (header rq "Authorization")
+    (let (c (who-asks rq))
+      (when (call-user c)
+        (check-account! c)
+        (when (and (call-scope c) (not (has-scope? (call-scope c) #f "repository"))) (stop 403 "This token needs another scope for this."))
+        (let* ((owner (user-by-name owner-name)) (repo (and owner (repo-by-name owner repo-name)))) (when (or (not repo) (< (mode-by c owner repo) 1)) (raise (not-found rq))))
+        (set! (rq-user rq) (call-user c)) (put! rq 'SignedUser (user-object (call-user c)))))))
 (def (sudo! c)
   (let* ((rq (call-rq c)) (asked (query rq "sudo")) (name (if (string=? asked "") (or (header rq "Sudo") "") asked)))
     (unless (string=? name "")
@@ -146,7 +155,6 @@
           ((string=? (car p) "*") (reverse (cons (joined n "/") out)))
           ((string=? (car p) ":") (and (not (string=? (car n) "")) (loop (cdr p) (cdr n) (cons (car n) out))))
           (else (and (string=? (car p) (car n)) (loop (cdr p) (cdr n) out))))))
-(def (no-nul? s) (not (string-index s #\nul)))   ; neither the database nor git takes one in a text
 (def (api rq names)
   (let* ((names (if (and (pair? names) (string=? (last names) "")) (reverse (cdr (reverse names))) names)) (method (if (equal? (rq-method rq) "HEAD") "GET" (rq-method rq)))
          (found (ormap (lambda (r) (let (m (fits (cadr r) names)) (and m (cons r m)))) (filter (lambda (r) (string=? (car r) method)) routes))) (c (who-asks rq)))

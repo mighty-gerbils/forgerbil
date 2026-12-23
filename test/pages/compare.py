@@ -43,6 +43,8 @@ def fetch(o, base, path):
     except urllib.error.HTTPError as e: r = e
     return r.status, r.headers.get("Content-Type"), r.read()
 def pieces(kind, body):
+    if "+xml" in (kind or ""):               # feeds: white space in the Markdown in them doesn't count
+        return re.sub(r"\s+", "", re.sub(r"localhost:301[78]", "HOST", html.unescape(re.sub("<(pubDate|updated)>.*?</", "<", body.decode("utf8", "replace"), count=1)))).replace("><", ">\n<").split("\n")
     if "html" not in (kind or ""): return body.decode("utf8", "replace").splitlines()
     p = Pieces(); p.feed(body.decode("utf8", "replace").replace("%!s(<nil>)", "").replace("%!s(&lt;nil&gt;)", "")); p.close()
     return [re.sub(r"\b\d+ms\b", "Nms", re.sub(r"localhost:301[78]", "HOST", x)) for x in p.out]
@@ -53,8 +55,15 @@ def issue_pages():
         "?state=all&q=is%3Aclosed", "?q=author%3Arobin", "?archived=true")] + ["/drew/talk/pulls?type=review_requested", "/drew/talk/pulls?type=reviewed_by&state=all", "/drew/sample/issues", "/drew/sample/pulls", "/drew/talk/issues/999", "/drew/talk/issues/30", "/drew/talk/pulls/1"]
     return lists + more + [f"/drew/talk/issues/{n}" for n in (1, 2, 3, 4, 5)] + [f"/drew/talk/pulls/{n}" for n in range(30, 35)] + [f"/drew/talk/pulls/{n}/{t}" for n in range(30, 35) for t in ("commits", "files")] + ["/drew/talk/pulls/30.diff", "/drew/talk/pulls/30.patch"]
 
+def release_pages():   # drew/shelf, made by test/data/make-releases.py
+    s = "/drew/shelf"; refs = ("v1.0", "main", "deep/er/tag", "with-words", "side", "v0.1")
+    return [s + p for p in ("/releases", "/releases?page=2", "/releases?page=9", "/releases?limit=3&page=2", "/releases?q=SMALL", "/releases?q=100%25", "/releases/", "/releases/latest", "/releases/new", "/releases/new?tag=with-words", "/releases/new?tag=v1.0", "/releases/new?tag=nowhere", "/releases/edit/v1.0", "/releases/edit/v2.0",
+      "/releases/edit/plain", "/releases/edit/nowhere", "/tags", "/tags?page=2", "/tags?q=deep", "/tags?limit=2", "/tags/list", "/releases.rss", "/releases.atom", "/tags.rss", "/tags.atom", "/releases/tag/nowhere", "/releases/nothing", "/tags/nothing", "/releases/download/v1.0/setup.exe", "/releases/download/v2.0/draft.txt")] \
+      + [f"{s}/releases/tag/{t}" for t in ("v1.0", "v1.1-rc", "v2.0", "side/v1", "deep/er/tag", "with-words", "only-a-tag", "plain", "quiet", "V1.0")] + ["/drew/sample/releases", "/drew/sample/tags", "/drew/sample/releases/tag/v1.0", "/drew/talk/releases", "/drew/talk/releases.atom", "/drew/empty/releases", "/drew/empty/tags", "/drew/secret/releases"] \
+      + [f"{s}/archive/{r}{k}" for r in refs for k in (".zip", ".bundle")] + [s + "/archive/" + p for p in ("nowhere.zip", "main", "main.rar", "main~1.zip", ".zip", "--all.zip")] + [s, "/drew/empty/archive/main.zip", "/drew/secret/archive/main.zip"]
+
 def main():
-    quiet = "-q" in sys.argv; paths = [a for a in sys.argv[1:] if a.startswith("/")] or (MARKDOWN if "-m" in sys.argv else diff_pages() if "-d" in sys.argv else issue_pages() if "-i" in sys.argv else PAGES)
+    quiet = "-q" in sys.argv; paths = [a for a in sys.argv[1:] if a.startswith("/")] or (MARKDOWN if "-m" in sys.argv else diff_pages() if "-d" in sys.argv else issue_pages() if "-i" in sys.argv else release_pages() if "-r" in sys.argv else PAGES)
     jobs = []
     for who, user in (("visitor", None), ("drew", ("drew", "reference-Pass1"))):
         if "-v" in sys.argv and user and "-u" not in sys.argv: continue
@@ -70,7 +79,8 @@ def main():
     lots = [[j] for j in jobs if j[0] == "visitor" or "-d" not in sys.argv] + ([[j for j in jobs if j[0] != "visitor"]] if "-d" in sys.argv else [])
     lots.sort(key=len, reverse=True)
     with concurrent.futures.ThreadPoolExecutor(6) as pool:
-        for who, p, x, y, d in (r for rs in pool.map(turns, lots) for r in rs):
+        archives = [l for l in lots if "/archive/" in l[0][1]]; pages = [l for l in lots if l not in archives]   # loading an archive changes the numbers on the pages: those come first
+        for who, p, x, y, d in (r for some in (pages, archives) for rs in list(pool.map(turns, some)) for r in rs):
             lines = sum(1 for l in d if l[0] in "+-"); same = x[:2] == y[:2] and not d; bad += not same
             print(f"{'same' if same else 'DIFFERS'} {who} {p} {x[0]}/{y[0]} {lines} pieces" + ("" if x[1] == y[1] else f" type {x[1]} / {y[1]}"))
             if d and not quiet and x[0] == y[0]: print("\n".join("    " + l[:220] for l in d))

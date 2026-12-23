@@ -14,6 +14,9 @@
 (def (cookie rq name)
   (let (h (header rq "Cookie"))
     (and h (ormap (lambda (part) (let* ((part (string-trim part)) (i (string-index part #\=))) (and i (string=? (substring part 0 i) name) (substring part (+ i 1) (string-length part))))) (string-split h #\;)))))
+(def (no-nul? s) (not (string-index s #\nul)))   ; neither the database nor git takes one in a text
+(def (no-nul-in? v)                         ; nor anywhere in a list, a pair or a table
+  (cond ((string? v) (no-nul? v)) ((pair? v) (and (no-nul-in? (car v)) (no-nul-in? (cdr v)))) ((hash-table? v) (no-nul-in? (hash->list v))) (else #t)))
 (def (query rq name) (let (p (assoc name (rq-query rq))) (if p (or (cdr p) "") "")))
 (def (decoded-query q) (if q (with-catch (lambda (_) []) (lambda () (form-url-decode q))) []))
 
@@ -27,7 +30,7 @@
 ;; the fields of a form, however it was sent: name=value&…, in parts, or a JSON object. Files are left out.
 ;; What can't be read is answered with 400 (raised: main.ss gives a raised answer as it is).
 (def (form rq)
-  (let (body (read-body rq 4194304)) (with-catch (lambda (e) (raise (if (answer? e) e (plain 400 "This form can't be read.\n")))) (lambda () (form-of (or (header rq "Content-Type") "") body)))))
+  (let (body (read-body rq 4194304)) (with-catch (lambda (e) (raise (if (answer? e) e (plain 400 "This form can't be read.\n")))) (lambda () (let (f (form-of (or (header rq "Content-Type") "") body)) (if (no-nul-in? f) f (error "a form with a NUL")))))))
 (def (form-of type body)
   (let (boundary (multipart-boundary type))
     (when (and (not boundary) (string-prefix? "multipart/" (string-downcase type))) (error "a form in parts without its boundary"))
@@ -36,6 +39,16 @@
            (let (t (string->json (utf8->string body) (JSONReadOptions object-as-hash: #t))) (if (hash-table? t) (map (lambda (p) (cons (if (symbol? (car p)) (symbol->string (car p)) (car p)) (cond ((void? (cdr p)) "") ((hash-table? (cdr p)) (cdr p)) (else (go-text (cdr p)))))) (hash->list t)) [])))
           (else (decoded-query (utf8->string body))))))
 (def (form-value form name) (let (p (assoc name form)) (if p (or (cdr p) "") "")))
+
+;;; An answer written as it is made. write is given what takes its bytes: (take buffer how-many). The status is sent by then, so when
+;;; write fails the connection is cut without the last chunk: nobody may take a piece for the whole.
+(def (stream! rq (res : ResponseHandler) headers write)
+  (using (writer (res.begin! (status-code->status 200) headers) : BufferedWriter)
+    (with-catch
+     (lambda (e)
+       (log-line "broken off: " (rq-method rq) " /" (string-join (rq-path rq) "/") ": " (call-with-output-string (cut display-exception e <>)))
+       (using (connection (res.proxy!) : RequestContext) (connection.sock.close)))
+     (lambda () (write (lambda (b n) (writer.write b 0 n))) (writer.close)))))
 
 ;;; Sessions: in memory, as Forgejo's default. token => (user id . when it was last used)
 
@@ -98,7 +111,7 @@
 
 (def (put! rq . pairs) (let loop ((p pairs)) (unless (null? p) (hash-put! (rq-data rq) (car p) (cadr p)) (loop (cddr p)))))
 
-(def (current-url rq) (using (req (rq-raw rq) : Request) (string-append req.url.path (if req.url.query (string-append "?" req.url.query) ""))))
+(def (current-url rq) (using (req (rq-raw rq) : Request) (string-append (if (string=? (link rq) "") "/" (link rq)) (if req.url.query (string-append "?" req.url.query) ""))))
 ;; the words the pages' scripts say times with: the same on every page
 (def time-words
   (delay

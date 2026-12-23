@@ -17,8 +17,8 @@
   (and (ref-name? name) (or (branch-commit directory name) (tag-commit directory name) (commit-id directory name))))
 
 ;; row: what is there already for the tag or the release, or #f; fields: as in the table. => the release's id, or why not: target, name
-(def (publish! u repo old tag target title note draft? early? no-archives? from-tag?)
-  (let-values (((sha count made?) (if draft? (values (if old (text (hash-ref old 'sha1)) "") (if old (or (hash-ref old 'num_commits) 0) 0) #f) (tag-for! u repo tag target ""))))
+(def (publish! u repo old tag target title note draft? early? no-archives? from-tag? (words "")) ; words: for the tag, when it is made
+  (let-values (((sha count made?) (if draft? (values (if old (text (hash-ref old 'sha1)) "") (if old (or (hash-ref old 'num_commits) 0) 0) #f) (tag-for! u repo tag target words))))
     (if (not sha) count
       (let ((at (if (or made? draft? (not old)) (now) (hash-ref old 'created_unix))) (yes (lambda (b) (if b 1 0))) (title (cut-at title 255)))
         (in-transaction
@@ -62,8 +62,8 @@
             (writer.close)))
         (and whole? (cons uuid size)))
       (unless whole? (when (file-exists? path) (delete-file path))))))
-(def (add-file! u repo release name kept url)  ; kept: from keep-file!, or #f and url. => its row
-  (let (id (insert! "attachment" 'uuid (if kept (car kept) (new-uuid)) 'uploader_id (id-of u) 'repo_id (id-of repo) 'issue_id 0 'release_id (id-of release) 'comment_id 0 'name name 'download_count 0 'size (if kept (cdr kept) 0) 'created_unix (now) 'external_url url))
+(def (add-file! u repo release name kept url)  ; kept: from keep-file!, or #f and url; release: #f when it waits for one. => its row
+  (let (id (insert! "attachment" 'uuid (if kept (car kept) (new-uuid)) 'uploader_id (id-of u) 'repo_id (id-of repo) 'issue_id 0 'release_id (if release (id-of release) 0) 'comment_id 0 'name name 'download_count 0 'size (if kept (cdr kept) 0) 'created_unix (now) 'external_url url))
     (row "SELECT * FROM attachment WHERE id = ?" id)))
 ;; repository.release.ALLOWED_TYPES: by the ends of names. A kind of content ("image/*") can't be told yet, so it lets nothing in.
 (def (file-allowed? name)
@@ -96,13 +96,13 @@
              ((or (<= size 65536) (equal? (rq-method rq) "HEAD")) (make-answer 200 headers (if (<= size 65536) (read-file-bytes path) (u8vector))))
              (else
               (make-answer 200 headers
-                (lambda (req (res : ResponseHandler))
-                  (using (writer (res.begin! (status-code->status 200) headers) : BufferedWriter)
-                    (call-with-file-reader path (lambda (r) (drain r (lambda (b n) (writer.write b 0 n))))) (writer.close)))))))))))))) 
+                (lambda (req res) (stream! rq res headers (lambda (take) (call-with-file-reader path (cut drain <> take)))))))))))))))) 
 
 ;; /owner/name/releases/download/<tag>/<file>, the tag "latest" being the latest release's unless one is called so
 (def (download-page rq repo mode names)
-  (let* ((n (length names)) (tag (joined (take names (- n 1)) "/")) (r (or (row "SELECT * FROM release WHERE repo_id = ? AND tag_name = ? AND is_tag = 0" (id-of repo) tag) (and (string=? tag "latest") (latest-release repo)))) (a (and r (can? mode repo 4 1) (row "SELECT * FROM attachment WHERE release_id = ? AND name = ? ORDER BY id LIMIT 1" (id-of r) (last names)))))
-    (if a (send-file rq a) (not-found rq))))
-(define-repo-page! "releases"
-  (lambda (rq repo o mode directory refs home rest) (if (and (pair? rest) (string=? (car rest) "download") (>= (length rest) 3)) (download-page rq repo mode (cdr rest)) (not-found rq))))
+  (let* ((n (length names)) (tag (joined (take names (- n 1)) "/")) (r (or (row "SELECT * FROM release WHERE repo_id = ? AND tag_name = ? AND is_tag = 0" (id-of repo) tag) (and (string=? tag "latest") (latest-release repo)))) (a (and r (can? mode repo 4 (if (on? (hash-ref r 'is_draft)) 2 1)) (row "SELECT * FROM attachment WHERE release_id = ? AND name = ? ORDER BY id LIMIT 1" (id-of r) (last names)))))
+    (if a (send-file rq a) (make-answer 404 '(("Content-Type" . "text/plain; charset=utf-8") ("X-Content-Type-Options" . "nosniff")) (string->utf8 "Not Found\n")))))
+;; each file has a name of its own: then their addresses are made of names
+(def (different-names? files)
+  (let (names (list-sort string<? (map (lambda (a) (text (hash-ref a 'name))) files))) (or (null? names) (not (ormap string=? names (append (cdr names) [""]))))))
+(def (base-name s) (let (i (string-rindex s #\/)) (if i (substring s (+ i 1) (string-length s)) s)))
