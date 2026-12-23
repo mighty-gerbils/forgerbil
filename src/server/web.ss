@@ -98,6 +98,8 @@
      ((not (right-password? password u)) #f)
      ((not (and (on? (hash-ref u 'is_active)) (not (on? (hash-ref u 'prohibit_login))))) #f)
      (else u))))
+(def (lacks-second-factor? u)              ; where app.ini asks for one
+  (let (needed (setting "security.GLOBAL_TWO_FACTOR_REQUIREMENT" "none")) (and (or (string=? needed "all") (and (string=? needed "admin") (on? (hash-ref u 'is_admin)))) (not (second-factor? u)))))
 (def (second-factor? u)
   (or (value "SELECT count(*) FROM two_factor WHERE uid = ? HAVING count(*) > 0" (hash-ref u 'id)) (value "SELECT count(*) FROM webauthn_credential WHERE user_id = ? HAVING count(*) > 0" (hash-ref u 'id))))
 

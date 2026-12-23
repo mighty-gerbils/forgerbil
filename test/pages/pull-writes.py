@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""pull-writes.py [-v]: writes.py for pushes and pull requests: real `git push`, opening, merging, updating, retargeting, cleaning up. The ids of
+"""pull-writes.py [-v] [-s: git over SSH (test/data/make-keys.py)]: writes.py for pushes and pull requests: real `git push`, opening, merging, updating, retargeting, cleaning up. The ids of
 commits made by the servers differ by their times, so an id is shown as what its commit holds: files, parents, author, message."""
 import hashlib, importlib.util, os, re, subprocess, sys, tempfile, threading, time
 sys.dont_write_bytecode = True
@@ -12,7 +12,15 @@ def git(base, *a, who="drew", check=True):
     r = subprocess.run(["git", "-C", f"{work.name}/{w.FOLDER[base]}", *a], env=env, capture_output=True, text=True, timeout=60)
     if check and r.returncode: raise RuntimeError(f"git {a}: {r.stderr}")
     return r
-remote = lambda base, who="drew", repo="drew/talk": f"http://{who}:{w.PASS}@{base[7:]}/{repo}.git"
+SSH = "-s" in sys.argv; PORT = {REF: 3029, OURS: 3028}
+remote = lambda base, who="drew", repo="drew/talk": f"ssh://{who}@127.0.0.1:{PORT[base]}/{repo}.git" if SSH else f"http://{who}:{w.PASS}@{base[7:]}/{repo}.git"
+if SSH:                                      # whose key it is says the name in the address; the server knows only the user git
+    os.environ["GIT_SSH_COMMAND"] = "python3 -I " + work.name + "/ssh.py"; os.environ["GIT_SSH_VARIANT"] = "ssh"
+    with open(work.name + "/ssh.py", "w") as f: f.write(f"""import os, sys
+a = sys.argv[1:]; i = next(i for i, x in enumerate(a) if x.endswith("@127.0.0.1")); who = a[i].split("@")[0]; a[i] = "git@127.0.0.1"
+os.execvp("ssh", ["ssh", "-F", "/dev/null", "-i", "{w.SCRATCH}/keys/" + who, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "UserKnownHostsFile=/dev/null", "-o", "StrictHostKeyChecking=no", "-o", "LogLevel=ERROR", *a])
+""")
+hints = lambda text: "".join(re.sub(r"https?://[^/]+/", "HOST/", l).rstrip() + "\n" for l in text.splitlines() if re.match("remote: (Create a new|Visit the|  http)", l))
 def pushing(name, *does, who="drew", repo="drew/talk"):
     """does: ("on", branch, from) | ("write", file, text, message) | ("push", refspec …) | any git command"""
     def step(base):
@@ -20,7 +28,7 @@ def pushing(name, *does, who="drew", repo="drew/talk"):
         for d in does:
             if d[0] == "on": git(base, "fetch", "-q", remote(base), "+refs/heads/*:refs/remotes/o/*"); git(base, "checkout", "-q", "-B", d[1], d[2])
             elif d[0] == "write": open(f"{folder}/{d[1]}", "w").write(d[2]); git(base, "add", "."); git(base, "commit", "-q", "-m", d[3], who=who)
-            elif d[0] == "push": r = git(base, "push", "-q", remote(base, who, repo), *d[1:], check=False); out += f"push {r.returncode} "
+            elif d[0] == "push": r = git(base, "push", "-q", remote(base, who, repo), *d[1:], check=False); out += f"push {r.returncode} " + (hints(r.stderr) if SSH else "")
             else: git(base, *d)
         pause()(base); return (0, None, None, out)
     step.__doc__ = "git: " + name; return step

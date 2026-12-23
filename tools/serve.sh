@@ -13,7 +13,7 @@ podman unshare chown -R 0:0 "$scratch/copy"
 case "$1" in
   image)
     exec podman run -d --name forgerbil-dev --userns keep-id:uid=1000,gid=1000 --read-only --tmpfs /tmp --cap-drop all --security-opt no-new-privileges --security-opt label=disable \
-      -p 127.0.0.1:3018:3000 -v "$scratch/copy:/var/lib/gitea" localhost/forgerbil:latest ;;
+      -p 127.0.0.1:3018:3000 -p 127.0.0.1:3028:2222 -v "$scratch/copy:/var/lib/gitea" localhost/forgerbil:latest ;;
   modules) set -- sh -c "export PATH=/opt/gerbil/bin:\$PATH GERBIL_PATH=$PWD/.gerbil; exec gxi -e '(import :forgerbil/src/server/main)' -e '(main)'" ;;
   profile) FORGERBIL_MISSING= ; set -- sh -c "export PATH=/opt/gerbil/bin:\$PATH GERBIL_PATH=$PWD/.gerbil; exec gxprof --eager -o /var/lib/gitea/profile.out $PWD/tools/profile.ss $FORGERBIL_PROFILE" ;;
   *) set -- /app/forgerbil ;;

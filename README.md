@@ -7,7 +7,7 @@
 - **Made to be swapped in.** Its first job is to replace the Forgejo at [git.cons.io](https://git.cons.io): see [Replacing a Forgejo](#replacing-a-forgejo).
 - **Checked against the original.** The tests do the same things to Forgejo and to Forgerbil and compare pages, API answers and database rows.
 
-> **Early days.** Swapping it in is easy, and so is going back, but parts that a busy forge needs are missing, git over SSH first of all. Good for trying out and hacking on; not yet for a forge people depend on.
+> **Early days.** Swapping it in is easy, and so is going back, but parts that a busy forge needs are missing, settings pages first of all. Good for trying out and hacking on; not yet for a forge people depend on.
 
 ## What works
 
@@ -15,13 +15,13 @@
 |---|---|
 | Accounts | signing in with a password, the dashboard, access tokens, rights by an organisation's teams |
 | Code | browsing, raw files, history, commits and diffs, archives |
-| Git | clone, fetch and push over HTTP |
+| Git | clone, fetch and push over HTTP and SSH, deploy keys |
 | Issues | reading, writing, labels, milestones, assignees, reactions, pins, locks |
 | Pull requests | opening, comparing, reviews with remarks on lines, merging, updating, retargeting |
 | Releases | releases, tags, their files and feeds |
 | REST API | `/api/v1` for users, repositories, code, issues, pull requests, reviews, releases, notifications, organisations and teams, to read and to change |
 
-**Not there yet:** git over SSH, making accounts or repositories, settings and administration pages, organisation pages, two-factor sign-in, protected branches (pushes and merges there are refused), webhooks, Actions, packages, LFS, wikis, projects, code colours, languages other than English. An address it doesn't know is a 404, though Forgejo's pages link to it. [AGENTS.md](AGENTS.md) has the whole list, and every known difference from Forgejo.
+**Not there yet:** making accounts or repositories, settings and administration pages (so no way to add an SSH key), organisation pages, two-factor sign-in, protected branches (pushes and merges there are refused), webhooks, Actions, packages, LFS, wikis, projects, code colours, languages other than English. An address it doesn't know is a 404, though Forgejo's pages link to it. [AGENTS.md](AGENTS.md) has the whole list, and every known difference from Forgejo.
 
 ## Try it
 
@@ -56,7 +56,7 @@ podman stop forgejo
 **3. Start Forgerbil on it.**
 
 ```sh
-podman run -d --name forgerbil -p 127.0.0.1:3000:3000 -v forge:/var/lib/gitea \
+podman run -d --name forgerbil -p 127.0.0.1:3000:3000 -p 127.0.0.1:2222:2222 -v forge:/var/lib/gitea \
   --read-only --tmpfs /tmp --cap-drop all --security-opt no-new-privileges localhost/forgerbil:latest
 ```
 
@@ -72,7 +72,7 @@ There is nothing to convert: Forgerbil opens the database, repositories and `app
 
 1. **The version has to be 17.0.** If yours is older, upgrade Forgejo itself to 17.0.4 first, by Forgejo's own instructions, and let it start once: that changes the tables. It can't be undone without a backup. (In December 2026 git.cons.io runs 16.0.7, so this step comes first there.)
 2. **The database has to be SQLite** (`DB_TYPE = sqlite3` in `app.ini`). There is no conversion from PostgreSQL or MySQL here. On another version or database Forgerbil stops at once and changes nothing.
-3. **See what would be missed.** This only reads, and lists what your forge uses and Forgerbil doesn't serve yet: SSH keys, second factors, protected branches, webhooks, Actions, packages and so on.
+3. **See what would be missed.** This only reads, and lists what your forge uses and Forgerbil doesn't serve yet: second factors, protected branches, webhooks, Actions, packages and so on.
 
    ```sh
    tools/swap-check.sh /path/to/forgejo.db     # the PATH under [database] in app.ini
@@ -87,16 +87,20 @@ There is nothing to convert: Forgerbil opens the database, repositories and `app
 
 ```sh
 podman stop FORGEJO
-podman run -d --name forgerbil --restart unless-stopped -p 127.0.0.1:3000:3000 -v DATA:/var/lib/gitea \
+podman run -d --name forgerbil --restart unless-stopped -p 127.0.0.1:3000:3000 -p 2222:2222 -v DATA:/var/lib/gitea \
   --read-only --tmpfs /tmp --cap-drop all --security-opt no-new-privileges localhost/forgerbil:latest
 ```
 
-For Forgejo's **usual** image, which keeps everything in `/data`:
+For Forgejo's **usual** image, which keeps everything in `/data`. Its SSH server runs as root, Forgerbil's doesn't: it gets the host keys, and a copy of `app.ini` that says so. Forgejo keeps its own and still works when you go back.
 
 ```sh
 podman stop FORGEJO
-podman run -d --name forgerbil --restart unless-stopped -p 127.0.0.1:3000:3000 -v DATA:/data \
-  -e FORGERBIL_CONFIG=/data/gitea/conf/app.ini \
+podman run --rm -v DATA:/data docker.io/library/alpine:3.24 sh -c '
+  chown 1000:1000 /data/ssh /data/ssh/ssh_host_*_key && cd /data/gitea/conf &&
+  sed "/^SSH_LISTEN_PORT\|^START_SSH_SERVER\|^SSH_SERVER_HOST_KEYS/d; s|^\[server\]|&\nSTART_SSH_SERVER = true\nSSH_LISTEN_PORT = 2222\nSSH_SERVER_HOST_KEYS = /data/ssh/ssh_host_ed25519_key,/data/ssh/ssh_host_ecdsa_key,/data/ssh/ssh_host_rsa_key|" app.ini > forgerbil.ini &&
+  chown 1000:1000 forgerbil.ini && chmod 600 forgerbil.ini'
+podman run -d --name forgerbil --restart unless-stopped -p 127.0.0.1:3000:3000 -p 22:2222 -v DATA:/data \
+  -e FORGERBIL_CONFIG=/data/gitea/conf/forgerbil.ini \
   --read-only --tmpfs /tmp --cap-drop all --security-opt no-new-privileges localhost/forgerbil:latest
 ```
 
@@ -106,9 +110,11 @@ For a Forgejo **installed without a container**, the same rules apply, though th
 - `FORGERBIL_CONFIG` says where `app.ini` is;
 - the server runs as the user who owns the files: `--user UID:GID`, and with rootless podman `--userns keep-id:uid=UID,gid=GID`.
 
-Use the port Forgejo had, and the proxy in front needs no change: addresses, links and access tokens stay the same. People sign in once more. Settings given to Forgejo as `FORGEJO__section__KEY` are in `app.ini` already; Forgerbil reads only that file.
+Use the ports Forgejo had (the first number of each `-p`), and the proxy in front needs no change: addresses, links, access tokens, SSH keys and the host key stay the same, so git asks nobody anything. People sign in once more. Settings given to Forgejo as `FORGEJO__section__KEY` are in `app.ini` already; Forgerbil reads only that file.
 
-Then look: `podman logs forgerbil` says `listening on`, `/api/healthz` answers 200, and signing in, a repository's page, `git clone` and `git push` over HTTP work.
+**Git over SSH** is served by OpenSSH inside the container, when `START_SSH_SERVER = true` in `app.ini` (as in the rootless image), at `SSH_LISTEN_PORT`, for the user `BUILTIN_SSH_SERVER_USER` (or `RUN_USER`). That user has to exist in the image: `git`, `gitea`, `forgejo` and `gogs` do. If your host's own `sshd` runs `forgejo serv` instead, that way isn't supported: let Forgerbil have a port. Not supported either: certificates and the proxy protocol.
+
+Then look: `podman logs forgerbil` says `listening on` and `git over SSH at port`, `/api/healthz` answers 200, and signing in, a repository's page, `git clone` and `git push` work both ways.
 
 ### Going back
 
@@ -121,7 +127,7 @@ podman start FORGEJO
 
 ### What git.cons.io still needs
 
-Before that swap makes sense: git over SSH, protected branches, two-factor sign-in, organisation pages, making accounts and repositories, settings pages, e-mail and webhooks. Whether anything else is missing, `tools/swap-check.sh` on a copy of its database will tell.
+Its SSH server (Forgejo's built-in one, as user `gitea`) is the case that swaps without a change. Before the swap makes sense: protected branches, two-factor sign-in, organisation pages, making accounts and repositories, settings pages (SSH keys among them), e-mail and webhooks. Whether anything else is missing, `tools/swap-check.sh` on a copy of its database will tell.
 
 ## Speed
 

@@ -79,7 +79,7 @@
      ((not (on? (hash-ref u 'is_active))) (stop 403 (if (setting-on? "service.REGISTER_EMAIL_CONFIRM" #f) "This account is not activated." "This account is prohibited from signing in, please contact your site administrator.")))
      ((on? (hash-ref u 'prohibit_login)) (stop 403 "This account is prohibited from signing in, please contact your site administrator."))
      ((on? (hash-ref u 'must_change_password)) (stop 403 (string-append "You must change your password. Change it at: " (app-url) "/user/change_password")))
-     ((and (let (needed (setting "security.GLOBAL_TWO_FACTOR_REQUIREMENT" "none")) (or (string=? needed "all") (and (string=? needed "admin") (on? (hash-ref u 'is_admin))))) (not (second-factor? u)))
+     ((lacks-second-factor? u)
       (stop 403 "This server asks every account like this one for a second factor.")))))
 (def (site-admin? c) (and (eq? (call-only c) 'all) (call-user c) (on? (hash-ref (call-user c) 'is_admin))))
 ;; for a page that programs load files from: whoever sends a name or a token is that one, and it has to reach this repository

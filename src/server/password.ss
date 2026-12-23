@@ -1,6 +1,6 @@
 ;;; password.ss: Forgejo's password hashes, by OpenSSL: pbkdf2$<iterations>$<length> (its default).
 (import :std/ffi :std/encoding/hex :std/string/misc)
-(export password-matches?)
+(export password-matches? same?)
 (C-ffi-macrology)
 (C-include "<openssl/evp.h>")
 (C-declare #<<END-C

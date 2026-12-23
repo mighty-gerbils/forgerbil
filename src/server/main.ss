@@ -1,6 +1,6 @@
 ;;; main.ss: Forgerbil's server. FORGERBIL_LISTEN (inet4:127.0.0.1:3018), FORGERBIL_CONFIG (Forgejo's app.ini), FORGERBIL_ASSETS.
 (import :std/error :std/interface :std/io :std/log :std/net/http/server :std/net/uri :std/string/misc :std/text/pregexp :std/time/timeout
-        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "repo" "commits" "issues" "issue-view" "pulls" "issue-forms" "issue-sets" "pushes" "merges" "reviews" "activity" (only-in "api" api as-caller!) (only-in "release-pages" archive-page) (prefix-in "api-read" read/) (prefix-in "api-write" write/) (prefix-in "api-pulls" pulls/) (prefix-in "api-code" code/) (prefix-in "api-releases" releases/) (prefix-in "api-notify" notify/) (prefix-in "api-orgs" orgs/) (only-in "releases" attachment-page))
+        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "repo" "commits" "issues" "issue-view" "pulls" "issue-forms" "issue-sets" "pushes" "merges" "reviews" "activity" (only-in "api" api as-caller!) (only-in "ssh" start-ssh! ssh-call) (only-in "release-pages" archive-page) (prefix-in "api-read" read/) (prefix-in "api-write" write/) (prefix-in "api-pulls" pulls/) (prefix-in "api-code" code/) (prefix-in "api-releases" releases/) (prefix-in "api-notify" notify/) (prefix-in "api-orgs" orgs/) (only-in "releases" attachment-page))
 (export main)
 
 (def (home rq)
@@ -86,13 +86,14 @@
              (lambda (e) (if (answer? e) e (begin (log-line "error: " req.method " " req.url.path ": " (call-with-output-string (cut display-exception e <>))) (plain 500 "Internal server error\n"))))
              (lambda ()
                (match (rq-path rq)
+                 (["api" "internal" "ssh" what] (ssh-call rq what)) ; tools/forgerbil-ssh, with its secret
                  (["api" "v1" . names] (api rq names))   ; no session: a page of another site can't use someone's
                  ((? (lambda (names) (not (and (no-nul-in? names) (no-nul-in? (rq-query rq)))))) (plain 404 "Not found.\n"))
                  (else
                   (let (token (cookie rq (session-cookie)))
                     (set! (rq-session rq) token) (set! (rq-user rq) (session-user token)) (prepare! rq)
                     (if (from-elsewhere? rq) (plain 403 "This request came from another site.\n") (route rq)))))))))
-    (log-line req.method " " req.url.path " " (answer-status a) " " (- (milliseconds) start) "ms")
+    (unless (string-prefix? "/api/internal/" req.url.path) (log-line req.method " " req.url.path " " (answer-status a) " " (- (milliseconds) start) "ms"))
     (if (procedure? (answer-body a)) ((answer-body a) req res)
       (begin
         (drop-rest req)
@@ -120,4 +121,5 @@
       (look-again!)
       (server.start!)
       (log-line "forgerbil: listening on " address)
+      (start-ssh! address)
       (thread-sleep! +inf.0))))

@@ -5,4 +5,4 @@ scratch="$HOME/.cache/forgerbil-scratch"
 podman rm -f -t 2 forgerbil-ref-copy >/dev/null 2>&1 || true
 podman unshare rm -rf "$scratch/ref-copy"; mkdir -p "$scratch/ref-copy"
 podman unshare cp -a "$scratch/ref/data/." "$scratch/ref-copy/"
-exec podman run -d --name forgerbil-ref-copy --userns=keep-id:uid=1000,gid=1000 -p 127.0.0.1:3019:3000 --security-opt label=disable -v "$scratch/ref-copy:/var/lib/gitea" codeberg.org/forgejo/forgejo:17.0.4-rootless
+exec podman run -d --name forgerbil-ref-copy --userns=keep-id:uid=1000,gid=1000 -p 127.0.0.1:3019:3000 -p 127.0.0.1:3029:2222 --security-opt label=disable -v "$scratch/ref-copy:/var/lib/gitea" codeberg.org/forgejo/forgejo:17.0.4-rootless

@@ -1,7 +1,7 @@
 ;;; repo.ss: a repository's code pages, and git over HTTP.
 (import :std/error :std/io :std/net/http/server :std/string/misc :std/encoding/zlib :std/crypto/digest :std/text/pregexp
         "../template/value" "settings" "locale" "helpers" "db" "model" "git" "web" "language" "markup" "odd" (only-in "api" git-caller git-allowed? call-user mode-by))
-(export raw-headers named-inline after-push follower with-repo assign-repo! reference-names no-such-page repo-page git-request define-repo-page! assign-ref! resolve ref-commit known-commit commit-object author first-line take lines-of raw-file without-git)
+(export raw-headers named-inline after-push rules-unchecked? follower with-repo assign-repo! reference-names no-such-page repo-page git-request define-repo-page! assign-ref! resolve ref-commit known-commit commit-object author first-line take lines-of raw-file without-git)
 
 ;; the pages other modules serve below a repository: the first name after it => (rq repo o mode directory refs home rest)
 (def repo-pages (make-hash-table-string))
@@ -217,11 +217,12 @@
      ((and push? (on? (hash-ref repo 'is_archived))) (plain 403 "This repo is archived. You can view files and clone it, but cannot push or open issues/pull-requests."))
      ((and push? (on? (hash-ref repo 'is_mirror))) (plain 403 "mirror repository is read-only"))
      ;; the rules of protected branches and tags are kept by hooks this server doesn't have yet: no push rather than an unchecked one
-     ((and push? (or (positive? (value "SELECT count(*) FROM protected_branch WHERE repo_id = ?" (hash-ref repo 'id))) (positive? (value "SELECT count(*) FROM protected_tag WHERE repo_id = ?" (hash-ref repo 'id)))))
+     ((and push? (rules-unchecked? repo))
       (plain 403 "This repository has protected branches or tags, which this server can't check yet."))
      ((equal? action "info/refs") (if (equal? (rq-method rq) "GET") (advertise rq repo service) (plain 405 "Method not allowed")))
      ((not (and (equal? (rq-method rq) "POST") (equal? (header rq "Content-Type") (string-append "application/x-" service "-request")))) (plain 401 ""))
      (else (make-answer 200 [] (lambda (req res) (serve rq req res repo doer service push?)))))))
+(def (rules-unchecked? repo) (positive? (value "SELECT (SELECT count(*) FROM protected_branch WHERE repo_id = ?1) + (SELECT count(*) FROM protected_tag WHERE repo_id = ?1)" (hash-ref repo 'id))))
 (def (without-git s) (if (string-suffix? ".git" s) (substring s 0 (- (string-length s) 4)) s))
 (def (protocol rq) (let (p (header rq "Git-Protocol")) (if (and p (pregexp-match "^[0-9a-zA-Z]+=[0-9a-zA-Z]+(:[0-9a-zA-Z]+=[0-9a-zA-Z]+)*$" p)) [(string-append "GIT_PROTOCOL=" p)] [])))
 (def no-cache '(("Expires" . "Fri, 01 Jan 1980 00:00:00 GMT") ("Pragma" . "no-cache") ("Cache-Control" . "no-cache, max-age=0, must-revalidate")))

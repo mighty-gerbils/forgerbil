@@ -106,7 +106,7 @@
   (value "SELECT count(*) FROM issue WHERE repo_id = ? AND is_pull = ? AND is_closed = ?" (hash-ref repo 'id) (if pull? 1 0) (if closed? 1 0)))
 
 (def (ssh-link repo)
-  (let ((user (setting "server.SSH_USER" (setting "RUN_USER" "git"))) (domain (setting "server.SSH_DOMAIN" (setting "server.DOMAIN" "localhost"))) (port (setting "server.SSH_PORT" "22"))
+  (let ((user (setting "server.SSH_USER" (setting "server.BUILTIN_SSH_SERVER_USER" (setting "RUN_USER" "git")))) (domain (setting "server.SSH_DOMAIN" (setting "server.DOMAIN" "localhost"))) (port (setting "server.SSH_PORT" "22"))
         (path (string-append (path-escape (hash-ref repo 'owner_name)) "/" (path-escape (hash-ref repo 'name)) ".git")))
     (if (string=? port "22") (string-append user "@" domain ":" path) (string-append "ssh://" user "@" domain ":" port "/" path))))
 (def (repo-object repo owner units)
