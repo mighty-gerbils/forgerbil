@@ -1,7 +1,7 @@
 ;;; api.ss: what every address below /api/v1 shares: who is asking (a token or a password, never the pages' cookie), what
 ;;; the token may do, rights in a repository, errors, pages of a list. A SECURITY BOUNDARY: routers/api/v1/permissions,
 ;;; services/auth and services/authz of Forgejo.
-(import :std/error :std/io :std/net/http/server :std/string/misc :std/encoding/base64 :std/text/pregexp
+(import :std/error :std/io :std/net/http/server :std/string/misc :std/encoding/base64 :std/encoding/json :std/text/pregexp
         "../template/value" "settings" "locale" "helpers" "db" "model" "web" "password")
 (export #t)
 
@@ -33,25 +33,31 @@
   (let* ((h (string-trim (or (header rq "Authorization") ""))) (words (filter (lambda (w) (not (string=? w ""))) (string-split h #\space)))
          (asked (if (setting-on? "security.DISABLE_QUERY_AUTH_TOKEN" #f) "" (let (t (query rq "token")) (if (string=? t "") (query rq "access_token") t))))
          (bearer (cond ((not (string=? asked "")) asked) ((and (= (length words) 2) (member (string-downcase (car words)) '("token" "bearer"))) (cadr words)) (else #f))))
-    (def (nobody) (make-call rq #f #f 'all #f #f #f 0 []))
-    (def (refused) (stop 401 "The token or the password is not right.\n"))
-    (def (by-token t) (let (u (user-by-id (hash-ref t 'uid)))
-                        (unless u (refused))
-                        (when (> (- (current-seconds) (or (hash-ref t 'updated_unix) 0)) 60) (run! "UPDATE access_token SET updated_unix = ? WHERE id = ?" (current-seconds) (hash-ref t 'id)))
-                        (let (scope (scopes-of (text (hash-ref t 'scope))))
-                          (make-call rq u scope (cond ((not (on? (hash-ref t 'resource_all_repos))) (map (cut hash-ref <> 'repo_id) (rows "SELECT repo_id FROM access_token_resource_repo WHERE token_id = ?" (hash-ref t 'id)))) ((member "public-only" scope) 'public) (else 'all)) 'token #f #f 0 []))))
     (cond
-     (bearer (let (t (token-row bearer)) (if t (by-token t) (refused))))
+     (bearer (let (t (token-row bearer)) (or (and t (by-token rq t)) (refused))))
      ((and (pair? words) (string=? (string-downcase (car words)) "basic") (>= (string-length h) 6))
-      (let* ((pair (or (basic-pair h) (refused))) (name (car pair)) (password (cdr pair)) (t (token-row (if (member password '("" "x-oauth-basic")) name password))))
+      (let (c (by-basic rq h)) (if (call? c) c (case c ((tries) (stop 429 "Too many wrong passwords. Try again in ten minutes.")) ((factor) (stop 401 "This account has a second factor: a token is needed.")) (else (refused))))))
+     (else (make-call rq #f #f 'all #f #f #f 0 [])))))
+(def (refused) (stop 401 "The token or the password is not right.\n"))
+(def (by-token rq t)                        ; => a call, or #f: its owner is gone
+  (let (u (user-by-id (hash-ref t 'uid)))
+    (and u
+         (let (scope (scopes-of (text (hash-ref t 'scope))))
+           (when (> (- (current-seconds) (or (hash-ref t 'updated_unix) 0)) 60) (run! "UPDATE access_token SET updated_unix = ? WHERE id = ?" (current-seconds) (hash-ref t 'id)))
+           (make-call rq u scope (cond ((not (on? (hash-ref t 'resource_all_repos))) (map (cut hash-ref <> 'repo_id) (rows "SELECT repo_id FROM access_token_resource_repo WHERE token_id = ?" (hash-ref t 'id)))) ((member "public-only" scope) 'public) (else 'all)) 'token #f #f 0 [])))))
+;; "Basic …": a name and a password, or a token in the place of either. => a call, or why not: wrong, tries, factor
+(def (by-basic rq h)
+  (let (pair (basic-pair h))
+    (if (not pair) 'wrong
+      (let* ((name (car pair)) (password (cdr pair)) (t (token-row (if (member password '("" "x-oauth-basic")) name password))))
         (cond
-         (t (by-token t))
-         ((not (setting-on? "service.ENABLE_BASIC_AUTHENTICATION" #t)) (refused))
-         ((too-many-tries? name) (stop 429 "Too many wrong passwords. Try again in ten minutes."))
-         (else
-          (let (u (checked-user name password))
-            (cond ((not u) (wrong-try! name) (refused)) ((second-factor? u) (stop 401 "This account has a second factor: a token is needed.")) (else (make-call rq u #f 'all 'password #f #f 0 []))))))))
-     (else (nobody)))))
+         (t (or (by-token rq t) 'wrong)) ((not (setting-on? "service.ENABLE_BASIC_AUTHENTICATION" #t)) 'wrong) ((too-many-tries? name) 'tries)
+         (else (let (u (checked-user name password)) (cond ((not u) (wrong-try! name) 'wrong) ((second-factor? u) 'factor) (else (make-call rq u #f 'all 'password #f #f 0 []))))))))))
+;; who git over HTTP is for: the same names, passwords and tokens, but only as "Basic". => a call, or #f: nobody, or not right
+(def (git-caller rq)
+  (let (h (string-trim (or (header rq "Authorization") "")))
+    (and (>= (string-length h) 6) (string=? (string-downcase (substring h 0 6)) "basic ") (let (c (by-basic rq h)) (and (call? c) c)))))
+(def (git-allowed? c push?) (or (not (call-scope c)) (has-scope? (call-scope c) push? "repository")))
 
 ;; a scope we don't know counts for nothing at all, as in Forgejo
 (def categories '("activitypub" "admin" "misc" "notification" "organization" "package" "issue" "repository" "user"))
@@ -86,9 +92,11 @@
 
 (def (public-owner? owner) (eqv? (or (hash-ref owner 'visibility) 0) 0))
 ;; what someone may do in a repository, and no more than the token allows
-(def (mode-by c owner repo)
-  (let ((mode (access-mode (call-user c) owner repo)) (open? (and (not (on? (hash-ref repo 'is_private))) (public-owner? owner))) (only (call-only c)))
-    (cond ((eq? only 'all) mode) ((eq? only 'public) (if open? mode 0)) ((memv (hash-ref repo 'id) only) mode) (open? (min mode 1)) (else 0))))
+(def (mode-by c owner repo) (min (access-mode (call-user c) owner repo) (reach (call-only c) owner repo)))
+;; the most a token allows there: one for some repositories can only read in others, and only in public ones
+(def (reach only owner repo)
+  (let (open? (and (not (on? (hash-ref repo 'is_private))) (public-owner? owner)))
+    (cond ((eq? only 'all) 4) ((eq? only 'public) (if open? 4 0)) ((memv (hash-ref repo 'id) only) 4) (open? 1) (else 0))))
 ;; the same as a condition on `repository`, and its values
 (def (seen-condition c)
   (let ((only (call-only c)) (open "(repository.is_private = 0 AND repository.owner_id NOT IN (SELECT id FROM user WHERE visibility IN (1, 2)))"))
@@ -122,6 +130,16 @@
   (define-api! "GET" (if (string=? pattern "") "repos/:/:" (string-append "repos/:/:/" pattern)) scopes
     (lambda (c owner name . rest) (enter-repo! c owner name) (when unit (reader! c unit)) (apply handler c rest))))
 
+;; the same for an address that changes something: somebody signed in, a token that reaches that far, a repository that isn't
+;; archived (Forgejo doesn't ask that everywhere). The handler checks the rest, by call-mode and not by who the user is.
+(def (define-repo-change! method pattern scopes unit handler)
+  (define-api! method (string-append "repos/:/:/" pattern) scopes
+    (lambda (c owner name . rest)
+      (enter-repo! c owner name) (signed! c)
+      (when (< (reach (call-only c) (call-owner c) (call-repo c)) 2) (stop 403 "This token may only read in this repository."))
+      (when (on? (hash-ref (call-repo c) 'is_archived)) (stop 423 (string-append (hash-ref (call-repo c) 'owner_name) "/" (hash-ref (call-repo c) 'name) " is archived")))
+      (when unit (reader! c unit)) (apply handler c rest))))
+
 (def (fits pattern names)                   ; => what the marks stand for, or #f
   (let loop ((p pattern) (n names) (out []))
     (cond ((null? p) (and (null? n) (reverse out))) ((null? n) #f)
@@ -136,6 +154,40 @@
      (found (check-scopes! c (caddr (car found)))
             (let (a (apply (cadddr (car found)) c (cdr found))) (make-answer (answer-status a) (append (call-headers c) (answer-headers a)) (answer-body a))))
      (else (api-error 404 "There is nothing at this address of the API, or it is not ported yet.")))))
+
+;;; What a change is asked with: JSON. Names in any case, as Go reads them; null is the same as nothing.
+
+;; fields: (name type [#t: needed]). type: text, number, yes, time, texts, numbers, any (a list of either), or a list of fields for
+;; a list of such objects. => a procedure: (given "name" [otherwise]), the value or, when it wasn't sent, #f or what is given
+(def (body c fields)
+  (let* ((rq (call-rq c)) (bytes (read-body rq 4194304)) (type (string-downcase (or (header rq "Content-Type") "")))
+         (t (cond ((zero? (u8vector-length bytes)) (hash))
+                  ((not (string-prefix? "application/json" type)) (stop 422 "The request's Content-Type has to be application/json."))
+                  (else (with-catch (lambda (_) (stop 422 "This is not JSON.")) (lambda () (string->json (utf8->string bytes) (JSONReadOptions object-as-hash: #t))))))))
+    (unless (hash-table? t) (stop 422 "This has to be a JSON object."))
+    (body-fields t fields)))
+(def (body-fields t fields)
+  (let ((sent (make-hash-table-string)) (out (make-hash-table-string)))
+    (hash-for-each (lambda (k v) (unless (void? v) (hash-put! sent (string-downcase (if (symbol? k) (symbol->string k) k)) v))) t)
+    (for-each
+     (lambda (f)
+       (let* ((name (car f)) (needed? (pair? (cddr f))) (v (hash-get sent name)))
+         (when (hash-key? sent name) (hash-put! out name (body-value name (cadr f) v)))
+         (when (and needed? (member (hash-ref out name "") '("" 0))) (stop 422 (string-append "[" name "]: Required")))))
+     fields)
+    (lambda (name (otherwise #f)) (hash-ref out name otherwise))))
+(def (body-value name type v)
+  (def (whole? v) (and (integer? v) (exact? v) (< (abs v) 9223372036854775808)))
+  (def (all? right?) (and (list? v) (andmap right? v)))
+  (def (wrong words) (stop 422 (string-append "[" name "]: this has to be " words)))
+  (case type
+    ((text) (if (string? v) v (wrong "a text"))) ((number) (if (whole? v) v (wrong "a whole number"))) ((yes) (if (boolean? v) v (wrong "true or false")))
+    ((time) (or (and (string? v) (time-from v)) (wrong "a time like 2026-01-02T03:04:05Z")))
+    ((texts) (if (all? string?) v (wrong "a list of texts"))) ((numbers) (if (all? whole?) v (wrong "a list of whole numbers"))) ((any) (if (list? v) v (wrong "a list")))
+    (else (if (all? hash-table?) (map (cut body-fields <> type) v) (wrong "a list of objects")))))
+(def never-at -62135596800)                 ; Go's empty time, 0001-01-01T00:00:00Z
+(def (end-of-that-day at)                   ; at: a time as sent. => its day's last second there; the empty time: 0
+  (if (= (car at) never-at) 0 (let (there (+ (car at) (cdr at))) (- (+ there 86399) (modulo there 86400) (cdr at)))))
 
 ;;; What a list is asked for
 
@@ -168,12 +220,16 @@
 (def (asked-time c name)
   (let (s (string-trim (asked c name)))
     (if (string=? s "") 0
-      (or (let (m (pregexp-match "^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$" s))
-            (and m (let* ((n (lambda (i) (string->number (list-ref m i)))) (y (n 1)) (mo (n 2)) (zone (list-ref m 7)))
-                     (and (<= 1 mo 12) (<= 1 (n 3) 31) (<= (n 4) 23) (<= (n 5) 59) (<= (n 6) 59)
-                          (- (+ (* 86400 (days-to y mo (n 3))) (* 3600 (n 4)) (* 60 (n 5)) (n 6))
-                             (if (string=? zone "Z") 0 (* (if (char=? (string-ref zone 0) #\-) -1 1) (+ (* 3600 (string->number (substring zone 1 3))) (* 60 (string->number (substring zone 4 6)))))))))))
-          (stop 422 (string-append "This is not a time like 2026-01-02T03:04:05Z: " name))))))
+      (let (at (time-from s))
+        (if at (car at) (stop 422 (string-append "This is not a time like 2026-01-02T03:04:05Z: " name)))))))
+;; => (seconds . seconds of its zone east of UTC), or #f
+(def (time-from s)
+  (let (m (pregexp-match "^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$" s))
+    (and m (let* ((n (lambda (i) (string->number (list-ref m i)))) (y (n 1)) (mo (n 2)) (zone (list-ref m 7)) (part (lambda (from) (string->number (substring zone from (+ from 2)))))
+                  (east (if (string=? zone "Z") 0 (* (if (char=? (string-ref zone 0) #\-) -1 1) (+ (* 3600 (part 1)) (* 60 (part 4)))))))
+             (and (<= 1 mo 12) (<= 1 (n 3) (month-days y mo)) (<= (n 4) 23) (<= (n 5) 59) (<= (n 6) 59) (< (abs east) 86400)
+                  (cons (- (+ (* 86400 (days-to y mo (n 3))) (* 3600 (n 4)) (* 60 (n 5)) (n 6)) east) east))))))
+(def (month-days y m) (if (= m 12) 31 (- (days-to y (+ m 1) 1) (days-to y m 1))))
 (def (days-to y m d)                        ; since 1970-01-01
   (let* ((y (if (<= m 2) (- y 1) y)) (era (quotient y 400)) (of-era (- y (* era 400))) (of-year (+ (quotient (+ (* 153 (+ m (if (> m 2) -3 9))) 2) 5) (- d 1))) (day (+ (* of-era 365) (quotient of-era 4) (- (quotient of-era 100)) of-year)))
     (+ (* era 146097) day -719468)))

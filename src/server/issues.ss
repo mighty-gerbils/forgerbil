@@ -8,6 +8,11 @@
 (def (count-of v) (or v 0))
 (def (places l) (string-append "(" (joined (map (lambda (_) "?") l) ", ") ")"))
 (def (data rq key) (hash-ref (rq-data rq) key))
+;; the branch or tag an issue is about: its name, and where it is; for a list, by the issues' ids
+(def (short-ref ref) (pregexp-replace "^refs/(heads|tags|pull|for)/" ref ""))
+(def (ref-url link ref)
+  (string-append link (cond ((string-prefix? "refs/tags/" ref) "/src/tag/") ((and (not (string-prefix? "refs/heads/" ref)) (pregexp-match "^[0-9a-f]{40}$" ref)) "/src/commit/") (else "/src/branch/")) (path-escape-segments (short-ref ref))))
+(def (by-ref issues f) (apply go-map (append-map* (lambda (i) (let (ref (field i 'Ref [])) (if (string=? ref "") [] [(field i 'ID []) (f ref)]))) issues)))
 (def (set-field! o k v) (hash-put! (object-fields o) k v))
 
 ;; someone who has written: a user, or what is left of one
@@ -226,7 +231,7 @@
       (label-choices labels chosen)
       (when (and (null? chosen) (not (string=? select ""))) (put! rq 'Flash (flash 'ErrorMsg (tr "invalid_data" select))))
       (when u (for-each (lambda (i) (let (r (row "SELECT is_read FROM issue_user WHERE uid = ? AND issue_id = ?" me (field i 'ID []))) (set-field! i 'IsRead (and r (on? (hash-ref r 'is_read)))))) issues))
-      (put! rq 'Issues issues 'CommitLastStatus (go-map) 'CommitStatuses (go-map) 'Assignees (repo-assignees repo u) 'Labels labels 'NumLabels (length labels) 'IssueRefEndNames (go-map) 'IssueRefURLs (go-map) 'OpenProjects (repo-projects repo #f) 'ClosedProjects (repo-projects repo #t)
+      (put! rq 'Issues issues 'CommitLastStatus (go-map) 'CommitStatuses (go-map) 'Assignees (repo-assignees repo u) 'Labels labels 'NumLabels (length labels) 'IssueRefEndNames (by-ref issues short-ref) 'IssueRefURLs (by-ref issues (cut ref-url (repo-link repo) <>)) 'OpenProjects (repo-projects repo #f) 'ClosedProjects (repo-projects repo #t)
         'ApprovalCounts (make-func (lambda (id kind) (let (r (find (lambda (r) (and (eqv? (hash-ref r 'issue_id) id) (eqv? (hash-ref r 'type) (cond ((equal? kind "reject") 3) ((equal? kind "waiting") 4) (else 1))))) counts)) (if r (hash-ref r 'n) 0))))
         'PinnedIssues (if (boolean? pull?) (map (cut issue-object <> repo o) (rows "SELECT * FROM issue WHERE repo_id = ? AND is_pull = ? AND pin_order > 0 ORDER BY pin_order" id (if pull? 1 0))) [])
         'IsRepoAdmin (and u (>= mode 3)) 'OpenCount open 'ClosedCount closed 'AllCount (+ open closed) 'AllStatesLink (link "all") 'OpenLink (link "open") 'ClosedLink (link "closed") 'SelLabelIDs chosen 'SelectLabels select 'ViewType view 'SortType sort

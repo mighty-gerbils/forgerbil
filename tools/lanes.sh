@@ -1,0 +1,25 @@
+#!/bin/bash
+# lanes.sh: every test on the image (tools/image.sh first), in five lanes at once, each with its own servers (31N8, 31N9), containers
+# and copies of one snapshot of the reference. About 80 seconds. What each test said stays in ~/.cache/forgerbil-scratch/lane-out.
+# Expected: markdown 20 of 40, diffs 142 of 148 (the known differences in AGENTS.md); everything else without a difference.
+S=~/.cache/forgerbil-scratch; R=$(cd "$(dirname "$0")/.." && pwd)
+podman unshare rm -rf $S/snap; mkdir -p $S/snap/data; podman unshare cp -a $S/ref/data/. $S/snap/data/
+up() { # lane kind(port|both)
+  (cd $S/lane-$1; [ $2 = both ] && { tools/ref-copy.sh >/dev/null & }; tools/serve.sh image >/dev/null; wait)
+  for p in 31${1}8 $([ $2 = both ] && echo 31${1}9); do for i in $(seq 100); do curl -m 2 -sf -o /dev/null localhost:$p/api/healthz && continue 2; sleep .3; done; echo "FAILED lane $1: $p doesn't start"; done; }
+t() { # lane kind name command…
+  local l=$1 k=$2 n=$3; shift 3; [ $k = same ] || up $l $k; local a=$SECONDS o=$S/lane-out/$n; (cd $S/lane-$l; timeout 400 "$@" > $o 2>&1); local r=$?
+  echo "== $n: exit $r, $((SECONDS-a)) s: $(tail -1 $o | cut -c1-200)"; grep -hE '^(DIFF|FAILED)' $o | head -8 | cut -c1-250
+  podman logs forgerbil-dev-$l 2>&1 | grep -A3 '^error' | cut -c1-300 | awk '!s[$0]++' | head -8; }
+rm -rf $S/lane-out; mkdir -p $S/lane-out
+for l in 1 2 3 4 5; do rm -rf $S/lane-$l; mkdir -p $S/lane-$l; cp -r $R/test $R/tools $R/src $S/lane-$l/
+  find $S/lane-$l -type f \( -name '*.sh' -o -name '*.py' \) -print0 | xargs -0 sed -i -E "s/\b3018\b/31${l}8/g; s/\b3019\b/31${l}9/g; s/forgerbil-dev/&-$l/g; s/forgerbil-ref-copy/&-$l/g; s#scratch/ref/data#scratch/snap/data#g; s#/ref-copy\b([^.])#/ref-copy$l\1#g; s#/copy\b#/copy$l#g; s#\"(ref-)?copy\"#\"\1copy$l\"#g"; done
+P="python3 -I test/pages"
+(t 1 both review-writes $P/review-writes.py; t 1 port refusals bash test/pages/refusals.sh) > $S/lane-out/L1 & 
+(t 2 both pull-writes $P/pull-writes.py; t 2 port tokens sh test/git/tokens.sh) > $S/lane-out/L2 &
+(t 3 both writes $P/writes.py; t 3 port api-write-refusals $P/api-write-refusals.py) > $S/lane-out/L3 &
+(t 4 both api-writes $P/api-writes.py; t 4 both api-pull-writes $P/api-pull-writes.py) > $S/lane-out/L4 &
+(up 5 port; for x in "pages" "markdown -m" "diffs -d"; do set -- $x; t 5 same compare-$1 $P/compare.py -q $2 & done; t 5 same injection $P/injection.py & wait
+ t 5 same compare-issues $P/compare.py -q -i; t 5 same http bash test/git/http.sh; podman unshare cp -a $S/ref/data/. $S/snap/data/; t 5 port api $P/api.py; t 5 same api-refusals $P/api-refusals.py) > $S/lane-out/L5 &
+wait; cat $S/lane-out/L[1-5]; echo "all lanes finished in $SECONDS s"
+for l in 1 2 3 4 5; do podman rm -f -t 2 forgerbil-dev-$l forgerbil-ref-copy-$l >/dev/null 2>&1; podman unshare rm -rf $S/lane-$l $S/copy$l $S/ref-copy$l; done; podman unshare rm -rf $S/snap

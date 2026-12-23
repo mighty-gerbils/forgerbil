@@ -246,6 +246,10 @@
       (run! "UPDATE issue SET deadline_unix = ? WHERE id = ?" at (id-of i))
       (let-values (((kind content) (cond ((zero? at) (values 18 (date-text old))) ((zero? old) (values 16 (date-text at))) (else (values 17 (string-append (date-text at) "|" (date-text old)))))))
         (add-comment! u repo i kind 'content content)))))
+;; the branch or tag an issue is about
+(def (set-ref! u repo i ref)
+  (let ((old (text (hash-ref i 'ref))) (short (lambda (s) (if (string-prefix? "refs/heads/" s) (substring s 11 (string-length s)) s))))
+    (run! "UPDATE issue SET ref = ? WHERE id = ?" ref (id-of i)) (add-comment! u repo i 33 'old_ref (short old) 'new_ref (short ref))))
 (def (set-locked! u repo i lock? reason) (run! "UPDATE issue SET is_locked = ? WHERE id = ?" (if lock? 1 0) (id-of i)) (add-comment! u repo i (if lock? 23 24) 'content reason))
 (def (watch! u i on?*)
   (if (value "SELECT id FROM issue_watch WHERE user_id = ? AND issue_id = ?" (id-of u) (id-of i)) (run! "UPDATE issue_watch SET is_watching = ?, updated_unix = ? WHERE user_id = ? AND issue_id = ?" (if on?* 1 0) (now) (id-of u) (id-of i))

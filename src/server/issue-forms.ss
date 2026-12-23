@@ -23,8 +23,8 @@
     ((dependencies) (json-error (if (pull? i) "repo.issues.dependency.pr_close_blocked" "repo.issues.dependency.issue_close_blocked")))
     (else (fine))))
 
-;; opening a closed pull request again needs its branches looked at: pulls.ss. (u repo i directory) => #t or an answer
-(def reopen-pull (make-parameter (lambda _ (plain 501 "Reopening a pull request is not ported yet.\n"))))
+;; opening a closed pull request again needs its branches looked at: pulls.ss. (u repo i directory) => #t, or why not: [key of the words, what is in them …]
+(def reopen-pull (make-parameter #f))
 (def after-delete (make-parameter void))    ; (directory i): a pull request's ref in the repository goes too
 
 ;;; One issue: POST /issues/N/action and /pulls/N/action
@@ -50,7 +50,7 @@
                (merged? (and (pull? i) (on? (value "SELECT has_merged FROM pull_request WHERE issue_id = ?" (id-of i))))))
           (if (or (not (member status '("close" "reopen"))) merged? (not (or (write? mode repo i) (mine? u i)))) (go-to done)
             (let* ((close? (string=? status "close")) (ready (if (and (pull? i) (not close?) (closed? i)) ((reopen-pull) u repo i directory) #t)))
-              (if (answer? ready) ready
+              (if (pair? ready) (apply json-error ready)
                 (let (r (set-closed! u repo i close?)) (if (memq r '(#t same)) (go-to done) (refused r i))))))))))))
 
 (define-action! "title"
@@ -109,13 +109,16 @@
            (if (delete-issue! i) (begin ((after-delete) directory i) (redirect (string-append (repo-link repo) (if (pull? i) "/pulls" "/issues"))))
              (plain 501 "This issue has files; deleting them is not ported yet.\n"))))))
 
+(def (reaction-blocked? u i comment)
+  (blocked? u (hash-ref i 'poster_id) (value "SELECT owner_id FROM repository WHERE id = ?" (hash-ref i 'repo_id)) (if (> comment 0) (value "SELECT poster_id FROM comment WHERE id = ?" comment) (hash-ref i 'poster_id))))
+(def (allowed-reactions) (map string-trim (string-split (setting "ui.REACTIONS" (joined known-reactions ",")) #\,)))
 (def known-reactions '("+1" "-1" "laugh" "hooray" "confused" "heart" "rocket" "eyes"))
 (def (reaction-answer rq u i comment form rest link)
   (let ((kind (form-value form "content")) (action (if (= (length rest) 1) (car rest) "")))
     (cond
      ((not (member action '("react" "unreact"))) (not-found rq))
-     ((not (member kind (map string-trim (string-split (setting "ui.REACTIONS" (joined known-reactions ",")) #\,)))) (plain 400 "No such reaction.\n"))
-     ((and (string=? action "react") (blocked? u (hash-ref i 'poster_id) (if (> comment 0) (value "SELECT poster_id FROM comment WHERE id = ?" comment) (hash-ref i 'poster_id)))) (forbidden))
+     ((not (member kind (allowed-reactions))) (plain 400 "No such reaction.\n"))
+     ((and (string=? action "react") (reaction-blocked? u i comment)) (forbidden))
      (else
       (react! u i comment kind (string=? action "react"))
       (if (not (value "SELECT id FROM reaction WHERE issue_id = ? AND comment_id = ? LIMIT 1" (id-of i) comment)) (json-answer 200 (go-map 'empty #t 'html ""))
@@ -139,7 +142,7 @@
       (let loop ((l (filter (lambda (i) (not (and (pull? i) (on? (value "SELECT has_merged FROM pull_request WHERE issue_id = ?" (id-of i)))))) issues)))
         (if (null? l) (fine)
           (let* ((i (car l)) (ready (if (and (pull? i) (not close?) (closed? i)) ((reopen-pull) u repo i directory) #t)))
-            (if (answer? ready) ready
+            (if (pair? ready) (apply json-error ready)
               (let (r (set-closed! u repo i close?))
                 (case r
                   ((dependencies) (json-answer 412 (go-map 'error (tr "repo.issues.dependency.issue_batch_close_blocked" (hash-ref i 'index))))) ((blocked) (refused r i)) (else (loop (cdr l))))))))))))

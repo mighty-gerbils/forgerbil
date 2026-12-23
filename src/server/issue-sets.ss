@@ -1,7 +1,7 @@
 ;;; issue-sets.ss: a repository's labels and milestones: their pages, forms and buttons (routers/web/repo/issue_label.go, milestone.go).
 (import :std/string/misc :std/text/pregexp
         "../template/value" "settings" "locale" "helpers" "db" "model" "web" "page" "repo" "markup" "issues" "issue-view" "issue-write" "issue-forms")
-(export)
+(export colour-of new-label! change-label! delete-label! add-milestone! change-milestone! close-milestone! delete-milestone! end-of-day)
 
 (def (labels-link repo) (string-append (repo-link repo) "/labels"))
 (def (milestones-link repo) (string-append (repo-link repo) "/milestones"))
@@ -23,6 +23,12 @@
     (and m (if (= (string-length s) 4) (apply string-append "#" (map (lambda (c) (string-append c c)) (cdr m))) s))))
 (def (new-label! repo name description colour exclusive?)
   (let (at (now)) (insert! "label" 'repo_id (id-of repo) 'org_id 0 'name name 'exclusive (if exclusive? 1 0) 'description description 'color colour 'num_issues 0 'num_closed_issues 0 'created_unix at 'updated_unix at 'archived_unix 0)))
+
+(def (change-label! l name description colour exclusive? archived?)
+  (run! "UPDATE label SET name = ?, description = ?, color = ?, exclusive = ?, archived_unix = ?, updated_unix = ? WHERE id = ?" name description colour (if exclusive? 1 0)
+        (let (old (or (hash-ref l 'archived_unix) 0)) (cond ((not archived?) 0) ((> old 0) old) (else (now)))) (now) (id-of l))
+  (count-label! (id-of l)))
+(def (delete-label! id) (run! "DELETE FROM label WHERE id = ?" id) (run! "DELETE FROM issue_label WHERE label_id = ?" id) (run! "DELETE FROM comment WHERE label_id = ?" id))
 
 ;; the sets of labels a new repository can start with: options/label/. A line "#colour name ; description", or in a
 ;; .yaml file, "- name: …" with the lines about it below. => ((name colour description exclusive?) …)
@@ -61,12 +67,10 @@
         (let (l (row "SELECT * FROM label WHERE id = ? AND repo_id = ?" id (id-of repo)))
           (cond ((not l) (not-found rq)) ((fault form fields) => failed) ((not colour) (failed (tr-text "form.unknown_error")))
                 (else
-                 (run! "UPDATE label SET name = ?, description = ?, color = ?, exclusive = ?, archived_unix = ?, updated_unix = ? WHERE id = ?" name description colour (if exclusive? 1 0)
-                       (let (old (or (hash-ref l 'archived_unix) 0)) (cond ((not (yes? (form-value form "is_archived"))) 0) ((> old 0) old) (else (now)))) (now) id)
-                 (count-label! id) (back)))))
+                 (change-label! l name description colour exclusive? (yes? (form-value form "is_archived"))) (back)))))
        ((string=? action "delete")
         (when (value "SELECT id FROM label WHERE id = ? AND repo_id = ?" id (id-of repo))
-          (in-transaction (lambda () (run! "DELETE FROM label WHERE id = ?" id) (run! "DELETE FROM issue_label WHERE label_id = ?" id) (run! "DELETE FROM comment WHERE label_id = ?" id))))
+          (in-transaction (lambda () (delete-label! id))))
         (flash! rq "success" (tr-text "repo.issues.label_deletion_success")) (go-to (labels-link repo)))
        ((string=? action "initialize")
         (let (set (form-value form "template_name"))
@@ -78,6 +82,15 @@
 
 (def (count-milestones! repo)
   (run! "UPDATE repository SET num_milestones = (SELECT count(*) FROM milestone WHERE repo_id = ?), num_closed_milestones = (SELECT count(*) FROM milestone WHERE repo_id = ? AND is_closed = 1) WHERE id = ?" (id-of repo) (id-of repo) (id-of repo)))
+(def (add-milestone! repo title content due) ; => its id
+  (let (id (insert! "milestone" 'repo_id (id-of repo) 'name (string-trim title) 'content content 'is_closed 0 'num_issues 0 'num_closed_issues 0 'completeness 0 'created_unix (now) 'updated_unix (now) 'deadline_unix due 'closed_date_unix 0))
+    (count-milestones! repo) id))
+(def (change-milestone! m title content due) (run! "UPDATE milestone SET name = ?, content = ?, deadline_unix = ?, updated_unix = ? WHERE id = ?" (string-trim title) content due (now) (id-of m)) (count-milestone! (id-of m)))
+(def (close-milestone! repo m close?)
+  (if close? (run! "UPDATE milestone SET is_closed = 1, closed_date_unix = ?, updated_unix = ? WHERE id = ?" (now) (now) (id-of m)) (run! "UPDATE milestone SET is_closed = 0, updated_unix = ? WHERE id = ?" (now) (id-of m)))
+  (count-milestones! repo))
+(def (delete-milestone! repo m)
+  (run! "DELETE FROM milestone WHERE id = ?" (id-of m)) (count-milestones! repo) (run! "UPDATE issue SET milestone_id = 0 WHERE milestone_id = ?" (id-of m)) (run! "UPDATE repository SET updated_unix = ? WHERE id = ?" (now) (id-of repo)))
 (def (milestone-here repo id) (and (pregexp-match "^[1-9][0-9]{0,14}$" id) (row "SELECT * FROM milestone WHERE id = ? AND repo_id = ?" (string->number id) (id-of repo))))
 (def (shown-milestone rq repo m directory)
   (let (o (milestone-object m (repo-link repo))) (set-field! o 'RenderedContent (marked (hash-ref m 'content) rq (reference-names repo (rq-user rq) directory))) o))
@@ -131,13 +144,11 @@
          (else
           (in-transaction
            (lambda ()
-             (if edit? (begin (run! "UPDATE milestone SET name = ?, content = ?, deadline_unix = ?, updated_unix = ? WHERE id = ?" (string-trim title) content due (now) (id-of m)) (count-milestone! (id-of m)))
-               (insert! "milestone" 'repo_id (id-of repo) 'name (string-trim title) 'content content 'is_closed 0 'num_issues 0 'num_closed_issues 0 'completeness 0 'created_unix (now) 'updated_unix (now) 'deadline_unix due 'closed_date_unix 0))
-             (count-milestones! repo)))
+             (if edit? (change-milestone! m title content due) (add-milestone! repo title content due))))
           (flash! rq "success" (safe-text (tr (if edit? "repo.milestones.edit_success" "repo.milestones.create_success") (if edit? (string-trim title) title)))) (redirect (milestones-link repo)))))
        ((equal? rest '("delete"))
         (let (m (milestone-here repo (form-value form "id")))
-          (when m (in-transaction (lambda () (run! "DELETE FROM milestone WHERE id = ?" (id-of m)) (count-milestones! repo) (run! "UPDATE issue SET milestone_id = 0 WHERE milestone_id = ?" (id-of m)) (run! "UPDATE repository SET updated_unix = ? WHERE id = ?" (now) (id-of repo))))))
+          (when m (in-transaction (lambda () (delete-milestone! repo m)))))
         (flash! rq "success" (tr-text "repo.milestones.deletion_success")) (go-to (milestones-link repo)))
        ((not (= (length rest) 2)) (not-found rq))
        ((not (member (cadr rest) '("open" "close"))) (go-to (milestones-link repo)))
@@ -145,5 +156,5 @@
        (else
         (let (close? (string=? (cadr rest) "close"))
           (unless (eq? close? (on? (hash-ref m 'is_closed)))
-            (in-transaction (lambda () (if close? (run! "UPDATE milestone SET is_closed = 1, closed_date_unix = ?, updated_unix = ? WHERE id = ?" (now) (now) (id-of m)) (run! "UPDATE milestone SET is_closed = 0, updated_unix = ? WHERE id = ?" (now) (id-of m))) (count-milestones! repo))))
+            (in-transaction (lambda () (close-milestone! repo m close?))))
           (go-to (string-append (milestones-link repo) "?state=" (cadr rest)))))))))

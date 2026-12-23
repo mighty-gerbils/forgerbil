@@ -8,6 +8,7 @@
 
 (defstatus-code (429 "Too Many Requests"))
 (defstatus-code (422 "Unprocessable Entity"))
+(defstatus-code (423 "Locked"))
 (def (header rq name) (let (h (find (lambda (h) (string-ci=? (car h) name)) (rq-headers rq))) (and h (cdr h))))
 (def (string-ci=? a b) (and (= (string-length a) (string-length b)) (string=? (string-downcase a) (string-downcase b))))
 (def (cookie rq name)
@@ -21,7 +22,9 @@
     (let loop ((chunks []) (size 0))
       (let* ((chunk (make-u8vector 65536)) (n (req.body.read chunk 0 65536 0)))
         (cond ((zero? n) (apply u8vector-append (reverse chunks)))
-              ((> (+ size n) limit) (raise (plain 413 "The request is too large.\n")))
+              ((> (+ size n) limit)          ; closing on who still sends loses the answer: up to 32 MB more is read and dropped
+               (let drop ((left 33554432)) (let (n (req.body.read chunk 0 65536 0)) (when (< 0 n left) (drop (- left n)))))
+               (raise (plain 413 "The request is too large.\n")))
               (else (loop (cons (subu8vector chunk 0 n) chunks) (+ size n))))))))
 ;; the fields of a form, however it was sent: name=value&…, in parts, or a JSON object. Files are left out.
 ;; What can't be read is answered with 400 (raised: main.ss gives a raised answer as it is).
@@ -92,15 +95,6 @@
 (def (too-many-tries? name)
   (let (t (filter (lambda (at) (< (- (current-seconds) at) 600)) (hash-ref tries (string-downcase name) []))) (hash-put! tries (string-downcase name) t) (>= (length t) 10)))
 (def (wrong-try! name) (hash-update! tries (string-downcase name) (cut cons (current-seconds) <>) []))
-
-(def (basic-user rq)
-  (let (h (header rq "Authorization"))
-    (and h (string-prefix? "Basic " h)
-         (let* ((s (with-catch (lambda (_) "") (lambda () (utf8->string (base64-decode (substring h 6 (string-length h))))))) (i (string-index s #\:)))
-           (and i (let ((name (substring s 0 i)) (password (substring s (+ i 1) (string-length s))))
-                    (and (not (too-many-tries? name))
-                         (let (u (checked-user name password))
-                           (cond ((not u) (wrong-try! name) #f) ((second-factor? u) #f) (else u))))))))))
 
 ;;; Pages
 

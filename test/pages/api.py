@@ -13,7 +13,7 @@ MEANT = [(r".", r"^(nothing|repos/drew)$", r"."),                    # an addres
   (r".", r"^pulls|/pulls(\?|$)", r"merged_by"),              # Forgejo leaves out who merged in a list
   (r".", r".", r"parent\.permissions\."),                    # Forgejo gives the rights in the fork
   (r"robin|public", r"^users/drew/repos", r"^(Link|X-Total-Count)|^\["),  # Forgejo counts, and leaves room for, private ones they can't see
-  (r"one-repo", r".", r"user_can_|permissions\."),           # Forgejo says a token for another repository could write here
+  (r"one-repo|one-write", r".", r"user_can_|permissions\."),           # Forgejo says a token for another repository could write here
   (r".", r"^repos/drew/sample/contents/\.git/", r"."),        # Forgejo: 500
   (r".", r"since=x", r"message"), (r".", r"sha=nope", r"^(0|\.)"),    # Forgejo: an empty text
   (r".", r"branches/main%5E", r".")]                          # main^ is no branch's name
