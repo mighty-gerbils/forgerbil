@@ -36,7 +36,7 @@ is "a raw diff is text" 1 "$(curl -s -D - -o /dev/null $B/drew/diffs/$C.diff | g
 for p in issues issues/1 pulls pulls/1 pulls/1.diff pulls/1.patch pulls/1/files pulls/1/commits; do is "a private repository's $p" 404 "$(code "$B/drew/secret/$p")"; done
 for p in issues/0 issues/99999999999999999999 issues/1x issues/--all pulls/30/commits/HEAD pulls/30/commits/--all pulls/30/files/--all pulls/30/files/main..HEAD "pulls/30/files/$(printf %040d 0)" pulls/1.diff issues/30.diff pulls/30.zip; do is "no such page: $p" 404 "$(code "$B/drew/talk/$p")"; done
 sql "INSERT INTO review (type, reviewer_id, issue_id, content, created_unix, updated_unix) VALUES (0, 1, (SELECT id FROM issue WHERE repo_id = (SELECT id FROM repository WHERE lower_name = 'talk') AND \"index\" = 30), 'x', 1, 1)"
-sql "INSERT INTO comment (type, poster_id, issue_id, review_id, tree_path, line, content, created_unix, updated_unix, invalidated) SELECT 21, 1, issue_id, max(id), 'README.md', 1, 'a-pending-remark', 1, 1, 0 FROM review WHERE type = 0"
+sql "INSERT INTO comment (type, poster_id, issue_id, review_id, tree_path, line, content, created_unix, updated_unix, invalidated) SELECT 21, 1, issue_id, max(id), 'poem.txt', 3, 'a-pending-remark', 1, 1, 0 FROM review WHERE type = 0"
 is "a review not sent yet is its writer's alone" 0 "$(for p in pulls/30 pulls/30/files; do curl -s "$B/drew/talk/$p"; done | grep -c a-pending-remark)"
 curl -s -o /dev/null -c mine -d 'user_name=drew&password=reference-Pass1' $B/user/login
 is "its writer sees it" yes "$(curl -s -b mine "$B/drew/talk/pulls/30/files" | grep -q a-pending-remark && echo yes)"
