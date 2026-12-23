@@ -1,6 +1,6 @@
 ;;; main.ss: Forgerbil's server. FORGERBIL_LISTEN (inet4:127.0.0.1:3018), FORGERBIL_CONFIG (Forgejo's app.ini), FORGERBIL_ASSETS.
 (import :std/error :std/interface :std/io :std/log :std/net/http/server :std/net/uri :std/string/misc :std/text/pregexp
-        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "repo" "commits" "issues" "issue-view" "pulls" "issue-forms" "issue-sets" "pushes" "merges" "reviews" "activity")
+        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "repo" "commits" "issues" "issue-view" "pulls" "issue-forms" "issue-sets" "pushes" "merges" "reviews" "activity" (only-in "api" api) (prefix-in "api-read" read/))
 (export main)
 
 (def (home rq)
@@ -75,9 +75,12 @@
          (a (with-catch
              (lambda (e) (if (answer? e) e (begin (log-line "error: " req.method " " req.url.path ": " (call-with-output-string (cut display-exception e <>))) (plain 500 "Internal server error\n"))))
              (lambda ()
-               (let (token (cookie rq (session-cookie)))
-                 (set! (rq-session rq) token) (set! (rq-user rq) (session-user token)) (prepare! rq)
-                 (if (from-elsewhere? rq) (plain 403 "This request came from another site.\n") (route rq)))))))
+               (match (rq-path rq)
+                 (["api" "v1" . names] (api rq names))   ; no session: a page of another site can't use someone's
+                 (else
+                  (let (token (cookie rq (session-cookie)))
+                    (set! (rq-session rq) token) (set! (rq-user rq) (session-user token)) (prepare! rq)
+                    (if (from-elsewhere? rq) (plain 403 "This request came from another site.\n") (route rq)))))))))
     (log-line req.method " " req.url.path " " (answer-status a) " " (- (milliseconds) start) "ms")
     (if (procedure? (answer-body a)) ((answer-body a) req res)
       (res.write! (status-code->status (answer-status a)) (append (rq-cookies rq) (answer-headers a)) (if (equal? req.method "HEAD") (u8vector) (answer-body a))))))

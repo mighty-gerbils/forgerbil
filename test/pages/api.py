@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""api.py [-v] [path…]: asks the reference (3017) and the port (3018) the same of their API, as a visitor, with passwords and with tokens
+of different scopes (test/data/make-tokens.py makes them; the port needs a copy of the data made after that), and compares the status,
+the headers and the JSON, field by field and in order. -v shows every difference."""
+import base64, concurrent.futures, itertools, json, os, re, sys, threading, urllib.error, urllib.parse, urllib.request
+REF, OURS = "http://localhost:3017", "http://localhost:3018"
+T = json.load(open(os.path.expanduser("~/.cache/forgerbil-scratch/tokens.json")))
+basic = lambda n, p="reference-Pass1": "Basic " + base64.b64encode(f"{n}:{p}".encode()).decode()
+WHO = {"visitor": None, "drew": basic("drew"), "robin": basic("robin"), **{"token " + n: "token " + t for n, t in T.items()}}
+HEADERS = ("Content-Type", "Link", "X-Total-Count", "Access-Control-Expose-Headers", "X-Page", "X-PerPage", "X-Total", "X-PageCount", "X-HasMore", "X-Gitea-Object-Type", "Cache-Control", "Content-Disposition")
+# where the port differs on purpose: (who, path, what), each a pattern
+MEANT = [(r".", r"^(nothing|repos/drew)$", r"."),                    # an address that isn't there: JSON
+  (r".", r"^pulls|/pulls(\?|$)", r"merged_by"),              # Forgejo leaves out who merged in a list
+  (r".", r".", r"parent\.permissions\."),                    # Forgejo gives the rights in the fork
+  (r"robin|public", r"^users/drew/repos", r"^(Link|X-Total-Count)|^\["),  # Forgejo counts, and leaves room for, private ones they can't see
+  (r"one-repo", r".", r"user_can_|permissions\."),           # Forgejo says a token for another repository could write here
+  (r".", r"^repos/drew/sample/contents/\.git/", r"."),        # Forgejo: 500
+  (r".", r"since=x", r"message"), (r".", r"sha=nope", r"^(0|\.)"),    # Forgejo: an empty text
+  (r".", r"branches/main%5E", r".")]                          # main^ is no branch's name
+
+def ask(base, path, who=None, method="GET", headers={}):
+    r = urllib.request.Request(base + "/api/v1/" + path, method=method, headers={**({"Authorization": who} if who else {}), **headers})
+    try: a = urllib.request.urlopen(r, timeout=60)
+    except urllib.error.HTTPError as e: a = e
+    return a.status, {h: a.headers[h] for h in HEADERS if a.headers[h]}, a.read()
+def clean(base, a):
+    status, headers, body = a; headers = {k: re.sub("http://localhost:301[78]", "HOST", v) for k, v in headers.items()}; text = body.decode("utf8", "replace")
+    text = re.sub("http://localhost:301[78]", "HOST", text)       # the copy keeps the reference's ROOT_URL
+    if "json" not in headers.get("Content-Type", ""): return status, headers, text
+    try: v = json.loads(text, object_pairs_hook=lambda p: [["{}", k, x] for k, x in p] or "{}")
+    except ValueError: return status, headers, text
+    # Go goes through a map for a commit's files: their order is chance
+    def walk(v):
+        if not isinstance(v, list): return v
+        if v and v[0] == "{}" and v[1] == "files" and isinstance(v[2], list): return ["{}", "files", sorted(v[2], key=str)]
+        # repositories of the same name, sorted by name: which comes first is SQLite's choice
+        if v and isinstance(v[0], list) and any(isinstance(x, list) and x[:2] == ["{}", "full_name"] for x in v[0]):
+            get = lambda r, k: next(x[2] for x in r if x[1] == k); v = [r for _, g in itertools.groupby(v, lambda r: get(r, "name")) for r in sorted(g, key=lambda r: get(r, "id"))]
+        return [walk(x) for x in v]
+    return status, headers, walk(v)
+def flat(v, at=""):
+    if isinstance(v, list):
+        if v and v[0] == "{}": yield from flat(v[2], at + "." + v[1]); return
+        named = v and all(isinstance(x, list) and x and x[0] == "{}" for x in v)
+        if not v: yield at, "[]"
+        for i, x in enumerate(v): yield from flat(x, at if named else f"{at}[{i}]")
+    else: yield at, json.dumps(v, ensure_ascii=False)
+def meant(who, path, what): return any(re.search(w, who) and re.search(p, path) and re.search(d, what) for w, p, d in MEANT)
+def differences(a, b):
+    out = [] if a[0] == b[0] else [f"status {a[0]} / {b[0]}"]
+    out += [f"{h}: {a[1].get(h)} / {b[1].get(h)}" for h in HEADERS if a[1].get(h) != b[1].get(h)]
+    if a[0] == 401 and b[0] == 401: return out      # Forgejo repeats the token it was given; the port doesn't
+    if a[2] != b[2]:
+        x, y = (list(flat(v)) if isinstance(v, list) else list(enumerate(str(v).splitlines())) for v in (a[2], b[2]))
+        dx, dy = dict(x), dict(y); some = [f"{k}: {str(dx.get(k, '(none)'))[:150]} / {str(dy.get(k, '(none)'))[:150]}" for k in dict.fromkeys([k for k, _ in x] + [k for k, _ in y]) if dx.get(k) != dy.get(k)]
+        out += some or ["the fields come in another order"]
+    return out
+
+def paths():
+    one = json.loads(ask(REF, "repos/drew/diffs/commits?limit=50&stat=false&files=false&verification=false")[2]); ids = [c["sha"] for c in one]
+    many = ["version", "settings/ui", "settings/api", "settings/repository", "settings/attachment", "user", "user/repos", "user/repos?order_by=newest", "user/repos?order_by=x", "users/search", "users/search?q=ro", "users/search?uid=1", "users/search?sort=newest&limit=1", "users/drew", "users/robin", "users/DREW", "users/nobody", "users/drew/repos", "users/drew/repos?limit=2&page=2", "users/robin/repos",
+      "repos/search", "repos/search?q=dif", "repos/search?limit=2", "repos/search?limit=2&page=2", "repos/search?page=9", "repos/search?sort=updated&order=desc", "repos/search?sort=id", "repos/search?sort=x", "repos/search?mode=fork", "repos/search?mode=source", "repos/search?mode=x", "repos/search?uid=1", "repos/search?uid=2", "repos/search?uid=1&exclusive=true", "repos/search?private=false", "repos/search?is_private=true", "repos/search?q=drew/talk",
+      "repos/search?q=pull&includeDesc=true", "repositories/1", "repositories/2", "repositories/99", "repositories/x", "nothing", "repos/drew", "repos/nobody/x", "repos/drew/nothing"]
+    for r in ("drew/sample", "drew/secret", "robin/talk"):
+        many += [f"repos/{r}{p}" for p in ("", "/branches", "/tags", "/commits?limit=3", "/contents", "/languages", "/labels", "/milestones", "/issues", "/pulls", "/issues/comments")]
+    s = "repos/drew/sample/"; many += [s + p for p in ("branches/main", "branches/feature", "branches/nope", "branches/main%5E", "tags/v1.0", "tags/nope", "commits?sha=v1.0", "commits?sha=main~1", "commits?sha=nope", "commits?path=README.md", "commits?path=nope", "commits?limit=1&page=2", "commits?not=v1.0", "commits?stat=false&files=false&verification=false",
+      "git/commits/main", "git/commits/nope", "git/commits/a%20b", "contents/README.md", "contents/README.md?ref=v1.0", "contents/README.md?ref=nope", "contents/nope", "contents/.git/config", "raw/README.md", "raw/main/README.md", "raw/v1.0/README.md", "raw/README.md?ref=feature", "raw/nope", "contents/src", "contents/?ref=feature")]
+    d = "repos/drew/diffs/"; many += [d + "branches", d + "tags", d + "commits", d + "commits?page=2", d + "commits?limit=50&page=2", d + "contents", d + "contents/docs", d + "contents/twenty", d + "contents/twenty/01.txt", d + "contents/gr%C3%B6%C3%9Fe%20%E2%98%83.txt", d + "commits?path=numbers.txt", d + "commits?sha=side"]
+    many += [d + "git/commits/" + i for i in ids if ids.index(i) < 25] + [d + "git/commits/" + ids[0][:9], d + "contents?ref=" + ids[0], d + "contents?ref=" + ids[0][:9], d + "raw/" + ids[0] + "/numbers.txt"]
+    t = "repos/drew/talk/"; many += [t + p for p in ("labels", "labels?limit=2&page=2", "labels?sort=mostissues", "labels/1", "labels/bug", "labels/99", "milestones", "milestones?state=closed", "milestones?state=open", "milestones?name=1", "milestones/1", "milestones/99", "issues", "issues?limit=5&page=2", "issues?state=closed", "issues?state=all&type=pulls", "issues?state=all&type=issues", "issues?state=all&sort=oldest",
+      "issues?sort=mostcomment", "issues?sort=leastupdate", "issues?sort=nearduedate", "issues?labels=bug", "issues?labels=nolabel", "issues?labels=bug,nolabel", "issues?milestones=1", "issues?created_by=robin", "issues?created_by=nobody", "issues?assigned_by=drew", "issues?mentioned_by=drew", "issues?since=2099-01-01T00:00:00Z", "issues?before=2099-01-01T00:00:00Z", "issues?since=x", "issues/comments", "issues/comments?limit=3", "issues/999", "issues/x", "issues/1/labels", "issues/999/comments",
+      "issues/comments/1", "issues/comments/2", "issues/comments/999", "pulls", "pulls?state=all", "pulls?state=closed", "pulls?state=all&sort=oldest", "pulls?state=all&sort=leastupdate", "pulls?state=all&sort=mostcomment", "pulls?state=all&base=main", "pulls?poster=robin&state=all", "pulls?poster=nobody", "pulls?labels=1&state=all", "pulls?milestone=1&state=all", "pulls/1", "pulls/999", "pulls/30.diff", "pulls/30.patch")]
+    many += [t + f"issues/{n}" for n in (1, 2, 3, 4, 5, 30, 31)] + [t + f"issues/{n}/comments" for n in (1, 2, 30)] + [t + f"pulls/{n}{p}" for n in range(30, 35) for p in ("", "/commits", "/files", "/files?limit=1")]
+    return many
+FEW = ["user", "version", "settings/ui", "users/drew", "users/robin", "users/search", "user/repos", "users/drew/repos", "repos/search", "repositories/2", "repos/drew/sample", "repos/drew/secret", "repos/drew/secret/contents", "repos/drew/secret/issues", "repos/drew/sample/branches", "repos/drew/sample/issues", "repos/drew/talk/pulls?limit=1", "repos/drew/talk/labels", "repos/robin/talk"]
+
+def main():
+    verbose = "-v" in sys.argv; given = [a for a in sys.argv[1:] if not a.startswith("-")]
+    jobs = [(w, p) for w in WHO for p in (given or (paths() if w in ("visitor", "drew", "robin") else FEW))]
+    # to the same port with the same port number: the text of a page's address is as long on both sides
+    def one(job): w, p = job; return job, [d for d in differences(clean(REF, ask(REF, p, WHO[w])), clean(OURS, ask(OURS, p, WHO[w]))) if not meant(w, p, d)]
+    with concurrent.futures.ThreadPoolExecutor(8) as pool: done = list(pool.map(one, jobs))
+    bad = [(j, d) for j, d in done if d]
+    for (w, p), d in bad: print(f"{w}: {p}\n   " + "\n   ".join(d if verbose else d[:4] + ([f"… {len(d) - 4} more"] if len(d) > 4 else [])))
+    print(f"{len(done) - len(bad)} of {len(done)} answers are the same")
+    return 1 if bad else 0
+sys.exit(main())

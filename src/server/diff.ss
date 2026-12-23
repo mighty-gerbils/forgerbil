@@ -2,7 +2,7 @@
 ;;; line, with limits, and made into the objects of the templates. Colours (Chroma) aren't ported: code is plain text.
 (import :std/error :std/io :std/string/misc :std/text/diff :std/text/pregexp :std/encoding/hex :std/crypto/digest
         "../template/value" "settings" "helpers" "db" "git" "odd")
-(export read-diff read-patch dfile-sections file-object changed-files name-hash section-object make-dline make-expander excerpt-head opens? dfile-name dfile-old-name dfile-binary? blob-lines lines-in sniff-image empty-tree make-budget)
+(export read-diff read-patch file-object changed-files name-hash section-object make-dline make-expander excerpt-head opens? blob-lines lines-in sniff-image empty-tree make-budget (struct-out dfile))
 
 ;; type: 1 the same, 2 added, 3 removed, 4 the head of a section; info: an expander, for a head
 (defstruct dline (type left right match text info) final: #t)

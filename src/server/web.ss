@@ -1,5 +1,5 @@
 ;;; web.ss: a request, its session, and a page as an answer.
-(import :std/error :std/io :std/net/http/server :std/net/uri :std/net/address :std/string/misc :std/encoding/hex :std/encoding/base64 :std/encoding/json (only-in :std/crypto/random random-bytes)
+(import :std/error :std/io :std/net/http/server :std/net/uri :std/net/address :std/string/misc :std/encoding/hex :std/encoding/base64 :std/encoding/json (only-in :std/crypto/random random-bytes) (only-in :std/crypto/digest sha256)
         "../template/value" "../template/render" "settings" "locale" "helpers" "db" "model" "password" "multipart")
 (export #t)
 
@@ -7,6 +7,7 @@
 (defstruct answer (status headers body) final: #t)   ; body: bytes, or a procedure given the raw request and response
 
 (defstatus-code (429 "Too Many Requests"))
+(defstatus-code (422 "Unprocessable Entity"))
 (def (header rq name) (let (h (find (lambda (h) (string-ci=? (car h) name)) (rq-headers rq))) (and h (cdr h))))
 (def (string-ci=? a b) (and (= (string-length a) (string-length b)) (string=? (string-downcase a) (string-downcase b))))
 (def (cookie rq name)
@@ -61,12 +62,26 @@
   (set! (rq-cookies rq)
     (cons (cons "Set-Cookie" (string-append name "=" value "; Path=/" (if age (string-append "; Max-Age=" (number->string age)) "") "; HttpOnly" (if (https?) "; Secure" "") "; SameSite=Lax")) (rq-cookies rq))))
 
+;; Checking a password takes 0.2 s, on purpose, and stops the whole server meanwhile. git and the API send it with every request:
+;; a right one is known again for five minutes, by a hash with a key of this process and the user's stored hash (so a new password ends it).
+(def good-key (random-bytes 32))
+(def good-ones (make-hash-table-string))    ; hash => when it was checked
+(def good-lock (make-mutex 'passwords))
+(def (right-password? password u)
+  (let ((key (hex-encode (sha256 (u8vector-append good-key (string->utf8 (string-append (hash-ref u 'passwd_hash_algo) "\n" (hash-ref u 'passwd) "\n" (hash-ref u 'salt) "\n" password)))))) (now (current-seconds)))
+    (or (with-lock good-lock (lambda () (let (at (hash-get good-ones key)) (and at (< (- now at) 300)))))
+        (and (password-matches? password (hash-ref u 'passwd_hash_algo) (hash-ref u 'passwd) (hash-ref u 'salt))
+             (with-lock good-lock
+               (lambda ()
+                 (for-each (lambda (p) (when (>= (- now (cdr p)) 300) (hash-remove! good-ones (car p)))) (hash->list good-ones))
+                 (when (< (hash-length good-ones) 1000) (hash-put! good-ones key now)) #t))))))
+
 ;; a name and a password, or #f. A second factor isn't ported: such an account can't sign in here.
 (def (checked-user name password)
   (let* ((u (if (string-index name #\@) (row "SELECT u.* FROM user u JOIN email_address e ON e.uid = u.id WHERE e.lower_email = ? AND e.is_activated = 1" (string-downcase name)) (user-by-name name))))
     (cond
      ((not (and u (eqv? (hash-ref u 'type) 0) (memv (hash-ref u 'login_type) '(0 1 #f)))) (password-matches? password "pbkdf2$320000$50" "" "00000000") #f)
-     ((not (password-matches? password (hash-ref u 'passwd_hash_algo) (hash-ref u 'passwd) (hash-ref u 'salt))) #f)
+     ((not (right-password? password u)) #f)
      ((not (and (on? (hash-ref u 'is_active)) (not (on? (hash-ref u 'prohibit_login))))) #f)
      (else u))))
 (def (second-factor? u)
