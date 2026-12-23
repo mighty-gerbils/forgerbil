@@ -13,13 +13,13 @@ TLS, rate limits and a firewall are the proxy's work (Squeakeasy), not this serv
 ## What is where
 
 - `src/template/`: `parse` (a template's text), `value` (Go's values, printing, comparing), `escape` (html/template's escaping by context: a **security boundary**, keep it function by function like Go's), `render`.
-- `src/server/`: `settings` (app.ini), `locale`, `db`, `git` (runs git), `password`, `helpers` (what templates call), `model` (users, repositories, **who may do what**), `web` (request, session, page), `sanitize` (someone else's HTML: a **security boundary**), `markup` (Markdown), `repo` (code pages, git over HTTP), `activity` (dashboard), `language`, `page`, `main` (addresses).
-- `data/`: emoji and language colours, made from Forgejo's and go-enry's sources.
+- `src/server/`: `settings` (app.ini), `locale`, `db`, `git` (runs git), `password`, `helpers` (what templates call), `model` (users, repositories, **who may do what**), `web` (request, session, page), `sanitize` (someone else's HTML: a **security boundary**), `markup` (Markdown), `repo` (code pages, git over HTTP), `commits` (history, a commit, its raw diff, the lines around a hunk), `diff` (git's diff as the pages want it; the words changed come from `:std/text/diff`), `activity` (dashboard), `language`, `page`, `main` (addresses).
+- `data/`: emoji, language colours and names of vendored files, made from Forgejo's and go-enry's sources.
 - `Containerfile`, `tools/image.sh`: the image. The pages come out of Forgejo's own image.
 
 ## Working on it
 
-Everything is built in a container; the tree of Gerbil in it is `$GERBIL_TREE` (staging, 75ae94d72, built for musl).
+Everything is built in a container; the tree of Gerbil in it is `$GERBIL_TREE` (staging 75ae94d72 with `:std/text/diff`, PR 1638, built for musl).
 
 - `tools/dev.sh [compare's arguments]`: compiles, starts on a **copy** of the reference's data (localhost:3018), compares.
 - `tools/image.sh` builds the program and the image (2 minutes); `tools/serve.sh image` starts it on a fresh copy. Before calling anything done, run every test on the image, not only the dev server: a library it lacks shows only there.
@@ -29,20 +29,22 @@ Everything is built in a container; the tree of Gerbil in it is `$GERBIL_TREE` (
 
 ## Tests
 
-- `test/pages/compare.py [-v] [-q] [-m] [path …]`: each page piece by piece against the reference (`-m`: the Markdown samples, repository drew/markdown).
-- `test/pages/refusals.sh`: what must not work. `test/git/http.sh`: clone and push.
+- `test/pages/compare.py [-v] [-q] [-m] [path …]`: each page piece by piece against the reference (`-m`: the Markdown samples, repository drew/markdown; `-d`: commits and diffs, repository drew/diffs, made by `test/data/make-diffs.sh`).
+- `test/pages/refusals.sh`: what must not work. `test/git/http.sh`: clone and push. Not these two at once: the first locks accounts.
 - `test/pages/injection.py`: the hostile READMEs. `tools/measure.py`: speed and memory beside Forgejo.
 - `test/template/`: 2,291 cases against real Go (`compare.ss`), and every template compiles (`check-all.ss`).
 - `FORGERBIL_MISSING=1` (on in dev) logs each field a page asked for and didn't get.
 
 ## Not there yet (2026-12-22)
 
-Every address but `/`, sign-in, a repository's home, `src`, `raw`, `media`, `assets`, `avatars` and git over HTTP is a 404, though Forgejo's pages link to them. Also missing:
+Every address but `/`, sign-in, a repository's home, `src`, `raw`, `media`, `commits`, `commit`, `blob_excerpt`, `assets`, `avatars` and git over HTTP is a 404, though Forgejo's pages link to them. Also missing:
 code colours (Chroma), links for @names, #numbers and commit ids, notifications and feed entries after a push, push hooks, rights by an organisation's teams (members have only what the public has), second factors, "remember me", languages other than English, LFS, signature checks.
 Known differences in Markdown: `compare.py -m` shows them; ids of footnotes are numbers, not names.
+Known differences in commits: no colours, no table for a CSV file, no graph; a file shown alone stops at 20,000 lines; words are compared for 2 seconds a page at most, then whole lines are marked; `limit` is 200 at most; `files=` is a name taken literally, and an unknown one shows nothing (Forgejo shows the whole commit).
 
 ## Rules
 
+- What any Gerbil program could use isn't ours: make it an `:std` module and open a pull request to mighty-gerbils/gerbil (its branch v0.19-staging), one each.
 - A page asks for something we don't have yet: say so (`unported`, or a refusal), never pretend. Pushing to a repository with protected branches is refused, since the rules aren't checked yet.
 - An account with a second factor can't sign in here yet: a password alone is never enough for it.
 - A query to SQLite blocks the whole server: keep them short.

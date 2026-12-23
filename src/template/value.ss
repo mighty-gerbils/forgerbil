@@ -108,6 +108,8 @@
         (else (error "a value Go doesn't have" v))))
 
 (def (float-text v)
+  (cond ((not (= v v)) "NaN") ((= v +inf.0) "+Inf") ((= v -inf.0) "-Inf") (else (finite-text v))))
+(def (finite-text v)
   (if (and (= v (floor v)) (< (abs v) 1e21)) (number->string (inexact->exact (floor v)))
     (let (s (number->string (exact->inexact v)))
       (cond ((char=? (string-ref s 0) #\.) (string-append "0" s))
@@ -171,17 +173,18 @@
        (when (< i n)
          (let (c (string-ref fmt i))
            (if (not (char=? c #\%)) (begin (write-char c out) (loop (+ i 1) arg))
-             (let flags ((i (+ i 1)) (left? #f) (zero? #f) (plus? #f) (arg arg))
+             (let flags ((i (+ i 1)) (left? #f) (zero? #f) (plus? #f) (arg arg) (star #f)) ; star: a width that is an argument
                (let (c (if (< i n) (string-ref fmt i) #\!))
                  (case c
-                   ((#\-) (flags (+ i 1) #t zero? plus? arg))
-                   ((#\0) (flags (+ i 1) left? #t plus? arg))
-                   ((#\+) (flags (+ i 1) left? zero? #t arg))
-                   ((#\#) (flags (+ i 1) left? zero? plus? arg))
+                   ((#\-) (flags (+ i 1) #t zero? plus? arg star))
+                   ((#\0) (flags (+ i 1) left? #t plus? arg star))
+                   ((#\+) (flags (+ i 1) left? zero? #t arg star))
+                   ((#\#) (flags (+ i 1) left? zero? plus? arg star))
+                   ((#\*) (flags (+ i 1) left? zero? plus? (+ arg 1) (let (w (and (< arg (vector-length given)) (vector-ref given arg))) (if (exact-integer? w) (max 0 (min w 100000)) 0))))
                    ((#\[) (let (close (let find ((j i)) (if (char=? (string-ref fmt j) #\]) j (find (+ j 1)))))
-                            (flags (+ close 1) left? zero? plus? (- (string->number (substring fmt (+ i 1) close)) 1))))
+                            (flags (+ close 1) left? zero? plus? (- (string->number (substring fmt (+ i 1) close)) 1) star)))
                    (else
-                    (let*-values (((width i) (digits fmt i)) 
+                    (let*-values (((width i) (if star (values star i) (digits fmt i))) 
                                   ((places i) (if (and (< i n) (char=? (string-ref fmt i) #\.)) (digits fmt (+ i 1)) (values #f i)))
                                   ((arg i) (if (and (< i n) (char=? (string-ref fmt i) #\[)) ; %04[1]X
                                              (let (close (let find ((j i)) (if (char=? (string-ref fmt j) #\]) j (find (+ j 1))))) (values (- (string->number (substring fmt (+ i 1) close)) 1) (+ close 1)))

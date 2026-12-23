@@ -1,5 +1,6 @@
 #!/bin/sh
 # http.sh: git over HTTP against the port (3018, on its copy of the data). Each line says ok or FAILED.
+# Not at the same time as refusals.sh, which locks accounts on that copy.
 curl -sf -o /dev/null http://localhost:3018/api/healthz || { echo "FAILED  no server at localhost:3018"; exit 1; }
 B=http://localhost:3018; U=http://drew:reference-Pass1@localhost:3018; T=$(mktemp -d ~/.cache/forgerbil-scratch/git-XXXXXX); trap 'rm -rf "$T"' EXIT; cd "$T"
 export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=Drew GIT_AUTHOR_EMAIL=drew@example.test GIT_COMMITTER_NAME=Drew GIT_COMMITTER_EMAIL=drew@example.test

@@ -1,6 +1,6 @@
 ;;; main.ss: Forgerbil's server. FORGERBIL_LISTEN (inet4:127.0.0.1:3018), FORGERBIL_CONFIG (Forgejo's app.ini), FORGERBIL_ASSETS.
 (import :std/error :std/interface :std/io :std/log :std/net/http/server :std/net/uri :std/string/misc :std/text/pregexp
-        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "repo" "activity")
+        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "repo" "commits" "activity")
 (export main)
 
 (def (home rq)

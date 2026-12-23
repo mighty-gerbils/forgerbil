@@ -1,7 +1,7 @@
 #!/bin/sh
 # gx.sh '<command>': runs in Gerbil's build container, in this directory, one at a time.
 set -e
-GERBIL_TREE="${GERBIL_TREE-$HOME/.cache/forgerbil-scratch/staging/out/gerbil}"
+GERBIL_TREE="${GERBIL_TREE-$HOME/.cache/forgerbil-scratch/staging-diff/out/gerbil}"
 cd "$(dirname "$0")/.."
 while podman container exists forgerbil-build; do sleep 1; done
 exec podman run --rm --name forgerbil-build --network host --security-opt label=disable -v "$PWD:$PWD" -w "$PWD" \

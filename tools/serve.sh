@@ -2,7 +2,7 @@
 # serve.sh [modules | image | profile]: starts the built server on a copy of the reference Forgejo's data, at http://localhost:3018 (container forgerbil-dev).
 # The reference's own files are never opened by it.
 set -e
-GERBIL_TREE="${GERBIL_TREE-$HOME/.cache/forgerbil-scratch/staging/out/gerbil}"
+GERBIL_TREE="${GERBIL_TREE-$HOME/.cache/forgerbil-scratch/staging-diff/out/gerbil}"
 cd "$(dirname "$0")/.."
 scratch="$HOME/.cache/forgerbil-scratch"
 podman rm -f -t 2 forgerbil-dev >/dev/null 2>&1 || true

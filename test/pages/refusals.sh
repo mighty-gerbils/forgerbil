@@ -23,6 +23,16 @@ is "a made-up session is nobody" 404 "$(code -b session=0123456789abcdef01234567
 for to in '//evil.test' 'https://evil.test' '/\evil.test'; do
   l=$(curl -s -o /dev/null -D - -b "redirect_to=$(printf %s "$to" | sed 's/%/%25/g; s/\\/%5C/g; s/:/%3A/g; s/\//%2F/g')" -d 'user_name=drew&password=reference-Pass1' $B/user/login | tr -d '\r' | sed -n 's/^Location: //p'); is "after signing in, not to $to" / "$l"; done
 is "an odd Host doesn't become a link" 0 "$(curl -s -H 'Host: evil.test' $B/drew/sample | grep -c evil.test)"
+C=$(curl -s $B/drew/diffs/commits/branch/main | grep -o 'commit/[0-9a-f]\{40\}' | head -1); P=$(git --git-dir ~/.cache/forgerbil-scratch/copy/git/repositories/drew/secret.git rev-parse HEAD 2>/dev/null)
+is "a commit is there" 200 "$(code $B/drew/diffs/$C)"
+for p in commits/branch/main commit/${P:-0123456789} commit/${P:-0123456789}.diff commit/${P:-0123456789}.patch "blob_excerpt/${P:-0123456789}?path=README.md"; do is "a private repository's $p" 404 "$(code "$B/drew/secret/$p")"; done
+for p in commit/HEAD commit/--all commit/main commit/refs%2Fheads%2Fmain commit/00000000 "$C.zip" "$C/x" "blob_excerpt/--all?path=x" "blob_excerpt/${C#commit/}?path=../../etc/passwd" "commits/branch/--all" "commits/branch/main/..%2Fx"; do is "no such page: $p" 404 "$(code "$B/drew/diffs/$p")"; done
+is "files= is a name, not a pattern" 0 "$(curl -s "$B/drew/diffs/$C?files=:(glob)**" | grep -c 'class="diff-file-box')"
+is "nor an option" 0 "$(curl -s "$B/drew/diffs/$C?files=--output=/tmp/x" | grep -c 'class="diff-file-box')"
+is "a search is text, not an option" 200 "$(code "$B/drew/diffs/commits/branch/main/search?q=--output=/tmp/x")"
+is "a search shown again is escaped" 0 "$(curl -s "$B/drew/diffs/commits/branch/main/search?q=%22%3E%3Cscript%3Ealert(1)%3C/script%3E" | grep -c '<script>alert')"
+is "huge numbers are no trouble" 200 "$(code "$B/drew/diffs/commits/branch/main?page=99999999999999999999&limit=999999999")"
+is "a raw diff is text" 1 "$(curl -s -D - -o /dev/null $B/drew/diffs/$C.diff | grep -ic 'content-type: text/plain')"
 is "text in a query is escaped" 0 "$(curl -s "$B/drew/sample?x=<script>alert(1)</script>" | grep -c '<script>alert')"
 is "raw HTML is sent as text" 1 "$(curl -s -D - -o /dev/null $B/drew/sample/raw/branch/main/README.md | grep -ic 'content-type: text/plain')"
 for i in 1 2 3 4 5 6 7 8 9 10; do curl -s -o /dev/null -d 'user_name=nosuch&password=x' $B/user/login; done

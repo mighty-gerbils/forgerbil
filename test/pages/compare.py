@@ -1,11 +1,29 @@
 #!/usr/bin/env python3
 """compare.py [path…]: asks the reference Forgejo (3017) and the port (3018) for the same pages and shows each difference.
 As a visitor, and signed in as the test user. Tags and text are compared one by one: only white space between them doesn't count."""
-import concurrent.futures, difflib, http.cookiejar, re, sys, urllib.error, urllib.parse, urllib.request
+import concurrent.futures, difflib, html, http.cookiejar, re, sys, urllib.error, urllib.parse, urllib.request
 from html.parser import HTMLParser
 REF, OURS = "http://localhost:3017", "http://localhost:3018"
 PAGES = ["/", "/user/login", "/drew/sample", "/drew/sample/src/branch/main", "/drew/sample/src/branch/feature", "/drew/sample/src/tag/v1.0", "/drew/secret", "/nobody", "/drew/nothing", "/drew/markdown/src/branch/main/many"]
 MARKDOWN = [f"/drew/markdown/src/branch/main/{n}" for n in "01-basic 02-links 03-images 04-tasks 05-table 06-code 07-notes 08-html 09-math 10-alerts 11-escape 12-colour 13-unicode 14-front 20-xss-tags 21-xss-attrs 22-xss-svg 23-xss-parse 30-plain 31-txt".split()]
+# the commits of drew/diffs (test/data/make-diffs.sh), by their subjects: their ids differ each time it is made
+DIFFS = ["/drew/sample/commits/branch/main", "/drew/diffs/commits/branch/main", "/drew/diffs/commits/branch/main?page=2", "/drew/diffs/commits/branch/side", "/drew/diffs/commits/tag/v1", "/drew/diffs/commits/branch/main?page=2&limit=10",
+  "/drew/diffs/commits/branch/main/search?q=words", "/drew/diffs/commits/branch/main/search?q=the&all=true", "/drew/diffs/commits/branch/main/search?q=author:drew+change", "/drew/diffs/commits/branch/main/search?q=nothingatall"]
+def commits():
+    o = opener(REF); ids = {}
+    for page in (1, 2):
+        ids.update((" ".join(re.sub("<[^>]*>", "", t).split()), i) for i, t in re.findall(r'<span class="commit-summary[^>]*title="[^"]*"><a href="/drew/diffs/commit/([0-9a-f]{40})"[^>]*>(.*?)</a>', fetch(o, REF, f"/drew/diffs/commits/branch/main?page={page}&limit=50")[2].decode(), re.S))
+    return ids
+def diff_pages():
+    ids = commits(); one = lambda start: next(i for t, i in ids.items() if t.startswith(start)); link = "/drew/diffs/commit/"
+    pages = [link + i for t, i in ids.items() if not t.startswith("Log entry")]
+    many, words, numbers = one("Forty-five"), one("Words changed"), one("Change numbers")
+    # more lines around a change, by each button of some pages, and what one gives has buttons again
+    o = opener(REF); find = lambda path: [html.unescape(u) for u in re.findall(r'hx-get="([^"]*)"', fetch(o, REF, path)[2].decode())]
+    more = [u for i in (numbers, one("Many changes")) for st in ("", "?style=split") for u in find(link + i + st)][:24]; more += [u for m in more[:4] for u in find(m)]
+    files = ["numbers.txt", "words.txt", "docs/deep", "twenty/01.txt", "gr%C3%B6%C3%9Fe%20%E2%98%83.txt", "nosuch.txt", "a%20name%20with%20spaces.txt"]
+    return DIFFS + pages + more + ["/drew/diffs/commits/branch/main/" + f for f in files] + [link + many + "?files=twenty/03.txt", link + many + "?files=twenty/03.txt&file-only=true", link + "0123456789", link + "main", link + words + ".zip"] + [link + words + "?style=split", link + numbers + "?style=split&whitespace=ignore-all", link + words + "?style=unified&whitespace=show-all"] + [link + numbers + "?whitespace=" + w for w in ("ignore-change", "ignore-eol", "show-all")] + [
+      link + many + "?diff-page=2&file-only=true", link + many + "?diff-page=3", link + words[:10], link + words + "/load-branches-and-tags"] + [link + i + e for i in (words, numbers, one("Merge the side"), one("Start with")) for e in (".diff", ".patch")]
 
 class Pieces(HTMLParser):
     def __init__(self): super().__init__(convert_charrefs=True); self.out = []
@@ -30,7 +48,7 @@ def pieces(kind, body):
     return [re.sub(r"\b\d+ms\b", "Nms", re.sub(r"localhost:301[78]", "HOST", x)) for x in p.out]
 
 def main():
-    quiet = "-q" in sys.argv; paths = [a for a in sys.argv[1:] if a.startswith("/")] or (MARKDOWN if "-m" in sys.argv else PAGES)
+    quiet = "-q" in sys.argv; paths = [a for a in sys.argv[1:] if a.startswith("/")] or (MARKDOWN if "-m" in sys.argv else diff_pages() if "-d" in sys.argv else PAGES)
     jobs = []
     for who, user in (("visitor", None), ("drew", ("drew", "reference-Pass1"))):
         if "-v" in sys.argv and user: continue
@@ -41,8 +59,12 @@ def main():
         d = [l for l in difflib.unified_diff(pieces(x[1], x[2]), pieces(y[1], y[2]), "forgejo", "port", lineterm="", n=1)][2:]
         return who, p, x, y, d
     bad = 0
+    # signed in, a diff page saves its view style and spaces for the next one: those go one after another
+    turns = lambda js: [one(j) for j in js]
+    lots = [[j] for j in jobs if j[0] == "visitor" or "-d" not in sys.argv] + ([[j for j in jobs if j[0] != "visitor"]] if "-d" in sys.argv else [])
+    lots.sort(key=len, reverse=True)
     with concurrent.futures.ThreadPoolExecutor(6) as pool:
-        for who, p, x, y, d in pool.map(one, jobs):
+        for who, p, x, y, d in (r for rs in pool.map(turns, lots) for r in rs):
             lines = sum(1 for l in d if l[0] in "+-"); same = x[:2] == y[:2] and not d; bad += not same
             print(f"{'same' if same else 'DIFFERS'} {who} {p} {x[0]}/{y[0]} {lines} pieces" + ("" if x[1] == y[1] else f" type {x[1]} / {y[1]}"))
             if d and not quiet and x[0] == y[0]: print("\n".join("    " + l[:220] for l in d))

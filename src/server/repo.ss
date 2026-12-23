@@ -1,7 +1,17 @@
 ;;; repo.ss: a repository's code pages, and git over HTTP.
 (import :std/error :std/io :std/net/http/server :std/string/misc :std/encoding/zlib :std/crypto/digest :std/text/pregexp
         "../template/value" "settings" "locale" "helpers" "db" "model" "git" "web" "language" "markup" "odd")
-(export repo-page git-request)
+(export no-such-page repo-page git-request define-repo-page! assign-ref! resolve ref-commit known-commit commit-object author first-line take lines-of raw-file)
+
+;; the pages other modules serve below a repository: the first name after it => (rq repo o mode directory refs home rest)
+(def repo-pages (make-hash-table-string))
+(def (define-repo-page! name handler) (hash-put! repo-pages name handler))
+
+;; an address Forgejo has no page for at all: its 404 doesn't show the repository
+(def (no-such-page rq)
+  (for-each (lambda (k) (hash-remove! (rq-data rq) k))
+    '(Repository EnableFeed OpenGraphTitle OpenGraphURL OpenGraphType OpenGraphDescription OpenGraphImageURL OpenGraphImageWidth OpenGraphImageHeight OpenGraphImageAltText))
+  (not-found rq))
 
 ;; owner, repository and access for a path's first two names; found gets them, else the page isn't there
 (def (with-repo rq owner-name repo-name found)
@@ -57,7 +67,8 @@
           (let-values (((type name id names) (resolve directory refs (string->symbol (cadr rest)) (cddr rest))))
             (let (e (and type (pair? names) (entry-at directory id names)))
               (if (and e (equal? (entry-type e) "blob")) (raw-file directory e) (not-found rq)))))
-         (else (not-found rq)))))))
+         ((and home (hash-get repo-pages (car rest))) => (lambda (handler) (handler rq repo o mode directory refs home (cdr rest))))
+         (else (no-such-page rq)))))))
 
 ;; a file as it is: never as a type a browser would run
 (def (raw-file directory e)
@@ -83,16 +94,22 @@
           (else (let ((m (char-downcase (car x))) (n (char-downcase (car y)))) (if (char=? m n) (loop (cdr x) (cdr y)) (char<? m n)))))))
 (def (digits-of l) (let loop ((l l) (n 0)) (if (and (pair? l) (char<=? #\0 (car l) #\9)) (loop (cdr l) (+ (* 10 n) (- (char->integer (car l)) 48))) (values n l))))
 
-(def (code-page rq repo o mode directory refs type name id names)
-  (let* ((commit (read-commit directory id)) (e (and (pair? names) (entry-at directory id names))) (kind (symbol->string type)) (sub (string-append kind "/" (path-escape-segments name)))
-         (branch-link (string-append (repo-link repo) "/src/" sub)) (path (joined names "/")) (about (field o 'Description []))
+;; what the pages of a branch, tag or commit know of it
+(def (assign-ref! rq repo o mode directory refs type name id names)
+  (let* ((kind (symbol->string type)) (sub (string-append kind "/" (path-escape-segments name)))
+         (branch-link (string-append (repo-link repo) "/src/" sub)) (path (joined names "/")) 
          (paths (let loop ((n 1)) (if (> n (length names)) [] (cons (joined (take names n) "/") (loop (+ n 1)))))))
-    (put! rq 'PageIsViewCode #t 'RepositoryUploadEnabled #t 'Title (string-append (field o 'FullName []) (if (string=? about "") "" (string-append ": " about))) 'Topics (repo-topics repo) 'LanguageStats (language-stats (hash-ref repo 'id))
+    (put! rq 'RepositoryUploadEnabled #t 'Topics (repo-topics repo)
       'IsViewBranch (eq? type 'branch) 'IsViewTag (eq? type 'tag) 'IsViewCommit (eq? type 'commit) 'CanCreateBranch (and (>= mode 2) (not (on? (hash-ref repo 'is_mirror))) (not (on? (hash-ref repo 'is_archived)))) 'BranchName (if (eq? type 'branch) name (field o 'DefaultBranch [])) 'RefName name 'TagName (if (eq? type 'tag) name "") 'BranchNameSubURL sub 'CommitID id 'TreePath path 'TreeNames names 'Paths paths
       'BranchLink branch-link 'TreeLink (if (null? names) branch-link (string-append branch-link "/" (path-escape-segments path))) 'CommitsCount (commit-count directory id) 'BranchesCount (length (ref-names refs "refs/heads/"))
       'Branches (ref-names refs "refs/heads/") 'Tags (ref-names refs "refs/tags/") 'CanCompareOrPull (and (field o 'AllowsPulls []) #t) 'BaseRepo o 'PullRequestCtx (new-object 'PullRequestCtx 'Allowed (can-propose? rq repo mode) 'SameRepo #t 'BaseRepo o 'HeadInfoSubURL (path-escape-segments (if (eq? type 'branch) name (field o 'DefaultBranch [])))) 'CanEditReadmeFile (and (eq? type 'branch) (>= mode 2) (field o 'CanEnableEditor []) (free-branch? repo name))
       'OpenWithEditorApps (map (lambda (a) (go-map 'DisplayName (car a) 'OpenURL (cadr a) 'IconHTML (svg (caddr a) 16 "tw-mr-2")))
-                               '(("VS Code" "vscode://vscode.git/clone?url={url}" "gitea-open-with-vscode") ("VSCodium" "vscodium://vscode.git/clone?url={url}" "gitea-open-with-vscodium") ("Intellij IDEA" "jetbrains://idea/checkout/git?idea.required.plugins.id=Git4Idea&checkout.repo={url}" "gitea-open-with-jetbrains"))))
+                               '(("VS Code" "vscode://vscode.git/clone?url={url}" "gitea-open-with-vscode") ("VSCodium" "vscodium://vscode.git/clone?url={url}" "gitea-open-with-vscodium") ("Intellij IDEA" "jetbrains://idea/checkout/git?idea.required.plugins.id=Git4Idea&checkout.repo={url}" "gitea-open-with-jetbrains"))))))
+
+(def (code-page rq repo o mode directory refs type name id names)
+  (let ((commit (read-commit directory id)) (e (and (pair? names) (entry-at directory id names))) (path (joined names "/")))
+    (assign-ref! rq repo o mode directory refs type name id names)
+    (put! rq 'PageIsViewCode #t 'Title (let (about (field o 'Description [])) (string-append (field o 'FullName []) (if (string=? about "") "" (string-append ": " about)))) 'LanguageStats (language-stats (hash-ref repo 'id)))
     (when (pair? names) (put! rq 'HasParentPath #t) (when (> (length names) 1) (put! rq 'ParentPath (string-append "/" (joined (take names (- (length names) 1)) "/")))))
     (cond
      ((and (pair? names) (not e)) (not-found rq))
