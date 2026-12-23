@@ -33,7 +33,6 @@
 (def (class-names class) (if (string=? class "") "ui avatar tw-align-middle" (string-append "ui avatar tw-align-middle " class)))
 
 ;;; Which repositories someone may read, as a condition on `repository` (AccessibleRepositoryCondition), and its values.
-;;; Not yet: private repositories by a team's membership.
 (def (readable-condition doer)
   (cond
    ((not doer) (values "(repository.is_private = 0 AND repository.owner_id NOT IN (SELECT id FROM user WHERE visibility IN (1, 2)))" []))
@@ -41,11 +40,46 @@
    (else
     (let (id (hash-ref doer 'id))
       (values (string-append "(repository.owner_id = ? OR repository.id IN (SELECT repo_id FROM access WHERE user_id = ? AND mode > 0)"
-                             (if (on? (hash-ref doer 'is_restricted)) "" " OR (repository.is_private = 0 AND repository.owner_id NOT IN (SELECT id FROM user WHERE visibility = 2))") ")")
-              [id id])))))
+                             " OR repository.id IN (SELECT team_repo.repo_id FROM team_repo JOIN team_user ON team_user.team_id = team_repo.team_id JOIN team ON team.id = team_repo.team_id WHERE team_user.uid = ? AND (team.authorize > 0 OR team.id IN (SELECT team_id FROM team_unit WHERE access_mode > 0)))"
+                             (if (on? (hash-ref doer 'is_restricted)) "" " OR (repository.is_private = 0 AND repository.owner_id NOT IN (SELECT id FROM user WHERE visibility = 2)) OR (repository.is_private = 0 AND repository.owner_id IN (SELECT org_id FROM org_user WHERE uid = ?))") ")")
+              (if (on? (hash-ref doer 'is_restricted)) [id id id] [id id id id]))))))
 
-;;; Access: 0 none, 1 read, 2 write, 3 admin, 4 owner (models/perm/access). A repository of an organisation is
-;;; stricter than Forgejo for now: its teams' rights unit by unit aren't read, so a member has only what the public has.
+;;; Access: 0 none, 1 read, 2 write, 3 admin, 4 owner (models/perm/access). A mode is one of these numbers, the same for the whole
+;;; repository, or (someone's in an organisation's repository, by teams) `rights`: a level and a number for each unit. So it is never
+;;; compared as it is: at-least?, unit-mode and can? know both.
+
+(defstruct rights (level units) final: #t)  ; units: ((type . number) …), none of them 0, never empty
+(def (at-least? mode least)                 ; of the repository as a whole; 1: may see something of it
+  (if (rights? mode) (or (<= least 1) (>= (rights-level mode) least)) (>= mode least)))
+(def (unit-mode mode unit) (if (rights? mode) (let (p (assv unit (rights-units mode))) (if p (cdr p) 0)) mode))
+(def (can? mode repo unit least) (and (>= (unit-mode mode unit) least) (memv unit (repo-units repo)) #t))
+(def (some-unit? mode least) (if (rights? mode) (ormap (lambda (p) (>= (cdr p) least)) (rights-units mode)) (>= mode least)))
+(def (limited mode most)                    ; no more than that, wherever
+  (cond ((not (rights? mode)) (min mode most)) ((<= most 0) 0) (else (make-rights (min (rights-level mode) most) (map (lambda (p) (cons (car p) (min (cdr p) most))) (rights-units mode))))))
+
+;;; Organisations: who belongs to them, and what its teams give in a repository
+
+(def (member-of? id org-id) (and (value "SELECT id FROM org_user WHERE uid = ? AND org_id = ?" id org-id) #t))
+(def (org-owner? id org-id)                 ; in its team of owners (IsOwnedBy); no word about site admins
+  (and (value "SELECT team_user.id FROM team_user JOIN team ON team.id = team_user.team_id WHERE team.org_id = ? AND team.authorize = 4 AND team_user.uid = ?" org-id id) #t))
+(def (organization? owner) (eqv? (hash-ref owner 'type) 1))
+(def (sees-owner? doer owner)               ; HasOrgOrUserVisible
+  (let (seen (or (hash-ref owner 'visibility) 0))
+    (cond ((not doer) (eqv? seen 0)) ((or (on? (hash-ref doer 'is_admin)) (eqv? (hash-ref doer 'id) (hash-ref owner 'id))) #t)
+          ((or (eqv? seen 2) (on? (hash-ref doer 'is_restricted))) (member-of? (hash-ref doer 'id) (hash-ref owner 'id))) (else #t))))
+(def (organization-mode doer owner repo)
+  (let* ((me (hash-ref doer 'id)) (id (hash-ref repo 'id)) (collaborator? (value "SELECT id FROM collaboration WHERE user_id = ? AND repo_id = ?" me id)) (open? (not (or (on? (hash-ref repo 'is_private)) (on? (hash-ref doer 'is_restricted))))))
+    (if (not (or collaborator? (sees-owner? doer owner))) 0
+      (let* ((level (or (value "SELECT mode FROM access WHERE user_id = ? AND repo_id = ?" me id) (if open? 1 0)))
+             (teams (rows "SELECT team.id, team.authorize FROM team JOIN team_user ON team_user.team_id = team.id JOIN team_repo ON team_repo.team_id = team.id WHERE team.org_id = ? AND team_user.uid = ? AND team_repo.repo_id = ?" (hash-ref owner 'id) me id))
+             (highest (foldl max 0 (map (cut hash-ref <> 'authorize) teams))))
+        (if (>= highest 3) highest
+          (let* ((given (apply append (map (lambda (t) (rows "SELECT type, access_mode FROM team_unit WHERE team_id = ? AND access_mode > 0" (hash-ref t 'id))) teams)))
+                 (units (filter-map (lambda (unit)
+                                      (let (by-teams (foldl max 0 (map (cut hash-ref <> 'access_mode) (filter (lambda (g) (eqv? (hash-ref g 'type) unit)) given))))
+                                        (let (n (max by-teams (if collaborator? level 0) (if open? 1 0))) (and (> n 0) (cons unit n)))))
+                                    (repo-units repo))))
+            (if (null? units) 0 (make-rights level units))))))))
 
 (def (access-mode doer owner repo)
   (let* ((private? (on? (hash-ref repo 'is_private))) (seen (hash-ref owner 'visibility)) (organization? (eqv? (hash-ref owner 'type) 1))
@@ -54,7 +88,7 @@
      ((not doer) public)
      ((or (not (on? (hash-ref doer 'is_active))) (on? (hash-ref doer 'prohibit_login))) public)
      ((or (on? (hash-ref doer 'is_admin)) (eqv? (hash-ref doer 'id) (hash-ref owner 'id))) 4)
-     (organization? (if (on? (hash-ref doer 'is_restricted)) 0 public))
+     (organization? (organization-mode doer owner repo))
      (else (max (if (on? (hash-ref doer 'is_restricted)) 0 public)
                 (or (value "SELECT mode FROM access WHERE user_id = ? AND repo_id = ?" (hash-ref doer 'id) (hash-ref repo 'id)) 0))))))
 
@@ -62,8 +96,8 @@
 (def (mode-of doer repo-id) (let* ((r (repo-by-id repo-id)) (owner (and r (user-by-id (hash-ref r 'owner_id))))) (if owner (access-mode doer owner r) 0)))
 (def (repo-units repo) (map (cut hash-ref <> 'type) (rows "SELECT type FROM repo_unit WHERE repo_id = ?" (hash-ref repo 'id))))
 (def (permission-object mode units)
-  (let (can (lambda (least) (lambda (unit) (and (>= mode least) (memv unit units) #t))))
-    (new-object 'Permission 'AccessMode mode 'IsAdmin (>= mode 3) 'IsOwner (>= mode 4) 'HasAccess (> mode 0) 'CanRead (can 1) 'CanWrite (can 2)
+  (let (can (lambda (least) (lambda (unit) (and (>= (unit-mode mode unit) least) (memv unit units) #t))))
+    (new-object 'Permission 'AccessMode mode 'IsAdmin (at-least? mode 3) 'IsOwner (at-least? mode 4) 'HasAccess (at-least? mode 1) 'CanRead (can 1) 'CanWrite (can 2)
       'CanReadAny (lambda us (ormap (can 1) us)) 'CanReadIssuesOrPulls (lambda (pull?) ((can 1) (if pull? 3 2))) 'CanWriteIssuesOrPulls (lambda (pull?) ((can 2) (if pull? 3 2))))))
 
 (def (repo-path repo) (string-append (repositories) "/" (string-downcase (hash-ref repo 'owner_name)) "/" (hash-ref repo 'lower_name) ".git"))

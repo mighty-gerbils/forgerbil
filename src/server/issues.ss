@@ -44,6 +44,17 @@
     (new-object 'Label 'ID (of 'id) 'RepoID (count-of (of 'repo_id)) 'OrgID (count-of (of 'org_id)) 'Name name 'Exclusive exclusive? 'Description (text (of 'description)) 'Color (text (of 'color)) 'NumIssues (count-of (of 'num_issues)) 'NumClosedIssues (count-of (of 'num_closed_issues))
       'NumOpenIssues open 'NumOpenRepoIssues 0 'ArchivedUnix archived 'IsArchived (not (eqv? archived 0)) 'ExclusiveScope scope 'IsChecked #f 'IsSelected #f 'IsExcluded #f 'QueryString "" 'BelongsToOrg (> (count-of (of 'org_id)) 0) 'BelongsToRepo (> (count-of (of 'repo_id)) 0))))
 (def (repo-labels repo) (map label-object (rows "SELECT * FROM label WHERE repo_id = ? ORDER BY name" (hash-ref repo 'id))))
+(def (org-labels repo) (map label-object (rows "SELECT label.* FROM label JOIN user ON user.id = label.org_id WHERE user.id = ? AND user.type = 1 ORDER BY label.name" (hash-ref repo 'owner_id))))
+(def (label-pickers! rq repo chosen)       ; the labels a form offers, its organisation's too, those chosen marked
+  (let* ((own (repo-labels repo)) (shared (org-labels repo)) (every (append own shared)))
+    (for-each (lambda (l) (set-field! l 'IsChecked (and (memv (field l 'ID []) chosen) #t))) every)
+    (put! rq 'Labels own 'OrgLabels shared 'HasSelectedLabel (ormap (lambda (l) (field l 'IsChecked [])) every))))
+(def (team-mentions! rq repo)               ; the teams @… offers in an organisation's repository: its owners see all, others their own
+  (let ((u (rq-user rq)) (owner (user-by-id (hash-ref repo 'owner_id))))
+    (when (and u (organization? owner))
+      (let* ((id (hash-ref owner 'id)) (all? (or (on? (hash-ref u 'is_admin)) (org-owner? (hash-ref u 'id) id))) (order (if all? " ORDER BY CASE WHEN name LIKE 'Owners' THEN '' ELSE name END" "")))
+        (put! rq 'MentionableTeamsOrg (hash-ref owner 'name) 'MentionableTeamsOrgAvatar (field (user-object owner) 'AvatarLink [])
+          'MentionableTeams (map (lambda (t) (new-object 'Team 'ID (hash-ref t 'id) 'Name (hash-ref t 'name))) (apply rows (string-append "SELECT * FROM team WHERE org_id = ?" (if all? "" " AND id IN (SELECT team_id FROM team_user WHERE uid = ?)") order) id (if all? [] [(hash-ref u 'id)]))))))))
 (def (issue-labels id) (map label-object (rows "SELECT label.* FROM label JOIN issue_label ON issue_label.label_id = label.id WHERE issue_label.issue_id = ? ORDER BY label.name" id)))
 
 (def (render-label ctx l)
@@ -123,7 +134,7 @@
 
 ;; who can be given an issue: those who may write, and the owner
 (def (repo-assignees repo doer)
-  (let* ((owner (user-by-id (hash-ref repo 'owner_id))) (l (rows "SELECT * FROM user WHERE is_active = 1 AND id IN (SELECT user_id FROM access WHERE repo_id = ? AND mode >= 2) ORDER BY name" (hash-ref repo 'id)))
+  (let* ((owner (user-by-id (hash-ref repo 'owner_id))) (l (rows "SELECT * FROM user WHERE is_active = 1 AND id IN (SELECT user_id FROM access WHERE repo_id = ? AND mode >= 2 UNION SELECT team_user.uid FROM team_user JOIN team_repo ON team_repo.team_id = team_user.team_id JOIN team_unit ON team_unit.team_id = team_user.team_id WHERE team_repo.repo_id = ? AND (team_unit.access_mode >= 2 OR (team_unit.access_mode = 1 AND team_unit.type = 3))) ORDER BY name" (hash-ref repo 'id) (hash-ref repo 'id)))
          (l (if (or (eqv? (hash-ref owner 'type) 1) (ormap (lambda (u) (eqv? (hash-ref u 'id) (hash-ref owner 'id))) l)) l (append l [owner]))) (me? (lambda (u) (and doer (eqv? (hash-ref u 'id) (hash-ref doer 'id))))))
     (map user-object (append (filter me? l) (filter (lambda (u) (not (me? u))) l)))))
 (def (repo-projects repo closed?)
@@ -224,17 +235,17 @@
            (open (if (equal? forced "closed") 0 (count-by (every-of [every ["issue.is_closed = 0"]])))) (closed (if (equal? forced "open") 0 (count-by (every-of [every ["issue.is_closed = 1"]])))) (state (if (string=? state "") (if (and (zero? open) (> closed 0)) "all" "open") state))
            (total (cond ((equal? state "closed") closed) ((equal? state "all") (+ open closed)) (else open))) (size (or (string->number (setting "ui.ISSUE_PAGING_NUM" "20")) 20)) (pages (max 1 (quotient (+ total size -1) size))) (at (min pages (max 1 (int-of rq "page"))))
            (shown (every-of [every (state-condition state)])) (found (apply rows (string-append "SELECT issue.* FROM issue WHERE " (car shown) " ORDER BY " (order sort) " LIMIT ? OFFSET ?") (append (cdr shown) [size (* size (- at 1))])))
-           (issues (map (cut issue-object <> repo o) found)) (labels (repo-labels repo)) (assignee-shown (if (zero? (int-of rq "assignee")) 0 (max 0 assignee))) (sort (shown-sort sort)) (archived (true-of rq "archived"))
+           (issues (map (cut issue-object <> repo o) found)) (shared (org-labels repo)) (labels (append (repo-labels repo) shared)) (assignee-shown (if (zero? (int-of rq "assignee")) 0 (max 0 assignee))) (sort (shown-sort sort)) (archived (true-of rq "archived"))
            (cleaned (let loop ((s keyword) (l '("-is:open" "is:open" "-is:closed" "is:closed" "is:all"))) (if (null? l) s (loop (let r ((s s)) (let (i (text-at s (car l))) (if i (r (string-append (substring s 0 i) (substring s (+ i (string-length (car l))) (string-length s)))) s))) (cdr l)))))
            (parameters (lambda (state keyword) (joined (map (lambda (p) (string-append (car p) "=" (query-escape (go-text (cdr p))))) (list (cons "q" keyword) (cons "type" view) (cons "sort" sort) (cons "state" state) (cons "labels" select) (cons "milestone" milestone) (cons "project" project) (cons "assignee" assignee-shown) (cons "poster" poster) (cons "archived" archived))) "&")))
            (link (lambda (state) (string-append "?" (parameters state (string-trim cleaned))))) (counts (if (null? issues) [] (apply rows (string-append "SELECT issue_id, type, count(id) AS n FROM review WHERE official = 1 AND dismissed = 0 AND issue_id IN " (places issues) " GROUP BY issue_id, type") (map (cut field <> 'ID []) issues)))))
-      (label-choices labels chosen)
+      (label-choices labels chosen) (team-mentions! rq repo)
       (when (and (null? chosen) (not (string=? select ""))) (put! rq 'Flash (flash 'ErrorMsg (tr "invalid_data" select))))
       (when u (for-each (lambda (i) (let (r (row "SELECT is_read FROM issue_user WHERE uid = ? AND issue_id = ?" me (field i 'ID []))) (set-field! i 'IsRead (and r (on? (hash-ref r 'is_read)))))) issues))
-      (put! rq 'Issues issues 'CommitLastStatus (go-map) 'CommitStatuses (go-map) 'Assignees (repo-assignees repo u) 'Labels labels 'NumLabels (length labels) 'IssueRefEndNames (by-ref issues short-ref) 'IssueRefURLs (by-ref issues (cut ref-url (repo-link repo) <>)) 'OpenProjects (repo-projects repo #f) 'ClosedProjects (repo-projects repo #t)
+      (put! rq 'Issues issues 'CommitLastStatus (go-map) 'CommitStatuses (go-map) 'Assignees (repo-assignees repo u) 'Labels labels 'OrgLabels shared 'NumLabels (length labels) 'IssueRefEndNames (by-ref issues short-ref) 'IssueRefURLs (by-ref issues (cut ref-url (repo-link repo) <>)) 'OpenProjects (repo-projects repo #f) 'ClosedProjects (repo-projects repo #t)
         'ApprovalCounts (make-func (lambda (id kind) (let (r (find (lambda (r) (and (eqv? (hash-ref r 'issue_id) id) (eqv? (hash-ref r 'type) (cond ((equal? kind "reject") 3) ((equal? kind "waiting") 4) (else 1))))) counts)) (if r (hash-ref r 'n) 0))))
         'PinnedIssues (if (boolean? pull?) (map (cut issue-object <> repo o) (rows "SELECT * FROM issue WHERE repo_id = ? AND is_pull = ? AND pin_order > 0 ORDER BY pin_order" id (if pull? 1 0))) [])
-        'IsRepoAdmin (and u (>= mode 3)) 'OpenCount open 'ClosedCount closed 'AllCount (+ open closed) 'AllStatesLink (link "all") 'OpenLink (link "open") 'ClosedLink (link "closed") 'SelLabelIDs chosen 'SelectLabels select 'ViewType view 'SortType sort
+        'IsRepoAdmin (and u (at-least? mode 3)) 'OpenCount open 'ClosedCount closed 'AllCount (+ open closed) 'AllStatesLink (link "all") 'OpenLink (link "open") 'ClosedLink (link "closed") 'SelLabelIDs chosen 'SelectLabels select 'ViewType view 'SortType sort
         'MilestoneID milestone 'ProjectID project 'AssigneeID assignee-shown 'PosterID poster 'Keyword keyword 'IsShowClosed (option (cond ((equal? state "closed") #t) ((equal? state "all") 'none) (else #f))) 'State state 'ShowArchivedLabels archived
         'TotalTrackedTime (count-of (apply value (string-append "SELECT sum(time) FROM tracked_time WHERE deleted = 0 AND issue_id IN (SELECT id FROM issue WHERE " (car shown) ")") (cdr shown))) 'Page (pagination total size at 5 (parameters state keyword)))
       (when (null? chosen) (put! rq 'AllLabels #t)) (when (equal? chosen [0]) (put! rq 'NoLabel #t)))))
@@ -244,7 +255,6 @@
 
 ;; the sort a page names: the ones the search knows
 (def (shown-sort sort) (cond ((equal? sort "") "relevance") ((member sort '("relevance" "latest" "oldest" "recentupdate" "leastupdate" "mostcomment" "leastcomment" "nearduedate" "farduedate")) sort) (else "recentupdate")))
-(def (can? mode repo unit least) (and (>= mode least) (memv unit (repo-units repo)) #t))
 (def (list-page rq repo o mode pull?)
   (let (u (rq-user rq))
     (put! rq 'Title (tr-text (if pull? "repo.pulls" "repo.issues")) (if pull? 'PageIsPullList 'PageIsIssueList) #t)

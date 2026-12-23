@@ -246,7 +246,6 @@
 
 ;; the notes above a page: words of the locale, with names in them
 (define-helper! "SanitizeHTML" (lambda (s) (html (sanitize (go-text s)))))
-(define-helper! "RenderMarkdownToHtml" (lambda (ctx s) (or (markdown->html (go-text s) (make-links "" "" "" #f)) (html (escape-text (go-text s))))))
 
 ;;; What a text points at: #12, !12, owner/repo#12, @name and a commit's id (modules/references). user? and commit?
 ;;; say whether there is one; base: the address of the repository, site: that of the server, with a / at the end.
@@ -268,7 +267,7 @@
         (let* ((word (substring s a b)) (i (and (eq? kind 'other) (or (string-index word #\#) (string-index word #\!)))) (number (lambda (i) (string-append (if (char=? (string-ref word i) #\!) "/pulls/" "/issues/") (substring word (+ i 1) (string-length word))))))
           (case kind
             ((url) (link-to word "link" [(XMLText word)]))
-            ((issue) (link-to (string-append (names-base names) (number 0)) "ref-issue" [(XMLText word)]))
+            ((issue) (and (names-base names) (link-to (string-append (names-base names) (number 0)) "ref-issue" [(XMLText word)])))
             ((other) (link-to (string-append (names-site names) (substring word 0 i) (number i)) "ref-issue" [(XMLText word)]))
             ((user) (let (n (substring word 1 (string-length word))) (and ((names-user? names) n) (link-to (string-append (names-site names) n) "mention" [(XMLText word)]))))
             (else (and (pregexp-match "[0-9]" word) ((names-commit? names) word) (link-to (string-append (names-base names) "/commit/" word) "commit" [(element "code" [] [(XMLText (short-id word))])]))))))
@@ -327,12 +326,13 @@
 ;;; Titles and names: text with emoji, and `code`
 
 (def (emoji-html s) (html (html->string (with-emoji s))))
+(def title-patterns (filter (lambda (p) (not (eq? (car p) 'user))) link-patterns)) ; no @name is a link there
 (def (title-html s names)
   (let loop ((s s) (out []))
     (let (m (pregexp-match-positions "`([^`]+)`" s))
-      (if (not m) (html (html->string (append-reverse* out (with-references s names))))
+      (if (not m) (html (html->string (append-reverse* out (with-references s names title-patterns))))
         (loop (substring s (cdar m) (string-length s))
-              (cons (element "code" [["class" . "inline-code-block"]] [(XMLText (substring s (caadr m) (cdadr m)))]) (append (reverse (with-references (substring s 0 (caar m)) names)) out)))))))
+              (cons (element "code" [["class" . "inline-code-block"]] [(XMLText (substring s (caadr m) (cdadr m)))]) (append (reverse (with-references (substring s 0 (caar m)) names title-patterns)) out)))))))
 (def (append-reverse* a b) (if (null? a) b (append-reverse* (cdr a) (cons (car a) b))))
 ;; :name: => the character itself
 (def (with-aliases s)

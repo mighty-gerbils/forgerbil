@@ -99,11 +99,11 @@
           (else (set-locked! u repo i #f "") (go-to (link-to-issue repo i))))))
 (define-action! "pin"
   (lambda (rq u repo o mode directory i form rest)
-    (cond ((< mode 3) (not-found rq)) ((> (pinned i) 0) (unpin! u repo i) (go-to (link-to-issue repo i)))
+    (cond ((not (at-least? mode 3)) (not-found rq)) ((> (pinned i) 0) (unpin! u repo i) (go-to (link-to-issue repo i)))
           ((pin! u repo i) (go-to (link-to-issue repo i))) (else (plain 500 "There are as many pinned issues as there may be.\n")))))
 (define-action! "delete"
   (lambda (rq u repo o mode directory i form rest)
-    (cond ((< mode 3) (not-found rq)) ((or (reported? 3 (id-of i)) (value "SELECT r.id FROM abuse_report r JOIN comment c ON c.id = r.content_id WHERE r.content_type = 4 AND c.issue_id = ? LIMIT 1" (id-of i))) (plain 501 "This issue was reported; deleting it is not ported yet.\n"))
+    (cond ((not (at-least? mode 3)) (not-found rq)) ((or (reported? 3 (id-of i)) (value "SELECT r.id FROM abuse_report r JOIN comment c ON c.id = r.content_id WHERE r.content_type = 4 AND c.issue_id = ? LIMIT 1" (id-of i))) (plain 501 "This issue was reported; deleting it is not ported yet.\n"))
           (else
            (when (> (pinned i) 0) (after-pin! i "- 1" (pinned i)))
            (if (delete-issue! i) (begin ((after-delete) directory i) (redirect (string-append (repo-link repo) (if (pull? i) "/pulls" "/issues"))))
@@ -192,9 +192,9 @@
 
 (def (choices! rq u repo o mode directory refs pull? form)  ; what the new issue's form offers; form: what was chosen
   (when (can? mode repo (if pull? 3 2) 2)
-    (let ((labels (repo-labels repo)) (chosen (map whole (string-split (form-value form "label_ids") #\,))))
-      (for-each (lambda (l) (set-field! l 'IsChecked (and (memv (field l 'ID []) chosen) #t))) labels)
-      (put! rq 'Labels labels 'HasSelectedLabel (ormap (lambda (l) (field l 'IsChecked [])) labels) 'label_ids (form-value form "label_ids") 'OpenMilestones (milestones repo #f) 'ClosedMilestones (milestones repo #t) 'Assignees (repo-assignees repo u)
+    (let (chosen (map whole (string-split (form-value form "label_ids") #\,)))
+      (label-pickers! rq repo chosen) (team-mentions! rq repo)
+      (put! rq 'label_ids (form-value form "label_ids") 'OpenMilestones (milestones repo #f) 'ClosedMilestones (milestones repo #t) 'Assignees (repo-assignees repo u)
         'OpenProjects (repo-projects repo #f) 'ClosedProjects (repo-projects repo #t) 'Branches (branch-names refs (text (hash-ref repo 'default_branch))) 'CanCreateIssueDependencies #t))))
 (define-issue-page! "new"
   (lambda (rq repo o mode directory refs pull? rest)
@@ -244,9 +244,9 @@
      ((null? rest) (not-found rq))
      ((and (not at-pulls?) (equal? rest '("new"))) (in-transaction (lambda () (new-issue-form rq u repo o mode directory form))))
      ((and (equal? (rq-method rq) "DELETE") (= (length rest) 2) (string=? (car rest) "unpin"))
-      (let (i (issue-row repo (whole (cadr rest)))) (if (and i (>= mode 3)) (begin (in-transaction (lambda () (unpin! u repo i))) (make-answer 204 [] (u8vector))) (not-found rq))))
+      (let (i (issue-row repo (whole (cadr rest)))) (if (and i (at-least? mode 3)) (begin (in-transaction (lambda () (unpin! u repo i))) (make-answer 204 [] (u8vector))) (not-found rq))))
      ((equal? rest '("move_pin"))
-      (let (i (issue-by-id (whole (go-text (form-value form "id"))))) (if (and i (>= mode 3) (eqv? (hash-ref i 'repo_id) (id-of repo))) (begin (in-transaction (lambda () (move-pin! i (whole (go-text (form-value form "position")))))) (make-answer 204 [] (u8vector))) (not-found rq))))
+      (let (i (issue-by-id (whole (go-text (form-value form "id"))))) (if (and i (at-least? mode 3) (eqv? (hash-ref i 'repo_id) (id-of repo))) (begin (in-transaction (lambda () (move-pin! i (whole (go-text (form-value form "position")))))) (make-answer 204 [] (u8vector))) (not-found rq))))
      ((and (not at-pulls?) (null? (cdr rest)) (hash-get singles (car rest))) => (lambda (handler) (handler rq u repo o mode directory form)))
      ((and (null? (cdr rest)) (hash-get batches (car rest)))
       => (lambda (handler) (let (issues (named-issues repo mode form)) (if (and issues (writable? mode repo issues)) (in-transaction (lambda () (handler rq u repo o mode directory issues form))) (not-found rq)))))

@@ -59,6 +59,7 @@
 (def flat-ways '(("newest" "created" . #t) ("oldest" "created" . #f) ("recentupdate" "updated" . #t) ("leastupdate" "updated" . #f) ("reversealphabetically" "alpha" . #t) ("alphabetically" "alpha" . #f) ("reversesize" "size" . #t) ("size" "size" . #f)
                  ("reversegitsize" "git_size" . #t) ("gitsize" "git_size" . #f) ("reverselfssize" "lfs_size" . #t) ("lfssize" "lfs_size" . #f) ("moststars" "stars" . #t) ("feweststars" "stars" . #f) ("mostforks" "forks" . #t) ("fewestforks" "forks" . #f)))
 (def (theirs id) ["repository.owner_id = ? OR repository.id IN (SELECT repo_id FROM access WHERE user_id = ? AND mode > 0)" id id])
+(def (shown-to-all id) ["repository.owner_id = ? OR repository.owner_id NOT IN (SELECT org_id FROM org_user WHERE uid = ? AND is_public = 0)" id id]) ; who hides that they are in an organisation isn't told by its repositories
 (def (flag c name column) (and (not (string=? (asked c name) "")) [(string-append column " = " (if (asked? c name #f) "1" "0"))]))
 
 (define-api! "GET" "users/:/repos" ["user" "repository"] (lambda (c name) (let (u (user-named c name)) (found-repos c [["repository.owner_id = ?" (row-id u)]] "repository.id"))))
@@ -80,6 +81,7 @@
       (found-repos c
         [(and (call-user c) (not (asked? c "private" #t)) ["repository.is_private = 0 AND repository.owner_id NOT IN (SELECT id FROM user WHERE visibility IN (1, 2))"])
          (and (> uid 0) (let (whole (theirs uid)) (cond ((string=? mode "collaborative") ["repository.owner_id <> ? AND repository.id IN (SELECT repo_id FROM access WHERE user_id = ? AND mode > 0)" uid uid]) ((asked? c "exclusive" #f) ["repository.owner_id = ?" uid]) (else whole))))
+         (and (> uid 0) (or (not (call-user c)) (not (asked? c "private" #t)) (not (eq? (call-only c) 'all))) (shown-to-all uid))
          (and (> star 0) ["repository.id IN (SELECT repo_id FROM star WHERE uid = ?)" star]) (and (> team 0) ["repository.id IN (SELECT repo_id FROM team_repo WHERE team_id = ?)" team])
          (and (pair? words) (either (append (map by-topic words) (if topic? [] (append (map by-name words) (if (= (length slash) 2) [["lower(repository.owner_name) LIKE ? ESCAPE '\\' AND repository.lower_name LIKE ? ESCAPE '\\'" (like (car slash)) (like (cadr slash))]] [])
                                                                                        (if (asked? c "includeDesc" #f) (map by-text words) []))))))
@@ -90,7 +92,7 @@
 (define-api! "GET" "repositories/:" ["repository"]
   (lambda (c id)
     (signed! c)
-    (let* ((r (or (repo-by-id (id-of id)) (missing))) (mode (mode-by c (user-by-id (hash-ref r 'owner_id)) r))) (when (< mode 1) (missing)) (set! (call-mode c) mode) (ok (repo-json c r)))))
+    (let* ((r (or (repo-by-id (id-of id)) (missing))) (mode (mode-by c (user-by-id (hash-ref r 'owner_id)) r))) (when (not (at-least? mode 1)) (missing)) (set! (call-mode c) mode) (ok (repo-json c r)))))
 (def code ["repository"])
 (define-repo-api! "" code #f (lambda (c) (ok (repo-json c (call-repo c)))))
 
@@ -259,7 +261,7 @@
     (let* ((ends (ends-of c (the-pull c index))) (ids (commits-between (directory-of c) (car ends) (cdr ends)))) (commit-pages! c (length ids) #f) (ok (map (cut commit-json c (call-repo c) <> stat?: #t) (part-of ids c))))))
 (define-repo-api! "pulls/:/files" code 3
   (lambda (c index)
-    (let* ((pr (the-pull c index)) (ends (ends-of c pr)) (directory (directory-of c)) (from (repo-by-id (hash-ref pr 'head_repo_id))) (repo (if (and from (>= (mode-by c (user-by-id (hash-ref from 'owner_id)) from) 1)) from (call-repo c)))
+    (let* ((pr (the-pull c index)) (ends (ends-of c pr)) (directory (directory-of c)) (from (repo-by-id (hash-ref pr 'head_repo_id))) (repo (if (and from (can? (mode-by c (user-by-id (hash-ref from 'owner_id)) from) from 1 1)) from (call-repo c)))
            (space (assoc (asked c "whitespace") '(("ignore-all" . "-w") ("ignore-change" . "-b") ("ignore-eol" . "--ignore-space-at-eol")))) (all (read-diff directory (append (if space [(cdr space)] []) [(car ends) (cdr ends) "--"]) 0)) (skip (asked c "skip-to"))
            (files (if (string=? skip "") all (let loop ((l all)) (cond ((null? l) all) ((string=? (dfile-name (car l)) skip) l) (else (loop (cdr l))))))) (part (part-of files c)))
       (commit-pages! c (length files) #f) (ok (if (and (null? part) (> (page-at c) 1)) null (map (cut changed-file-json <> repo (cdr ends)) part))))))

@@ -234,7 +234,7 @@
     (unless (eqv? old id)
       (run! "UPDATE issue SET milestone_id = ? WHERE id = ?" id (id-of i)) (count-milestone! old) (count-milestone! id)
       (add-comment! u repo i 8 'old_milestone_id old 'milestone_id id))))
-(def (assignable? repo id) (let (u (user-by-id id)) (and u (eqv? (hash-ref u 'type) 0) (let (mode (mode-of u (id-of repo))) (or (>= mode 2) (can? mode repo 3 1))) #t)))
+(def (assignable? repo id) (let (u (user-by-id id)) (and u (eqv? (hash-ref u 'type) 0) (let (mode (mode-of u (id-of repo))) (or (some-unit? mode 2) (can? mode repo 3 1))) #t)))
 (def (toggle-assignee! u repo i id)
   (let* ((had? (value "SELECT id FROM issue_assignees WHERE issue_id = ? AND assignee_id = ?" (id-of i) id)))
     (if had? (run! "DELETE FROM issue_assignees WHERE issue_id = ? AND assignee_id = ?" (id-of i) id) (insert! "issue_assignees" 'assignee_id id 'issue_id (id-of i)))

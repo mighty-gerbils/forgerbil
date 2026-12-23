@@ -62,10 +62,13 @@ def release_pages():   # drew/shelf, made by test/data/make-releases.py
       + [f"{s}/releases/tag/{t}" for t in ("v1.0", "v1.1-rc", "v2.0", "side/v1", "deep/er/tag", "with-words", "only-a-tag", "plain", "quiet", "V1.0")] + ["/drew/sample/releases", "/drew/sample/tags", "/drew/sample/releases/tag/v1.0", "/drew/talk/releases", "/drew/talk/releases.atom", "/drew/empty/releases", "/drew/empty/tags", "/drew/secret/releases"] \
       + [f"{s}/archive/{r}{k}" for r in refs for k in (".zip", ".bundle")] + [s + "/archive/" + p for p in ("nowhere.zip", "main", "main.rar", "main~1.zip", ".zip", "--all.zip")] + [s, "/drew/empty/archive/main.zip", "/drew/secret/archive/main.zip"]
 
+def org_pages():       # guild, hall and cellar, made by test/data/make-orgs.py: what each person may see of their repositories
+    return ["/"] + [f"/{r}{p}" for r in ("guild/open", "guild/closed", "hall/table", "cellar/vault", "cellar/safe") for p in ("", "/src/branch/main/README.md", "/raw/branch/main/README.md", "/commits/branch/main", "/issues", "/issues/1", "/pulls", "/pulls/2", "/pulls/2/files", "/labels", "/milestones", "/releases", "/tags", "/tags/list", "/archive/main.zip", "/issues/new", "/releases/new", "/compare/main...side")]
+
 def main():
-    quiet = "-q" in sys.argv; paths = [a for a in sys.argv[1:] if a.startswith("/")] or (MARKDOWN if "-m" in sys.argv else diff_pages() if "-d" in sys.argv else issue_pages() if "-i" in sys.argv else release_pages() if "-r" in sys.argv else PAGES)
+    quiet = "-q" in sys.argv; paths = [a for a in sys.argv[1:] if a.startswith("/")] or (MARKDOWN if "-m" in sys.argv else diff_pages() if "-d" in sys.argv else issue_pages() if "-i" in sys.argv else release_pages() if "-r" in sys.argv else org_pages() if "-o" in sys.argv else PAGES)
     jobs = []
-    for who, user in (("visitor", None), ("drew", ("drew", "reference-Pass1"))):
+    for who, user in (("visitor", None), ("drew", ("drew", "reference-Pass1"))) + ((("robin", ("robin", "reference-Pass1")), ("kim", ("kim", "reference-Pass1"))) if "-o" in sys.argv else ()):
         if "-v" in sys.argv and user and "-u" not in sys.argv: continue
         a, b = opener(REF, user), opener(OURS, user)
         jobs += [(who, p, a, b) for p in paths]

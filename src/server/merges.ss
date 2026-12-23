@@ -181,7 +181,7 @@
         (case r
           ((#t) (json-answer 200 (go-map 'base_branch branch))) ((closed) (failed 409 (tr-text "repo.pulls.is_closed"))) ((merged) (failed 409 (tr-text "repo.pulls.has_merged"))) ((equal) (failed 400 (tr-text "repo.pulls.nothing_to_compare"))) ((gone) (not-found rq))
           (else (failed 409 (safe-text (tr "repo.pulls.has_pull_request" (string-append (repo-link repo) "/pulls/" (number->string (hash-ref r 'index))) (string-append (hash-ref repo 'owner_name) "/" (hash-ref repo 'name)) (hash-ref r 'index)))
-                        (let (n (lambda (k) (number->string (hash-ref r k)))) (string-append "pull request already exists for these targets [id: " (n 'id) ", issue_id: " (n 'issue_id) ", head_repo_id: " (n 'head_repo_id) ", base_repo_id: " (n 'base_repo_id) ", head_branch: " (text (hash-ref r 'head_branch)) ", base_branch: " (text (hash-ref r 'base_branch)) "]"))))))))))
+                        (let (n (lambda (k) (number->string (hash-ref r k)))) (string-append "pull request already exists for these targets [id: " (n 'id) ", issue_id: " (n 'index) ", head_repo_id: " (n 'head_repo_id) ", base_repo_id: " (n 'base_repo_id) ", head_branch: " (text (hash-ref r 'head_branch)) ", base_branch: " (text (hash-ref r 'base_branch)) "]"))))))))))
 
 ;;; The branch brought up to date with the one it is for
 
@@ -245,6 +245,9 @@
 (def (with-both c repo thunk) (if (compared-same? c) (thunk) (parameterize ((more-environment [(string-append "GIT_ALTERNATE_OBJECT_DIRECTORIES=" (repo-path repo) "/objects")])) (thunk))))
 (def (pull-between c repo) (find (lambda (p) (and (eqv? (hash-ref p 'base_repo_id) (id-of repo)) (string=? (compared-base-name c) (text (hash-ref p 'base_branch))))) (open-pulls "head" (id-of (compared-head-repo c)) (compared-head-name c))))
 (def (branches-of repo) (branch-names (all-refs (repo-path repo)) (text (hash-ref repo 'default_branch))))
+(def (newest-first repo)                    ; its branches, by the time of their last commit
+  (let ((there (branches-of repo)) (known (map (cut hash-ref <> 'name) (rows "SELECT name FROM branch WHERE repo_id = ? AND is_deleted = 0 ORDER BY commit_time DESC, name" (id-of repo)))))
+    (append (filter (cut member <> there) known) (filter (lambda (b) (not (member b known))) there))))
 (def (tags-of repo) (map (cut hash-ref <> 'tag_name) (rows "SELECT tag_name FROM release WHERE repo_id = ? AND sha1 <> '' ORDER BY created_unix DESC" (id-of repo))))
 
 (define-repo-page! "compare"
@@ -277,7 +280,7 @@
     (cond
      ((flag-of rq "file-only") (page rq 200 "repo/diff/box"))
      (else
-      (put! rq 'Tags (tags-of repo) 'HeadBranches (branches-of head-repo) 'Branches (branches-of repo) 'HeadTags (tags-of head-repo))
+      (put! rq 'Tags (tags-of repo) 'HeadBranches (newest-first head-repo) 'Branches (branches-of repo) 'HeadTags (tags-of head-repo))
       (cond
        (there-is (put! rq 'HasPullRequest #t 'PullRequest (let* ((i (issue-by-id (hash-ref there-is 'issue_id))) (issue (issue-object i repo o)) (p (field issue 'PullRequest []))) (set-field! p 'Issue issue) p)) (page rq 200 "repo/diff/compare"))
        (else

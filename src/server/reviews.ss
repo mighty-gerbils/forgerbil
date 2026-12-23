@@ -150,7 +150,7 @@
 
 ;;; Asking someone for a review
 
-(def (may-ask? u repo i) (or (mine? u i) (eqv? (id-of u) (hash-ref repo 'owner_id)) (value "SELECT id FROM collaboration WHERE repo_id = ? AND user_id = ?" (id-of repo) (id-of u))))
+(def (may-ask? u repo i) (asks-reviewers? (id-of u) repo (hash-ref i 'poster_id)))
 ;; add?: or no longer
 (def (may-be-asked? u repo i who add?)
   (let (id (id-of who))
@@ -194,7 +194,7 @@
   (lambda (rq u repo o mode directory form)
     (let* ((r (row "SELECT * FROM review WHERE id = ?" (whole (form-value form "review_id")))) (i (and r (issue-by-id (hash-ref r 'issue_id)))) (words (form-value form "message")))
       (cond
-       ((not (and i (>= mode 3) (eqv? (hash-ref i 'repo_id) (id-of repo)) (memv (hash-ref r 'type) '(1 3)))) (not-found rq))
+       ((not (and i (at-least? mode 3) (eqv? (hash-ref i 'repo_id) (id-of repo)) (memv (hash-ref r 'type) '(1 3)))) (not-found rq))
        ((or (closed? i) (on? (value "SELECT has_merged FROM pull_request WHERE issue_id = ?" (id-of i)))) (forbidden))
        (else
         (redirect

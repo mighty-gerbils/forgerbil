@@ -1,0 +1,76 @@
+;;; api-notify.ss: the API's addresses for one's own notifications (routers/api/v1/notify).
+;;; Unlike Forgejo, those of repositories one can't read any more, or that the token doesn't reach, aren't told of.
+(import :std/string/misc "../template/value" "settings" "helpers" "db" "model" "web" "issues" "issue-view" "api" "api-objects" "api-read")
+(export #t)
+
+(def statuses '(("unread" . 1) ("read" . 2) ("pinned" . 3)))
+(def sources '(("issue" . 1) ("pull" . 2) ("repository" . 4)))
+(def (number-named l s) (let (p (assoc (string-downcase (string-trim s)) l)) (and p (cdr p))))
+;; the numbers of all fields called so; not sent: what is usual; sent, but none we know: no condition at all, as in Forgejo
+(def (numbers-asked c name l usual)
+  (let (sent (filter (lambda (p) (string=? (car p) name)) (rq-query (call-rq c)))) (if (null? sent) usual (filter-map (lambda (p) (number-named l (or (cdr p) ""))) sent))))
+(def (among column l) (if (null? l) "" (string-append " AND " column " IN (" (joined (map number->string l) ", ") ")")))
+;; => (values condition its-values)
+(def (wanted c usual since before (repo #f) (kinds? #t))
+  (let-values (((seen values*) (seen-condition c)))
+    (values (string-append "notification.user_id = ? AND notification.repo_id IN (SELECT repository.id FROM repository WHERE " seen ")" (if (asked? c "all" #f) "" (among "notification.status" (numbers-asked c "status-types" statuses usual)))
+              (if kinds? (among "notification.source" (numbers-asked c "subject-type" sources [])) "") (if repo " AND notification.repo_id = ?" "") (if (zero? since) "" " AND notification.updated_unix >= ?") (if (zero? before) "" " AND notification.updated_unix <= ?"))
+            (append [(row-id (call-user c))] values* (if repo [(row-id repo)] []) (if (zero? since) [] [since]) (if (zero? before) [] [before])))))
+(def newest "notification.updated_unix DESC, notification.id")
+
+(def (without-rights v)                     ; a repository as JSON, its rights and its parent's left out
+  (let loop ((l (vector->list v)) (out []))
+    (cond ((null? l) (list->vector (reverse out))) ((string=? (car l) "permissions") (loop (cddr l) out))
+          (else (loop (cddr l) (cons (if (and (string=? (car l) "parent") (vector? (cadr l))) (without-rights (cadr l)) (cadr l)) (cons (car l) out)))))))
+(def (threads-json c l)
+  (let (repos (make-hash-table))            ; many of them are about the same few
+    (map (lambda (n)
+           (let* ((id (hash-ref n 'repo_id)) (repo (repo-by-id id)) (shown (or (hash-get repos id) (let (v (without-rights (repo-json c repo 1))) (hash-put! repos id v) v))) (status (hash-ref n 'status)))
+             (vector "id" (row-id n) "repository" shown "subject" (subject-json n repo (mode-by c (user-by-id (hash-ref repo 'owner_id)) repo)) "unread" (not (memv status '(2 3))) "pinned" (eqv? status 3) "updated_at" (time-of (hash-ref n 'updated_unix)) "url" (string-append (app-url) "api/v1/notifications/threads/" (number->string (row-id n))))))
+         l)))
+(def (subject-json n repo mode)            ; mode: the caller's; a team may give the code only, not the issues
+  (let* ((source (hash-ref n 'source)) (i (and (memv source '(1 2)) (can? mode repo (if (eqv? source 2) 3 2) 1) (row "SELECT * FROM issue WHERE id = ?" (hash-ref n 'issue_id))))
+         (last (and i (row "SELECT id FROM comment WHERE type = 0 AND issue_id = ? ORDER BY created_unix DESC LIMIT 1" (row-id i))))
+         (subject (lambda (title url comment html comment-html type state) (vector "title" title "url" url "latest_comment_url" comment "html_url" html "latest_comment_html_url" comment-html "type" type "state" state))))
+    (cond
+     (i (let (url (issue-url repo i))
+          (subject (text (hash-ref i 'name)) (issue-api-url repo i) (if last (string-append (repo-api-url repo) "/issues/comments/" (number->string (row-id last))) "") url (if last (comment-link url (row-id last)) "") (if (eqv? source 2) "Pull" "Issue")
+            (cond ((and (eqv? source 2) (value "SELECT id FROM pull_request WHERE issue_id = ? AND has_merged = 1" (row-id i))) "merged") ((on? (hash-ref i 'is_closed)) "closed") (else "open")))))
+     ((eqv? source 4) (subject (string-append (hash-ref repo 'owner_name) "/" (hash-ref repo 'name)) (repo-link repo) "" (repo-page-url repo) "" "Repository" ""))
+     (else null))))
+
+(def (notifications c (repo #f))
+  (signed! c)
+  (let*-values (((since before) (values (asked-time c "since") (asked-time c "before"))) ((condition values*) (wanted c '(1 3) since before repo)) ((l total) (found-page c "notification" condition values* newest)))
+    (paged! c total #f) (ok (threads-json c l))))
+(def (target c) (or (number-named statuses (asked c "to-status")) 2))
+(def (read-all! c (repo #f))
+  (signed! c)
+  (let* ((s (string-trim (asked c "last_read_at"))) (at (if (string=? s "") 0 (let (at (time-from s)) (cond ((not at) (stop 400 "This is not a time like 2026-01-02T03:04:05Z: last_read_at")) ((= (car at) never-at) 0) (else (car at)))))) (to (target c)))
+    (let-values (((condition values*) (wanted c '(1) 0 at repo #f)))
+      (let ((l (apply rows (string-append "SELECT notification.* FROM notification WHERE " condition " ORDER BY " newest) values*)) (now (current-seconds)))
+        (apply run! (string-append "UPDATE notification SET status = ?, updated_unix = ? WHERE " condition) to now values*)
+        (json 205 (threads-json c (map (lambda (n) (hash-put! n 'status to) (hash-put! n 'updated_unix now) n) l)))))))
+(def (the-thread c id)
+  (signed! c)
+  (let (n (row "SELECT * FROM notification WHERE id = ?" (id-of id)))
+    (cond
+     ((not n) (stop 404 "notification does not exist"))
+     ((and (not (eqv? (hash-ref n 'user_id) (row-id (call-user c)))) (or (not (site-admin? c)) (not (member (rq-method (call-rq c)) '("GET" "HEAD"))))) (stop 403 (string-append "only user itself and admin are allowed to read/change this thread " (number->string (row-id n)))))
+     (else (let* ((repo (repo-by-id (hash-ref n 'repo_id))) (owner (and repo (user-by-id (hash-ref repo 'owner_id))))) (if (and owner (at-least? (mode-by c owner repo) 1)) n (stop 404 "notification does not exist")))))))
+
+(def needed '("notification"))
+(define-api! "GET" "notifications" needed notifications)
+(define-api! "PUT" "notifications" needed read-all!)
+(define-api! "GET" "notifications/new" needed
+  (lambda (c)
+    (signed! c)
+    (let-values (((seen values*) (seen-condition c)))
+      (ok (vector "new" (apply value (string-append "SELECT count(*) FROM notification WHERE status = 1 AND user_id = ? AND repo_id IN (SELECT repository.id FROM repository WHERE " seen ")") (row-id (call-user c)) values*))))))
+(define-api! "GET" "notifications/threads/:" needed (lambda (c id) (ok (car (threads-json c [(the-thread c id)])))))
+(define-api! "PATCH" "notifications/threads/:" needed
+  (lambda (c id)
+    (let ((n (the-thread c id)) (to (target c)) (now (current-seconds)))
+      (run! "UPDATE notification SET status = ?, updated_unix = ? WHERE id = ?" to now (row-id n)) (hash-put! n 'status to) (hash-put! n 'updated_unix now) (json 205 (car (threads-json c [n]))))))
+(define-api! "GET" "repos/:/:/notifications" needed (lambda (c owner name) (enter-repo! c owner name) (notifications c (call-repo c))))
+(define-api! "PUT" "repos/:/:/notifications" needed (lambda (c owner name) (enter-repo! c owner name) (read-all! c (call-repo c))))

@@ -49,7 +49,7 @@
         (when organization?
           (let (l (of "org_id" (id-of owner)))
             (for-each (lambda (l) (set-field! l 'NumOpenRepoIssues (value "SELECT count(*) FROM issue_label il JOIN issue i ON i.id = il.issue_id WHERE il.label_id = ? AND i.repo_id = ? AND i.is_closed = 0" (field l 'ID []) (id-of repo)))) l)
-            (put! rq 'OrgLabels l 'IsOrganizationOwner #f 'OrganizationLink (string-append "/org/" (path-escape (hash-ref owner 'name))))))
+            (put! rq 'OrgLabels l 'IsOrganizationOwner (and (rq-user rq) (org-owner? (id-of (rq-user rq)) (id-of owner))) 'OrganizationLink (string-append "/org/" (path-escape (hash-ref owner 'name))))))
         (put! rq 'Title (tr-text "repo.labels") 'PageIsIssueList #t 'PageIsLabels #t 'Labels labels 'NumLabels (length labels) 'SortType sort 'State ""
           'LabelTemplateFiles (if (null? labels) (map (lambda (name) (new-object 'OptionFile 'DisplayName name 'Description (joined (map car (label-set name)) ", "))) label-sets) []))
         (page rq 200 "repo/issue/labels")))))
@@ -126,7 +126,7 @@
       (if (not m) (not-found rq)
         (begin
           (put! rq 'Title (hash-ref m 'name) 'Milestone (shown-milestone rq repo m directory))
-          (assign-list! rq repo o mode 'both (id-of m) (int-of rq "project"))
+          (assign-list! rq repo o mode (cond ((not (can? mode repo 3 1)) #f) ((not (can? mode repo 2 1)) #t) (else 'both)) (id-of m) (int-of rq "project"))
           (put! rq 'NewIssueChooseTemplate #f 'CanWriteIssues (can? mode repo 2 2) 'CanWritePulls (can? mode repo 3 2))
           (page rq 200 "repo/issue/milestone_issues"))))))
 

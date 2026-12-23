@@ -70,7 +70,7 @@
 (def (check-scopes! c wanted)
   (let ((scope (call-scope c)) (write? (not (member (rq-method (call-rq c)) '("GET" "HEAD" "OPTIONS")))))
     (when scope
-      (for-each (lambda (w) (unless (has-scope? scope write? w) (stop 403 (string-append "token does not have at least one of required scope(s): [" (if write? "write:" "read:") w "]")))) wanted))))
+      (unless (andmap (cut has-scope? scope write? <>) wanted) (stop 403 (string-append "token does not have at least one of required scope(s): [" (joined (map (cut string-append (if write? "write:" "read:") <>) wanted) " ") "]"))))))
 
 (def (check-account! c)
   (let (u (call-user c))
@@ -89,7 +89,7 @@
       (when (call-user c)
         (check-account! c)
         (when (and (call-scope c) (not (has-scope? (call-scope c) #f "repository"))) (stop 403 "This token needs another scope for this."))
-        (let* ((owner (user-by-name owner-name)) (repo (and owner (repo-by-name owner repo-name)))) (when (or (not repo) (< (mode-by c owner repo) 1)) (raise (not-found rq))))
+        (let* ((owner (user-by-name owner-name)) (repo (and owner (repo-by-name owner repo-name)))) (when (or (not repo) (not (at-least? (mode-by c owner repo) 1))) (raise (not-found rq))))
         (set! (rq-user rq) (call-user c)) (put! rq 'SignedUser (user-object (call-user c)))))))
 (def (sudo! c)
   (let* ((rq (call-rq c)) (asked (query rq "sudo")) (name (if (string=? asked "") (or (header rq "Sudo") "") asked)))
@@ -101,7 +101,7 @@
 
 (def (public-owner? owner) (eqv? (or (hash-ref owner 'visibility) 0) 0))
 ;; what someone may do in a repository, and no more than the token allows
-(def (mode-by c owner repo) (min (access-mode (call-user c) owner repo) (reach (call-only c) owner repo)))
+(def (mode-by c owner repo) (limited (access-mode (call-user c) owner repo) (reach (call-only c) owner repo)))
 ;; the most a token allows there: one for some repositories can only read in others, and only in public ones
 (def (reach only owner repo)
   (let (open? (and (not (on? (hash-ref repo 'is_private))) (public-owner? owner)))
@@ -113,22 +113,23 @@
       (values (cond ((eq? only 'all) condition) ((or (eq? only 'public) (null? only)) (string-append condition " AND " open))
                     (else (string-append condition " AND (" open " OR repository.id IN (" (joined (map number->string only) ", ") "))")))
               values*))))
-(def (admin? c) (or (site-admin? c) (and (eq? (call-only c) 'all) (>= (call-mode c) 3))))
+(def (admin? c) (or (site-admin? c) (and (eq? (call-only c) 'all) (at-least? (call-mode c) 3))))
 (def (signed! c) (unless (call-user c) (stop 401 "token is required")))
 (def (has-unit? c unit) (and (memv unit (repo-units (call-repo c))) #t))
-(def (reads? c unit) (and (>= (call-mode c) 1) (has-unit? c unit)))
+(def (reads? c unit) (can? (call-mode c) (call-repo c) unit 1))
 (def (reader! c unit)
   (unless (has-unit? c unit) (missing))
+  (when (eqv? unit 3) (unless (reads? c 3) (missing)) (reader! c 1)) ; a team may give the pull requests without the code: they are about code
   (unless (or (reads? c unit) (admin? c)) (stop 403 "user should have specific read permission or be a repo admin or a site admin")))
 (def (enter-repo! c owner-name name)
   (let* ((owner (or (user-by-name owner-name) (missing-as "GetUserByName" (string-append "user redirect does not exist [name: " owner-name "]")))) (repo (or (repo-by-name owner name) (missing))) (mode (mode-by c owner repo)))
-    (when (< mode 1) (missing))             ; it says the same whether it isn't there or isn't theirs
+    (when (not (at-least? mode 1)) (missing))             ; it says the same whether it isn't there or isn't theirs
     (set! (call-owner c) owner) (set! (call-repo c) repo) (set! (call-mode c) mode)))
 ;; someone's account may be hidden: from visitors, or from all but administrators
 (def (sees-user? c u)
   (let ((me (call-user c)) (seen (or (hash-ref u 'visibility) 0)))
     (and (or (eqv? seen 0) (eq? (call-only c) 'all) (not (call-scope c)) (not (member "public-only" (call-scope c))))
-         (or (site-admin? c) (and me (eqv? (hash-ref me 'id) (hash-ref u 'id))) (eqv? seen 0) (and (eqv? seen 1) me (not (on? (hash-ref me 'is_restricted))))))))
+         (or (site-admin? c) (and me (organization? u) (sees-owner? me u)) (and me (eqv? (hash-ref me 'id) (hash-ref u 'id))) (eqv? seen 0) (and (eqv? seen 1) me (not (on? (hash-ref me 'is_restricted))))))))
 
 ;;; Addresses. A pattern: "repos/:/:/branches/*", each ":" one name, "*" all the rest (one or more, as one text).
 
@@ -167,7 +168,7 @@
 
 ;;; What a change is asked with: JSON. Names in any case, as Go reads them; null is the same as nothing.
 
-;; fields: (name type [#t: needed]). type: text, number, yes, time, texts, numbers, any (a list of either), or a list of fields for
+;; fields: (name type [#t: needed]). type: text, number, yes, time, texts, numbers, map (names with texts, as pairs), any (a list of either), or a list of fields for
 ;; a list of such objects, or 'one and such a list for a single object. => a procedure: (given "name" [otherwise]), the value or, when it wasn't sent, #f or what is given
 (def (body c fields limit: (limit 4194304))
   (let* ((rq (call-rq c)) (bytes (read-body rq limit)) (type (string-downcase (or (header rq "Content-Type") "")))
@@ -193,6 +194,7 @@
   (case type
     ((text) (if (and (string? v) (no-nul? v)) v (wrong "a text"))) ((number) (if (whole? v) v (wrong "a whole number"))) ((yes) (if (boolean? v) v (wrong "true or false")))
     ((time) (or (and (string? v) (time-from v)) (wrong "a time like 2026-01-02T03:04:05Z")))
+    ((map) (if (and (hash-table? v) (andmap (lambda (p) (and (string? (cdr p)) (no-nul? (cdr p)))) (hash->list v))) (map (lambda (p) (cons (if (symbol? (car p)) (symbol->string (car p)) (car p)) (cdr p))) (hash->list v)) (wrong "an object with texts")))
     ((texts) (if (all? (lambda (s) (and (string? s) (no-nul? s)))) v (wrong "a list of texts"))) ((numbers) (if (all? whole?) v (wrong "a list of whole numbers"))) ((any) (if (list? v) v (wrong "a list")))
     (else (if (eq? (car type) 'one) (if (hash-table? v) (body-fields v (cdr type)) (wrong "an object")) (if (all? hash-table?) (map (cut body-fields <> type) v) (wrong "a list of objects"))))))
 (def never-at -62135596800)                 ; Go's empty time, 0001-01-01T00:00:00Z

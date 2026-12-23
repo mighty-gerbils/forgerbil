@@ -595,7 +595,7 @@
     ((js) (safe-text v))
     ((jsstr) (string-append "\"" (safe-text v) "\""))
     (else
-     (let* ((s (go-json v)) (n (string-length s)))
+     (let* ((s (go-json (if (and (object? v) (hash-key? (object-fields v) 'String)) (go-text v) v))) (n (string-length s)))
        (if (or (js-ident? (string-ref s 0)) (js-ident? (string-ref s (- n 1)))) (string-append " " s " ") s)))))
 
 (def (unicode n) (string-append "\\u" (pad (number->string n 16) 4 #f #t)))

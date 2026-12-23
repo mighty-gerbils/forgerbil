@@ -38,16 +38,16 @@
 (def (without-password url) (pregexp-replace "^([a-zA-Z][a-zA-Z0-9+.-]*://)[^/@]*@" url "\\1"))
 (def (repo-json c repo (mode (call-mode c)) (units (repo-units repo)) parent?: (parent? #f))
   (let* ((of (cut hash-get repo <>)) (id (of 'id)) (owner (user-by-id (of 'owner_id))) (has (lambda (u) (and (memv u units) #t))) (yes (lambda (k) (and (on? (of k)) #t))) (own-units (repo-units repo)) (owns (lambda (u) (and (memv u own-units) #t)))
-         (url (repo-page-url repo)) (api-url (repo-api-url repo)) (code (if (has 1) mode 0)) (issues (and (owns 2) (unit-config repo 2))) (tracker (and (not issues) (owns 7) (unit-config repo 7))) (pulls (and (owns 3) (unit-config repo 3)))
+         (url (repo-page-url repo)) (api-url (repo-api-url repo)) (code (if (has 1) (unit-mode mode 1) 0)) (issues (and (owns 2) (unit-config repo 2))) (tracker (and (not issues) (owns 7) (unit-config repo 7))) (pulls (and (owns 3) (unit-config repo 3)))
          (base (and (not parent?) (yes 'is_fork) (repo-by-id (of 'fork_id)))) (base-mode (if base (mode-by c (user-by-id (hash-ref base 'owner_id)) base) 0)) (mirror (and (yes 'is_mirror) (row "SELECT interval, updated_unix FROM mirror WHERE repo_id = ?" id))) (transfer (and (eqv? (of 'status) 2) (row "SELECT * FROM repo_transfer WHERE repo_id = ?" id)))
          (allowed (lambda (k) (and pulls (config-on? pulls k #f)))) (config-text (lambda (t k) (text-of-config t k ""))) (topics (let (s (text (of 'topics))) (cond ((string=? s "") null) ((string=? s "null") null) (else (json-list s))))) (ssh (ssh-link repo)) (wiki? (owns 5)))
     (list->vector
      (append
-      ["id" id "owner" (user-json owner (and (call-user c) (> mode 0)) #f) "name" (of 'name) "full_name" (string-append (of 'owner_name) "/" (of 'name)) "description" (text (of 'description)) "empty" (yes 'is_empty) "private" (yes 'is_private) "fork" (yes 'is_fork)
-       "template" (yes 'is_template) "parent" (if (> base-mode 0) (repo-json c base base-mode parent?: #t) null) "mirror" (yes 'is_mirror) "size" (quotient (number (of 'size)) 1024) "language" (or (value "SELECT language FROM language_stat WHERE repo_id = ? AND is_primary = 1" id) "")
+      ["id" id "owner" (user-json owner (and (call-user c) (at-least? mode 1)) #f) "name" (of 'name) "full_name" (string-append (of 'owner_name) "/" (of 'name)) "description" (text (of 'description)) "empty" (yes 'is_empty) "private" (yes 'is_private) "fork" (yes 'is_fork)
+       "template" (yes 'is_template) "parent" (if (at-least? base-mode 1) (repo-json c base base-mode parent?: #t) null) "mirror" (yes 'is_mirror) "size" (quotient (number (of 'size)) 1024) "language" (or (value "SELECT language FROM language_stat WHERE repo_id = ? AND is_primary = 1" id) "")
        "languages_url" (string-append api-url "/languages") "html_url" url "url" api-url "link" "" "ssh_url" ssh "clone_url" (string-append url ".git") "original_url" (without-password (text (of 'original_url))) "website" (text (of 'website)) "stars_count" (number (of 'num_stars))
        "forks_count" (number (of 'num_forks)) "watchers_count" (number (of 'num_watches)) "open_issues_count" (count-issues repo #f #f) "open_pr_counter" (count-issues repo #t #f) "release_counter" (value "SELECT count(*) FROM \"release\" WHERE repo_id = ? AND is_draft = 0 AND is_tag = 0" id)
-       "default_branch" (text (of 'default_branch)) "archived" (yes 'is_archived) "created_at" (time-of (of 'created_unix)) "updated_at" (time-of (of 'updated_unix)) "archived_at" (time-of (of 'archived_unix)) "permissions" (vector "admin" (>= mode 3) "push" (>= code 2) "pull" (>= code 1))
+       "default_branch" (text (of 'default_branch)) "archived" (yes 'is_archived) "created_at" (time-of (of 'created_unix)) "updated_at" (time-of (of 'updated_unix)) "archived_at" (time-of (of 'archived_unix)) "permissions" (vector "admin" (at-least? mode 3) "push" (>= code 2) "pull" (>= code 1))
        "has_issues" (and (or issues tracker) #t)]
       (if issues ["internal_tracker" (vector "enable_time_tracker" (config-on? issues 'EnableTimetracker #f) "allow_only_contributors_to_track_time" (config-on? issues 'AllowOnlyContributorsToTrackTime #f) "enable_issue_dependencies" (config-on? issues 'EnableDependencies #f))] [])
       (if tracker ["external_tracker" (vector "external_tracker_url" (config-text tracker 'ExternalTrackerURL) "external_tracker_format" (config-text tracker 'ExternalTrackerFormat) "external_tracker_style" (config-text tracker 'ExternalTrackerStyle) "external_tracker_regexp_pattern" (config-text tracker 'ExternalTrackerRegexpPattern))] [])
@@ -117,7 +117,7 @@
       "stats" (if stat? (vector "total" (+ (cadr stat) (caddr stat)) "additions" (cadr stat) "deletions" (caddr stat)) null))))
 
 (def (branch-json c repo name id)
-  (let* ((protected (protected? (hash-ref repo 'id))) (writes? (and (call-user c) (not protected) (>= (call-mode c) 2) (memv 1 (repo-units repo)) #t)))
+  (let* ((protected (protected? (hash-ref repo 'id))) (writes? (and (call-user c) (not protected) (>= (unit-mode (call-mode c) 1) 2) (memv 1 (repo-units repo)) #t)))
     (vector "name" name "commit" (payload-commit repo id) "protected" protected "required_approvals" 0 "enable_status_check" #f "status_check_contexts" [] "user_can_push" writes? "user_can_merge" writes? "effective_branch_protection_name" "")))
 
 ;;; Tags: (name kind object id person message signature)
@@ -172,7 +172,7 @@
 
 (def (pull-json c pr i repo)
   (let* ((of (cut hash-ref pr <>)) (id (of 'id)) (issue-id (hash-ref i 'id)) (directory (repo-path repo)) (title (text (hash-ref i 'name))) (draft? (and (work-in-progress title) #t)) (merged? (and (on? (of 'has_merged)) #t)) (url (issue-url repo i)) (base (text (of 'base_branch))) (branch (text (of 'head_branch)))
-         (agit? (eqv? (of 'flow) 1)) (same? (eqv? (of 'head_repo_id) (of 'base_repo_id))) (head-row (and (not agit?) (repo-by-id (of 'head_repo_id)))) (head-mode (cond ((not head-row) 0) (same? (call-mode c)) (else (mode-by c (user-by-id (hash-ref head-row 'owner_id)) head-row)))) (head-repo (and (> head-mode 0) head-row))
+         (agit? (eqv? (of 'flow) 1)) (same? (eqv? (of 'head_repo_id) (of 'base_repo_id))) (head-row (and (not agit?) (repo-by-id (of 'head_repo_id)))) (head-mode (cond ((not head-row) 0) (same? (call-mode c)) (else (mode-by c (user-by-id (hash-ref head-row 'owner_id)) head-row)))) (head-repo (and (at-least? head-mode 1) head-row))
          (head-directory (and head-row (repo-path head-row))) (branch-at (and head-directory (branch-commit head-directory branch))) (kept (commit-id directory (head-ref pr))) (head (or branch-at (and head-directory (commit-id head-directory (head-ref pr))))) (from (commit-id* directory (text (of 'merge_base))))
          (stat (if (and head from (commit-id* directory head)) (short-stat directory from head) [0 0 0])) (base-json (repo-json c repo))
          (reviewers (rows "SELECT reviewer_id FROM review WHERE id IN (SELECT max(id) FROM review WHERE issue_id = ? AND reviewer_team_id = 0 AND type IN (1, 3, 4) AND dismissed = 0 AND original_author_id = 0 GROUP BY issue_id, reviewer_id) ORDER BY updated_unix" issue-id)))

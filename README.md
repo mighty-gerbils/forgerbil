@@ -13,15 +13,15 @@
 
 | | |
 |---|---|
-| Accounts | signing in with a password, the dashboard, access tokens |
+| Accounts | signing in with a password, the dashboard, access tokens, rights by an organisation's teams |
 | Code | browsing, raw files, history, commits and diffs, archives |
 | Git | clone, fetch and push over HTTP |
 | Issues | reading, writing, labels, milestones, assignees, reactions, pins, locks |
 | Pull requests | opening, comparing, reviews with remarks on lines, merging, updating, retargeting |
 | Releases | releases, tags, their files and feeds |
-| REST API | `/api/v1` for users, repositories, code, issues, pull requests, reviews and releases, to read and to change |
+| REST API | `/api/v1` for users, repositories, code, issues, pull requests, reviews, releases, notifications, organisations and teams, to read and to change |
 
-**Not there yet:** git over SSH, making accounts or repositories, settings and administration pages, organisation pages and team rights, two-factor sign-in, protected branches (pushes and merges there are refused), webhooks, Actions, packages, LFS, wikis, projects, code colours, languages other than English. An address it doesn't know is a 404, though Forgejo's pages link to it. [AGENTS.md](AGENTS.md) has the whole list, and every known difference from Forgejo.
+**Not there yet:** git over SSH, making accounts or repositories, settings and administration pages, organisation pages, two-factor sign-in, protected branches (pushes and merges there are refused), webhooks, Actions, packages, LFS, wikis, projects, code colours, languages other than English. An address it doesn't know is a 404, though Forgejo's pages link to it. [AGENTS.md](AGENTS.md) has the whole list, and every known difference from Forgejo.
 
 ## Try it
 
@@ -121,7 +121,7 @@ podman start FORGEJO
 
 ### What git.cons.io still needs
 
-Before that swap makes sense: git over SSH, protected branches, two-factor sign-in, organisation pages and team rights, making accounts and repositories, settings pages, e-mail and webhooks. Whether anything else is missing, `tools/swap-check.sh` on a copy of its database will tell.
+Before that swap makes sense: git over SSH, protected branches, two-factor sign-in, organisation pages, making accounts and repositories, settings pages, e-mail and webhooks. Whether anything else is missing, `tools/swap-check.sh` on a copy of its database will tell.
 
 ## Speed
 

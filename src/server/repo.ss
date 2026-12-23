@@ -16,7 +16,8 @@
 ;; owner, repository and access for a path's first two names; found gets them, else the page isn't there
 (def (with-repo rq owner-name repo-name found)
   (let* ((owner (user-by-name owner-name)) (repo (and owner (repo-by-name owner repo-name))) (mode (if repo (access-mode (rq-user rq) owner repo) 0)))
-    (if (> mode 0) (found owner repo mode) (not-found rq))))
+    (if (at-least? mode 1) (found owner repo mode)
+      (begin (when (and owner (organization? owner) (sees-owner? (rq-user rq) owner)) (put! rq 'ContextUser (user-object owner))) (not-found rq)))))
 
 ;; what a text of this repository may point at
 (def (reference-names repo doer directory)
@@ -25,16 +26,23 @@
       (lambda (name) (let (u (user-by-name name)) (and u (memv (hash-ref u 'type) '(0 1 #f)) (or (eqv? (hash-ref u 'visibility) 0) (and doer (eqv? (hash-ref u 'visibility) 1)) (and doer (or (on? (hash-ref doer 'is_admin)) (eqv? (hash-ref doer 'id) (hash-ref u 'id))))))))
       (lambda (id) (and (commit-id directory id) #t)))))
 
+;; a text shown outside of its repository (the feed): names, and issues given with theirs
+(def anywhere (make-names "/" #f (lambda (name) (let (u (user-by-name name)) (and u (memv (hash-ref u 'type) '(0 1 #f)) (eqv? (hash-ref u 'visibility) 0)))) (lambda (_) #f)))
+(define-helper! "RenderMarkdownToHtml" (lambda (ctx s) (or (markdown->html (go-text s) (make-links "" "" "" #f) anywhere) (html-text (go-text s)))))
+
 (def (assign-repo! rq owner repo mode)
-  (let* ((units (repo-units repo)) (o (repo-object repo owner units)) (link (repo-link repo)) (id (hash-ref repo 'id)) (u (rq-user rq)) (can (lambda (unit) (and (>= mode 2) (memv unit units) #t))) (full (field o 'FullName [])) (about (field o 'Description []))
+  (let* ((units (repo-units repo)) (o (repo-object repo owner units)) (link (repo-link repo)) (id (hash-ref repo 'id)) (u (rq-user rq)) (can (lambda (unit) (and (>= (unit-mode mode unit) 2) (memv unit units) #t))) (full (field o 'FullName [])) (about (field o 'Description []))
          (mine (if u (rows "SELECT * FROM repository WHERE fork_id = ? AND (owner_id = ? OR owner_id IN (SELECT org_id FROM org_user WHERE uid = ?))" id (hash-ref u 'id) (hash-ref u 'id)) [])) (own? (lambda (r) (eqv? (hash-ref r 'owner_id) (hash-ref u 'id))))
-         (forks (map (lambda (r) (repo-object r (user-by-id (hash-ref r 'owner_id)) (repo-units r))) (append (filter own? mine) (filter (lambda (r) (not (own? r))) mine)))) (can-fork? (and u (not (own? repo)) (not (ormap own? mine)))))
+         (forks (map (lambda (r) (repo-object r (user-by-id (hash-ref r 'owner_id)) (repo-units r))) (append (filter own? mine) (filter (lambda (r) (not (own? r))) mine)))) (forked-by (cons (hash-ref repo 'owner_id) (map (cut hash-ref <> 'owner_id) mine)))
+         (can-fork? (and u (or (not (memv (hash-ref u 'id) forked-by)) ; or into an organisation where they may make repositories
+                               (ormap (lambda (r) (not (memv (hash-ref r 'org_id) forked-by)))
+                                      (rows "SELECT DISTINCT team.org_id FROM team JOIN team_user ON team_user.team_id = team.id WHERE team_user.uid = ? AND (team.authorize = 4 OR team.can_create_org_repo = 1)" (hash-ref u 'id)))))))
     (hash-put! (object-fields o) 'ComposeMetas (lambda _ (go-map 'names (reference-names repo u (repo-path repo)))))
     (for-each (lambda (t) (put! rq (string->symbol (string-append "UnitType" (symbol->string (car t)))) (cdr t))) unit-types)
     (put! rq 'ContextUser (field o 'Owner []) 'Username (hash-ref owner 'name) 'HasAccess #t 'Permission (permission-object mode units) 'RepoName (hash-ref repo 'name) 'IsEmptyRepo (on? (hash-ref repo 'is_empty))
       'RepoLink link 'RepoRelPath full 'EnableFeed #t 'FeedURL link 'NumTags (value "SELECT count(*) FROM release WHERE repo_id = ? AND sha1 <> ''" id)
       'NumReleases (value "SELECT count(*) FROM release WHERE repo_id = ? AND is_tag = 0 AND (is_draft = 0 OR ? = 1)" id (if (can 4) 1 0)) 'NumPackages (value "SELECT count(*) FROM package WHERE repo_id = ?" id)
-      'NumOpenActionRuns (value "SELECT count(*) FROM action_run WHERE repo_id = ? AND status IN (4, 5, 6, 7)" id) 'Title full 'Repository o 'Owner (field o 'Owner []) 'IsRepositoryOwner (>= mode 4) 'IsRepositoryAdmin (>= mode 3)
+      'NumOpenActionRuns (value "SELECT count(*) FROM action_run WHERE repo_id = ? AND status IN (4, 5, 6, 7)" id) 'Title full 'Repository o 'Owner (field o 'Owner []) 'IsRepositoryOwner (at-least? mode 4) 'IsRepositoryAdmin (at-least? mode 3)
       'RepoOwnerIsOrganization (eqv? (hash-ref owner 'type) 1) 'CanWriteCode (can 1) 'CanWriteIssues (can 2) 'CanWritePulls (can 3) 'CanWriteActions (can 10) 'IsModerationEnabled #f
       'CanSignedUserFork can-fork? 'UserAndOrgForks forks 'ShowForkModal (or (> (length forks) 1) (and can-fork? (pair? forks))) 'RepoCloneLink (field o 'CloneLink []) 'CloneButtonShowHTTPS #t
       'CloneButtonShowSSH (and (not (setting-on? "server.DISABLE_SSH" #f)) (or u (setting-on? "server.SSH_EXPOSE_ANONYMOUS" #f)) #t) 'CloneButtonOriginLink (field o 'CloneLink []) 'RepoSearchEnabled #f
@@ -62,12 +70,15 @@
 (def (ref-commit refs name) (let (r (assoc name refs)) (and r (cdr r))))
 (def (take l n) (if (zero? n) [] (cons (car l) (take (cdr l) (- n 1)))))
 
+;; these check the rights to their own part of a repository; everything else needs those to its code
+(def without-code '("issues" "pulls" "labels" "milestones" "milestone" "releases" "releases.rss" "releases.atom"))
 (def (repo-page rq owner-name repo-name rest)
   (with-repo rq owner-name repo-name
     (lambda (owner repo mode)
       (let* ((o (assign-repo! rq owner repo mode)) (directory (repo-path repo)) (refs (all-refs directory)) (default (field o 'DefaultBranch [])) (home (ref-commit refs (string-append "refs/heads/" default))))
         (cond
-         ((not (memv 1 (repo-units repo))) (not-found rq))
+         ((and (not (can? mode repo 1 1)) (not (and (pair? rest) (member (car rest) without-code))))
+          (let (other (and (or (null? rest) (and (equal? (car rest) "src") (pair? (cdr rest)))) (find (lambda (p) (can? mode repo (cdr p) 1)) '(("issues" . 2) ("pulls" . 3) ("releases" . 4))))) (if other (redirect (string-append (repo-link repo) "/" (car other))) (not-found rq))))
          ((and (null? rest) (not home)) (put! rq 'PageIsViewCode #t 'RepositoryUploadEnabled (setting-on? "repository.upload.ENABLED" #t)) (page rq 200 "repo/empty"))
          ((null? rest) (code-page rq repo o mode directory refs 'branch default home []))
          ((and (equal? (car rest) "src") (pair? (cdr rest)) (member (cadr rest) '("branch" "tag" "commit")))
@@ -111,9 +122,9 @@
          (branch-link (string-append (repo-link repo) "/src/" sub)) (path (joined names "/")) 
          (paths (let loop ((n 1)) (if (> n (length names)) [] (cons (joined (take names n) "/") (loop (+ n 1)))))))
     (put! rq 'RepositoryUploadEnabled #t 'Topics (repo-topics repo)
-      'IsViewBranch (eq? type 'branch) 'IsViewTag (eq? type 'tag) 'IsViewCommit (eq? type 'commit) 'CanCreateBranch (and (>= mode 2) (not (on? (hash-ref repo 'is_mirror))) (not (on? (hash-ref repo 'is_archived)))) 'BranchName (if (eq? type 'branch) name (field o 'DefaultBranch [])) 'RefName name 'TagName (if (eq? type 'tag) name "") 'BranchNameSubURL sub 'CommitID id 'TreePath path 'TreeNames names 'Paths paths
+      'IsViewBranch (eq? type 'branch) 'IsViewTag (eq? type 'tag) 'IsViewCommit (eq? type 'commit) 'CanCreateBranch (and (>= (unit-mode mode 1) 2) (not (on? (hash-ref repo 'is_mirror))) (not (on? (hash-ref repo 'is_archived)))) 'BranchName (if (eq? type 'branch) name (field o 'DefaultBranch [])) 'RefName name 'TagName (if (eq? type 'tag) name "") 'BranchNameSubURL sub 'CommitID id 'TreePath path 'TreeNames names 'Paths paths
       'BranchLink branch-link 'TreeLink (if (null? names) branch-link (string-append branch-link "/" (path-escape-segments path))) 'CommitsCount (commit-count directory id) 'BranchesCount (length (ref-names refs "refs/heads/"))
-      'Branches (ref-names refs "refs/heads/") 'Tags (ref-names refs "refs/tags/") 'CanCompareOrPull (and (field o 'AllowsPulls []) #t) 'BaseRepo o 'PullRequestCtx (new-object 'PullRequestCtx 'Allowed (can-propose? rq repo mode) 'SameRepo #t 'BaseRepo o 'HeadInfoSubURL (path-escape-segments (if (eq? type 'branch) name (field o 'DefaultBranch [])))) 'CanEditReadmeFile (and (eq? type 'branch) (>= mode 2) (field o 'CanEnableEditor []) (free-branch? repo name))
+      'Branches (ref-names refs "refs/heads/") 'Tags (ref-names refs "refs/tags/") 'CanCompareOrPull (and (field o 'AllowsPulls []) #t) 'BaseRepo o 'PullRequestCtx (new-object 'PullRequestCtx 'Allowed (can-propose? rq repo mode) 'SameRepo #t 'BaseRepo o 'HeadInfoSubURL (path-escape-segments (if (eq? type 'branch) name (field o 'DefaultBranch [])))) 'CanEditReadmeFile (and (eq? type 'branch) (>= (unit-mode mode 1) 2) (field o 'CanEnableEditor []) (free-branch? repo name))
       'OpenWithEditorApps (map (lambda (a) (go-map 'DisplayName (car a) 'OpenURL (cadr a) 'IconHTML (svg (caddr a) 16 "tw-mr-2")))
                                '(("VS Code" "vscode://vscode.git/clone?url={url}" "gitea-open-with-vscode") ("VSCodium" "vscodium://vscode.git/clone?url={url}" "gitea-open-with-vscodium") ("Intellij IDEA" "jetbrains://idea/checkout/git?idea.required.plugins.id=Git4Idea&checkout.repo={url}" "gitea-open-with-jetbrains"))))))
 
@@ -129,7 +140,7 @@
      (else (not-found rq)))))
 ;; who may write to the code, or has a fork of it, can propose a pull request
 (def (can-propose? rq repo mode)
-  (or (>= mode 2) (and (rq-user rq) (value "SELECT id FROM repository WHERE owner_id = ? AND fork_id = ? LIMIT 1" (hash-ref (rq-user rq) 'id) (hash-ref repo 'id)) #t)))
+  (or (>= (unit-mode mode 1) 2) (and (rq-user rq) (value "SELECT id FROM repository WHERE owner_id = ? AND fork_id = ? LIMIT 1" (hash-ref (rq-user rq) 'id) (hash-ref repo 'id)) #t)))
 ;; no rule protects it: the rules themselves aren't ported, so a repository with any counts as protected
 (def (free-branch? repo name) (zero? (value "SELECT count(*) FROM protected_branch WHERE repo_id = ?" (hash-ref repo 'id))))
 (def (repo-topics repo) (map (cut hash-ref <> 'name) (rows "SELECT t.name AS name, t.id AS id FROM topic t JOIN repo_topic r ON r.topic_id = t.id WHERE r.repo_id = ? ORDER BY t.repo_count DESC, t.id" (hash-ref repo 'id))))
@@ -199,10 +210,10 @@
          (owner (user-by-name owner-name)) (repo (and owner (repo-by-name owner (without-git repo-name)))) (caller (git-caller rq)) (doer (and caller (call-user caller))) (mode (cond ((not repo) 0) (caller (mode-by caller owner repo)) (else (access-mode #f owner repo)))))
     (cond
      ((not (member service '("git-upload-pack" "git-receive-pack"))) (plain 403 "Only git's smart protocol is served.\n"))
-     ((and (not doer) (or push? (< mode 1) (header rq "Authorization"))) ; a wrong password is told, also where a visitor may read
+     ((and (not doer) (or push? (not (at-least? mode 1)) (header rq "Authorization"))) ; a wrong password is told, also where a visitor may read
       (make-answer 401 '(("WWW-Authenticate" . "Basic realm=\"Gitea\"") ("Content-Type" . "text/plain;charset=utf-8")) (string->utf8 "Unauthorized\n")))
      ((and caller (not (git-allowed? caller push?))) (plain 403 (string-append "This token needs the scope " (if push? "write" "read") ":repository.\n")))
-     ((or (not repo) (not (memv 1 (repo-units repo))) (< mode (if push? 2 1))) (plain 404 "Repository not found"))
+     ((or (not repo) (not (can? mode repo 1 (if push? 2 1)))) (plain 404 "Repository not found"))
      ((and push? (on? (hash-ref repo 'is_archived))) (plain 403 "This repo is archived. You can view files and clone it, but cannot push or open issues/pull-requests."))
      ((and push? (on? (hash-ref repo 'is_mirror))) (plain 403 "mirror repository is read-only"))
      ;; the rules of protected branches and tags are kept by hooks this server doesn't have yet: no push rather than an unchecked one

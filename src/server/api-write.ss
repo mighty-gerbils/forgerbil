@@ -17,7 +17,7 @@
 (def (unblocked! c i) (when (blocked-here? (call-user c) (call-repo c) i) (refuse "You are blocked by who owns the repository or who opened this.")))
 ;; a time for a change other than now: only its owner may ask, and it isn't ported
 (def (now-only! c given)
-  (when (given "updated_at") (if (or (>= (call-mode c) 4) (site-admin? c)) (stop 501 "updated_at is not ported yet.") (refuse "user needs to have admin or repository owner right to set an update date"))))
+  (when (given "updated_at") (if (or (at-least? (call-mode c) 4) (site-admin? c)) (stop 501 "updated_at is not ported yet.") (refuse "user needs to have admin or repository owner right to set an update date"))))
 (def (issue-now i) (issue-by-id (row-id i)))
 (def (issue-answer c status i) (json status (issue-json c (issue-now i) (call-repo c))))
 
@@ -84,7 +84,7 @@
   (lambda (c index)
     (let* ((given (body c '(("title" text) ("body" text) ("ref" text) ("assignee" text) ("assignees" texts) ("milestone" number) ("state" text) ("due_date" time) ("unset_due_date" yes) ("updated_at" time)))) (i (the-issue c index)) (writer? (writes? c i))
            (locked? (on? (hash-ref i 'is_locked))) (theirs? (or writer? (and (mine? (call-user c) i) (not locked?)))) (title (title-asked given))
-           (no (append (if (and (given "updated_at") (not (or (>= (call-mode c) 4) (site-admin? c)))) ["updated_at"] []) (if (and (given "milestone") (not writer?)) ["milestone"] [])
+           (no (append (if (and (given "updated_at") (not (or (at-least? (call-mode c) 4) (site-admin? c)))) ["updated_at"] []) (if (and (given "milestone") (not writer?)) ["milestone"] [])
                        (if theirs? [] (filter-map (lambda (name) (and (if (string=? name "title") (not (string=? title "")) (given name)) (string-append name (if locked? "(locked)" "")))) '("title" "body" "ref" "state"))))))
       (when (pair? no) (refuse (string-append "No permission to edit the following issue fields: " (joined no ","))))
       (now-only! c given)

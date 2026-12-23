@@ -90,7 +90,7 @@
   (lambda (c from)
     (let* ((given (body c '(("name" text #t)))) (to (branch-asked given "name")))
       (branches! c)
-      (when (and (string=? from (home-of c)) (< (call-mode c) 3) (branch-commit (directory-of c) from)) (refuse "only repository admins can rename the default branch"))
+      (when (and (string=? from (home-of c)) (not (at-least? (call-mode c) 3)) (branch-commit (directory-of c) from)) (refuse "only repository admins can rename the default branch"))
       (case (rename-branch! (call-user c) (call-repo c) from to)
         ((#t) (nothing 204)) ((there) (stop 422 "Cannot rename a branch using the same name or rename to a branch that already exists.")) ((gone) (stop 404 "Branch doesn't exist.")) ((protected) (refuse protected-words)) ((name) (stop 422 "[name]: GitRefName")) (else (stop 409 "The branch can't have this name: another has one in its way."))))))
 (define-repo-change! "DELETE" "branches/*" code 1

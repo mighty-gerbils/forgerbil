@@ -5,7 +5,7 @@ import base64, json, os, urllib.request
 REF = "http://localhost:3017/api/v1"; FILE = os.path.expanduser("~/.cache/forgerbil-scratch/tokens.json")
 WANTED = {  # name: (user, scopes)
   "all": ("drew", ["all"]), "read-repo": ("drew", ["read:repository"]), "write-repo": ("drew", ["write:repository"]), "read-issue": ("drew", ["read:issue"]), "read-user": ("drew", ["read:user"]), "user-and-repo": ("drew", ["read:user", "read:repository"]),
-  "public": ("drew", ["public-only", "read:repository", "read:issue", "read:user"]), "misc": ("drew", ["read:misc"]), "write-issue": ("drew", ["write:issue"]), "public-write": ("drew", ["public-only", "write:repository", "write:issue"]), "robin-all": ("robin", ["all"]), "robin-public": ("robin", ["public-only", "read:repository", "read:issue", "read:user"])}
+  "public": ("drew", ["public-only", "read:repository", "read:issue", "read:user"]), "misc": ("drew", ["read:misc"]), "write-issue": ("drew", ["write:issue"]), "public-write": ("drew", ["public-only", "write:repository", "write:issue"]), "kim-all": ("kim", ["all"]), "read-org": ("drew", ["read:organization"]), "write-org": ("robin", ["write:organization"]), "notify": ("robin", ["read:notification"]), "robin-public": ("robin", ["public-only", "write:repository", "write:issue", "write:organization", "write:notification", "read:user"]), "robin-all": ("robin", ["all"]), "robin-public": ("robin", ["public-only", "read:repository", "read:issue", "read:user"])}
 def ask(user, path, data=None):
     r = urllib.request.Request(REF + path, json.dumps(data).encode() if data else None, {"Authorization": "Basic " + base64.b64encode(f"{user}:reference-Pass1".encode()).decode(), "Content-Type": "application/json"})
     return json.load(urllib.request.urlopen(r, timeout=30))

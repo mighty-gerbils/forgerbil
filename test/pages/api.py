@@ -1,22 +1,31 @@
 #!/usr/bin/env python3
 """api.py [-v] [path…]: asks the reference (3017) and the port (3018) the same of their API, as a visitor, with passwords and with tokens
-of different scopes (test/data/make-tokens.py makes them; the port needs a copy of the data made after that), and compares the status,
+of different scopes (-o: about organisations and what teams give; test/data/make-tokens.py and make-orgs.py make them; the port needs a copy of the data made after that), and compares the status,
 the headers and the JSON, field by field and in order. -v shows every difference."""
 import base64, concurrent.futures, itertools, json, os, re, sys, threading, urllib.error, urllib.parse, urllib.request
 REF, OURS = "http://localhost:3017", "http://localhost:3018"
 T = json.load(open(os.path.expanduser("~/.cache/forgerbil-scratch/tokens.json")))
 basic = lambda n, p="reference-Pass1": "Basic " + base64.b64encode(f"{n}:{p}".encode()).decode()
-WHO = {"visitor": None, "drew": basic("drew"), "robin": basic("robin"), **{"token " + n: "token " + t for n, t in T.items()}}
+WHO = {"visitor": None, "drew": basic("drew"), "robin": basic("robin"), "kim": basic("kim"), **{"token " + n: "token " + t for n, t in T.items()}}
 HEADERS = ("Content-Type", "Link", "X-Total-Count", "Access-Control-Expose-Headers", "X-Page", "X-PerPage", "X-Total", "X-PageCount", "X-HasMore", "X-Gitea-Object-Type", "Cache-Control", "Content-Disposition")
 # where the port differs on purpose: (who, path, what), each a pattern
 MEANT = [(r".", r"^(nothing|repos/drew)$", r"."),                    # an address that isn't there: JSON
   (r".", r"^pulls|/pulls(\?|$)", r"merged_by"),              # Forgejo leaves out who merged in a list
   (r".", r".", r"parent\.permissions\."),                    # Forgejo gives the rights in the fork
-  (r"robin|public", r"^users/drew/repos", r"^(Link|X-Total-Count)|^\["),  # Forgejo counts, and leaves room for, private ones they can't see
+  (r"robin|kim|public", r"^users/drew/repos", r"^(Link|X-Total-Count)|^\["),  # Forgejo counts, and leaves room for, private ones they can't see
   (r"one-repo|one-write", r".", r"user_can_|permissions\."),           # Forgejo says a token for another repository could write here
+  (r".", r"^repos/search\?sort=updated&order=desc", r"^\.data\[[34]\]"),   # two changed in the same second: SQLite's order
   (r".", r"^repos/drew/sample/contents/\.git/", r"."),        # Forgejo: 500
   (r".", r"since=x", r"message"), (r".", r"sha=nope", r"^(0|\.)"),    # Forgejo: an empty text
-  (r".", r"branches/main%5E", r".")]                          # main^ is no branch's name
+  (r".", r"branches/main%5E", r"."),                          # main^ is no branch's name
+  # organisations. Who can't see one is told the same everywhere, as if it weren't there; Forgejo lists its public members, labels and repositories, or says 401 or 403
+  (r"visitor", r"^(orgs|users)/(hall|cellar)", r"."), (r"kim", r"^(orgs|users)/cellar|orgs/cellar/perm", r"."),
+  (r".", r"^users/\w+/orgs/(robin|nothing)/", r"."), (r".", r"^teams/\d+/repos/drew/", r"^\."),   # no organisation at all: other words, or 200
+  (r"robin|kim", r"^users/\w+/orgs/hall/perm", r"^(status 200 / 403|\.|Cache)"),                  # what somebody else may do there is for its members to know
+  (r"visitor", r"^orgs$", r"email"), (r"visitor", r"^users/nobody/orgs", r"."),                    # an e-mail address isn't for visitors
+  (r"robin-public|one-repo|notify", r"^orgs(\?|$)", r"."), (r"robin-public", r"^user/teams", r"."),  # Forgejo forgets to ask what the token is for
+  (r"robin-public", r"^users/guild/repos", r"^X-Total"), (r"robin-public", r"^users/cellar", r"."),
+  (r"token", r"^users?/", r"required scope")]                # which of several scopes are named
 
 def ask(base, path, who=None, method="GET", headers={}):
     r = urllib.request.Request(base + "/api/v1/" + path, method=method, headers={**({"Authorization": who} if who else {}), **headers})
@@ -33,6 +42,7 @@ def clean(base, a):
     def walk(v):
         if not isinstance(v, list): return v
         if v and v[0] == "{}" and v[1] == "files" and isinstance(v[2], list): return ["{}", "files", sorted(v[2], key=str)]
+        if v and v[0] == "{}" and v[1] == "units" and isinstance(v[2], list): return ["{}", "units", sorted(v[2])]   # so it does for a team's units
         # repositories of the same name, sorted by name: which comes first is SQLite's choice
         if v and isinstance(v[0], list) and any(isinstance(x, list) and x[:2] == ["{}", "full_name"] for x in v[0]):
             get = lambda r, k: next(x[2] for x in r if x[1] == k); v = [r for _, g in itertools.groupby(v, lambda r: get(r, "name")) for r in sorted(g, key=lambda r: get(r, "id"))]
@@ -74,9 +84,18 @@ def paths():
     return many
 FEW = ["user", "version", "settings/ui", "users/drew", "users/robin", "users/search", "user/repos", "users/drew/repos", "repos/search", "repositories/2", "repos/drew/sample", "repos/drew/secret", "repos/drew/secret/contents", "repos/drew/secret/issues", "repos/drew/sample/branches", "repos/drew/sample/issues", "repos/drew/talk/pulls?limit=1", "repos/drew/talk/labels", "repos/robin/talk"]
 
+def org_paths():             # guild, hall and cellar of test/data/make-orgs.py, their teams, and what each person may see of their repositories
+    many = ["orgs", "orgs?limit=1&page=2", "user/orgs", "user/orgs?limit=1", "user/teams", "user/repos", "repos/search", "repos/search?team_id=7", "users/search", "users/guild", "users/cellar", "users/guild/repos", "users/cellar/repos"]
+    for o in ("guild", "hall", "cellar", "Guild", "nothing", "robin"):
+        many += [f"orgs/{o}{p}" for p in ("", "/members", "/members?limit=1&page=2", "/public_members", "/teams", "/teams?limit=2", "/teams/search?q=e", "/teams/search?q=OWN&include_desc=false", "/labels", "/labels?limit=1&page=1", "/labels/12", "/labels/1", "/labels/of%20the%20guild", "/members/robin", "/members/kim", "/members/nobody", "/public_members/robin", "/public_members/drew", "/repos", "/list_blocked")]
+        many += [f"users/{u}/orgs/{o}/permissions" for u in ("drew", "robin", "kim")]
+    many += [f"users/{u}/orgs" for u in ("drew", "robin", "kim", "nobody", "guild")] + [f"teams/{n}{p}" for n in (4, 5, 6, 7, 8, 9, 10, 11, 99, "x") for p in ("", "/members", "/members/robin", "/members/nobody", "/repos", "/repos/guild/closed", "/repos/cellar/safe", "/repos/drew/sample")]
+    return many + [f"repos/{r}{p}" for r in ("guild/open", "guild/closed", "hall/table", "cellar/vault", "cellar/safe") for p in ("", "/branches", "/commits", "/contents", "/contents/README.md", "/raw/README.md", "/tags", "/releases", "/labels", "/milestones", "/issues", "/issues?type=pulls", "/issues/1", "/issues/1/comments", "/pulls", "/pulls/2", "/pulls/2/files", "/issues/2")]
+ORG_WHO = ["visitor", "drew", "robin", "kim", "token kim-all", "token read-org", "token robin-public", "token one-repo", "token notify"]
+
 def main():
     verbose = "-v" in sys.argv; given = [a for a in sys.argv[1:] if not a.startswith("-")]
-    jobs = [(w, p) for w in WHO for p in (given or (paths() if w in ("visitor", "drew", "robin") else FEW))]
+    jobs = [(w, p) for w in ORG_WHO for p in (given or org_paths())] if "-o" in sys.argv else [(w, p) for w in WHO for p in (given or (paths() if w in ("visitor", "drew", "robin") else FEW))]
     # to the same port with the same port number: the text of a page's address is as long on both sides
     def one(job): w, p = job; return job, [d for d in differences(clean(REF, ask(REF, p, WHO[w])), clean(OURS, ask(OURS, p, WHO[w]))) if not meant(w, p, d)]
     with concurrent.futures.ThreadPoolExecutor(8) as pool: done = list(pool.map(one, jobs))

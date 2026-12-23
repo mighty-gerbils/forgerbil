@@ -102,7 +102,7 @@
     (when (pair? l)
       (let* ((r (car l)) (names (and (car r) (string-split (car r) #\/))) (owner (and names (user-by-name (car names)))) (there (if names (and owner (repo-by-name owner (cadr names))) repo)) (i (and there (<= (cadr r) 1000000000000) (issue-row there (cadr r)))) (key (and i [(id-of i) (caddr r)])))
         (when (and i (not (member key seen)))
-          (let* ((mode (mode-of u (id-of there))) (may-close? (or (>= mode 3) (may-write? u there (pull? i)) (eqv? (hash-ref i 'poster_id) (id-of u)))) (action (caddr r)))
+          (let* ((mode (mode-of u (id-of there))) (may-close? (or (at-least? mode 3) (may-write? u there (pull? i)) (eqv? (hash-ref i 'poster_id) (id-of u)))) (action (caddr r)))
             (when (or may-close? (may-read? u there (pull? i)))
               (unless (value "SELECT id FROM comment WHERE type = 4 AND issue_id = ? AND commit_sha = ? LIMIT 1" (id-of i) (commit-hash c))
                 (add-comment! u there i 4 'commit_sha (commit-hash c) 'content (string-append "<a href=\"" (html-text (repo-link repo)) "/commit/" (commit-hash c) "\">" (html-text (first-line (commit-message c))) "</a>")))
