@@ -26,7 +26,9 @@
       (lambda (id) (and (commit-id directory id) #t)))))
 
 (def (assign-repo! rq owner repo mode)
-  (let* ((units (repo-units repo)) (o (repo-object repo owner units)) (link (repo-link repo)) (id (hash-ref repo 'id)) (u (rq-user rq)) (can (lambda (unit) (and (>= mode 2) (memv unit units) #t))) (full (field o 'FullName [])) (about (field o 'Description [])))
+  (let* ((units (repo-units repo)) (o (repo-object repo owner units)) (link (repo-link repo)) (id (hash-ref repo 'id)) (u (rq-user rq)) (can (lambda (unit) (and (>= mode 2) (memv unit units) #t))) (full (field o 'FullName [])) (about (field o 'Description []))
+         (mine (if u (rows "SELECT * FROM repository WHERE fork_id = ? AND (owner_id = ? OR owner_id IN (SELECT org_id FROM org_user WHERE uid = ?))" id (hash-ref u 'id) (hash-ref u 'id)) [])) (own? (lambda (r) (eqv? (hash-ref r 'owner_id) (hash-ref u 'id))))
+         (forks (map (lambda (r) (repo-object r (user-by-id (hash-ref r 'owner_id)) (repo-units r))) (append (filter own? mine) (filter (lambda (r) (not (own? r))) mine)))) (can-fork? (and u (not (own? repo)) (not (ormap own? mine)))))
     (hash-put! (object-fields o) 'ComposeMetas (lambda _ (go-map 'names (reference-names repo u (repo-path repo)))))
     (for-each (lambda (t) (put! rq (string->symbol (string-append "UnitType" (symbol->string (car t)))) (cdr t))) unit-types)
     (put! rq 'ContextUser (field o 'Owner []) 'Username (hash-ref owner 'name) 'HasAccess #t 'Permission (permission-object mode units) 'RepoName (hash-ref repo 'name) 'IsEmptyRepo (on? (hash-ref repo 'is_empty))
@@ -34,7 +36,7 @@
       'NumReleases (value "SELECT count(*) FROM release WHERE repo_id = ? AND is_tag = 0 AND (is_draft = 0 OR ? = 1)" id (if (can 4) 1 0)) 'NumPackages (value "SELECT count(*) FROM package WHERE repo_id = ?" id)
       'NumOpenActionRuns (value "SELECT count(*) FROM action_run WHERE repo_id = ? AND status IN (4, 5, 6, 7)" id) 'Title full 'Repository o 'Owner (field o 'Owner []) 'IsRepositoryOwner (>= mode 4) 'IsRepositoryAdmin (>= mode 3)
       'RepoOwnerIsOrganization (eqv? (hash-ref owner 'type) 1) 'CanWriteCode (can 1) 'CanWriteIssues (can 2) 'CanWritePulls (can 3) 'CanWriteActions (can 10) 'IsModerationEnabled #f
-      'CanSignedUserFork (and u (not (eqv? (hash-ref u 'id) (hash-ref owner 'id)))) 'UserAndOrgForks [] 'ShowForkModal #f 'RepoCloneLink (field o 'CloneLink []) 'CloneButtonShowHTTPS #t
+      'CanSignedUserFork can-fork? 'UserAndOrgForks forks 'ShowForkModal (or (> (length forks) 1) (and can-fork? (pair? forks))) 'RepoCloneLink (field o 'CloneLink []) 'CloneButtonShowHTTPS #t
       'CloneButtonShowSSH (and (not (setting-on? "server.DISABLE_SSH" #f)) (or u (setting-on? "server.SSH_EXPOSE_ANONYMOUS" #f)) #t) 'CloneButtonOriginLink (field o 'CloneLink []) 'RepoSearchEnabled #f
       'OpenGraphTitle (hash-ref repo 'name) 'OpenGraphURL (field o 'HTMLURL []) 'OpenGraphType "object" 'OpenGraphDescription about 'OpenGraphImageURL (string-append (field o 'HTMLURL []) "/-/summary-card") 'OpenGraphImageWidth 1200 'OpenGraphImageHeight 600
       'OpenGraphImageAltText (if (string=? about "") (tr "repo.summary_card_alt" full) (tr "og.repo.summary_card.alt_description" full about)) 'BranchName (field o 'DefaultBranch []) 'CodeSearchOptions ["exact" "union" "regexp"] 'CodeIndexerDisabled #t)

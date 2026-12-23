@@ -1,0 +1,207 @@
+;;; reviews.ss: what people say about a pull request: reviews, remarks on its lines, who is asked for one, which files
+;;; someone has seen (routers/web/repo/pull_review.go, services/pull/review.go, models/issues/review.go).
+;;; git is asked before a transaction begins.
+(import :std/net/http/server :std/string/misc :std/text/pregexp
+        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "web" "repo" "markup" "commits" "issues" "issue-view" "issue-write" "issue-forms" "pulls")
+(export)
+
+(def (pending-review u i) (row "SELECT * FROM review WHERE issue_id = ? AND reviewer_id = ? AND type = 0 ORDER BY id LIMIT 1" (id-of i) (id-of u)))
+(def (last-review i id types) (row (string-append "SELECT * FROM review WHERE issue_id = ? AND reviewer_id = ? AND original_author_id = 0 AND type IN (" types ") ORDER BY id DESC LIMIT 1") (id-of i) id))
+;; does it count towards an approval. Rules for protected branches aren't ported: there it doesn't
+(def (official? u repo) (and (not (protected? (id-of repo))) (can? (mode-of u (id-of repo)) repo 1 2)))
+(def (unofficial! i id) (run! "UPDATE review SET official = 0 WHERE issue_id = ? AND reviewer_id = ?" (id-of i) id))
+(def (files-of repo i) (string-append (link-to-issue repo i) "/files"))
+(def (at-comment repo i id) (string-append (link-to-issue repo i) "#issuecomment-" (number->string id)))
+;; may u say something here at all? Forgejo doesn't ask this of reviews, only of comments
+(def (kept-out u repo mode i)
+  (cond ((and (on? (hash-ref i 'is_locked)) (not (write? mode repo i)) (not (on? (hash-ref u 'is_admin)))) (json-error "repo.issues.comment_on_locked")) ((blocked-here? u repo i) (json-error "repo.comment.blocked_by_user")) (else #f)))
+
+;; type: 0 being written, 1 yes, 2 only words, 3 no, 4 asked for
+(def (new-review! u i type content commit official? stale?)
+  (let ((me (id-of u)) (id (id-of i)) (at (now)))
+    (unless (zero? type) (run! "DELETE FROM review WHERE reviewer_id = ? AND issue_id = ? AND type = 4" me id))
+    (when (memv type '(1 3)) (run! "UPDATE review SET dismissed = 1, updated_unix = ? WHERE reviewer_id = ? AND issue_id = ? AND type IN (1, 3)" at me id))
+    (insert! "review" 'type type 'reviewer_id me 'reviewer_team_id 0 'original_author "" 'original_author_id 0 'issue_id id 'content content 'official (if official? 1 0) 'commit_id commit 'stale (if stale? 1 0) 'dismissed 0 'created_unix at 'updated_unix at)))
+
+;; => the comment that shows it, or #f: nothing is said
+(def (submit! u repo i type content commit stale?)
+  (let* ((pending (pending-review u i)) (lines (if pending (rows "SELECT id, content FROM comment WHERE type = 21 AND review_id = ? ORDER BY id" (id-of pending)) [])) (counts? (memv type '(1 3))))
+    (if (and (not (eqv? type 1)) (null? lines) (blank-text? content)) #f
+      (let (official (and counts? (official? u repo)))
+        (when counts? (unofficial! i (id-of u)))
+        (let (id (if (not pending) (new-review! u i type content commit official stale?)
+                   (begin
+                     (when counts? (run! "DELETE FROM review WHERE reviewer_id = ? AND issue_id = ? AND type = 4" (id-of u) (id-of i)))
+                     (run! "UPDATE review SET content = ?, type = ?, official = ?, commit_id = ?, stale = ?, updated_unix = ? WHERE id = ?" content type (if official 1 0) commit (if stale? 1 0) (now) (id-of pending))
+                     (id-of pending))))
+          (let* ((comment (add-comment! u repo i 22 'content content 'review_id id)) (named (note-mentions! u repo i content)))
+            (for-each (lambda (l) (feed! u repo #t 23 (feed-text i (abridged (text (hash-ref l 'content)))) (id-of l))) lines)
+            (unless (and (eqv? type 2) (blank-text? content)) (feed! u repo #t (case type ((1) 21) ((3) 22) (else 23)) (feed-text i (abridged content)) comment))
+            (notify! u repo i comment) (for-each (lambda (to) (notify! u repo i comment to)) named)
+            (for-each (lambda (l) (for-each (lambda (to) (notify! u repo i (id-of l) to)) (note-mentions! u repo i (text (hash-ref l 'content))))) lines)
+            comment))))))
+
+(def (known-id directory s) (and (object-id? s) (commit-id directory s)))
+(def (submit-form rq u repo mode directory i form)
+  (let* ((said (form-value form "type")) (type (cond ((assoc said '(("approve" . 1) ("comment" . 2) ("reject" . 3) ("" . 2))) => cdr) (else #f))) (given (form-value form "commit_id")) (commit (known-id directory given)) (files (files-of repo i)) (told (lambda (words) (flash! rq "error" words) (go-to files))))
+    (cond
+     ((not type) (plain 400 "No such kind of review.\n")) ((not (or commit (and (eqv? type 2) (string=? given "")))) (plain 400 "No such commit.\n"))
+     ((and (memv type '(1 3)) (mine? u i)) (told (tr-text (if (eqv? type 1) "repo.issues.review.self.approval" "repo.issues.review.self.rejection"))))
+     ((kept-out u repo mode i) => values)
+     (else
+      (let* ((pr (row "SELECT * FROM pull_request WHERE issue_id = ?" (id-of i))) (head (commit-id directory (head-ref pr))) (base (branch-commit directory (text (hash-ref pr 'base_branch))))
+             (stale? (and (memv type '(1 3)) (not (equal? head commit)) (or (not head) (not base) (not (equal? "" (git-text directory "diff" "--name-only" "-z" head commit base "--"))))))
+             (id (in-transaction (lambda () (submit! u repo i type (form-value form "content") (or commit "") stale?)))))
+        (if id (go-to (at-comment repo i id)) (told (tr-text "repo.issues.review.content.empty"))))))))
+
+;;; A remark on lines
+
+;; who last changed line n of a file at commit: (id . the line's number there), or #f: no such line
+(def (blamed directory commit path n)
+  (blame-line (git-text directory "blame" "-L" (string-append (number->string n) "," (number->string n)) "-p" commit "--" path)))
+;; the last commit from one to another that still had line n, and its number there
+(def (last-seen directory from path n to)
+  (if (string=? from to) (cons to n) (blame-line (git-text directory "blame" "--reverse" (string-append from ".." to) "-L" (string-append (number->string n) "," (number->string n)) "-p" "--" path))))
+(def (blame-line s) (let (m (and s (pregexp-match "^([0-9a-f]{40,64}) ([0-9]+) " s))) (and m (cons (cadr m) (string->number (caddr m))))))
+
+;; of a file's diff, the hunk with the line, and of that no more than so many lines before it (CutDiffAroundLine)
+(def (cut-around lines line old? most)
+  (let loop ((l lines) (head []) (hunk []) (this 0) (other 0) (in? #f)) ; head and hunk: the last first
+    (let* ((s (and (pair? l) (car l))) (m (and s (string-prefix? "@@" s) (pregexp-match "^@@ -([0-9]+)(?:,([0-9]+))? \\+([0-9]+)(?:,([0-9]+))? @@" s))))
+      (cond
+       ((or (not s) (and in? (pair? hunk) (> this line)) (and m (pair? hunk))) (cut-hunk (reverse head) (reverse hunk) this other old? most))
+       (m (let* ((n (lambda (at otherwise) (let (x (list-ref m at)) (if x (string->number x) otherwise)))) (begin (if old? (n 1 0) (n 3 0))) (end (+ begin (if old? (n 2 0) (n 4 0)))))
+            (if (<= begin line end) (loop (cdr l) head [s] begin (if old? (n 3 0) (n 1 0)) #t) (loop (cdr l) head hunk this other #t))))
+       ((not in?) (loop (cdr l) (if (ormap (cut string-prefix? <> s) '("diff --git " "---" "+++")) (cons s head) head) hunk this other in?))
+       ((null? hunk) (loop (cdr l) head hunk this other in?))
+       (else
+        (let (c (if (string=? s "") #\space (string-ref s 0)))
+          (loop (cdr l) head (cons s hunk) (if (or (char=? c #\\) (char=? c (if old? #\+ #\-))) this (+ this 1)) (if (or (char=? c #\\) (char=? c (if old? #\- #\+))) other (+ other 1)) in?)))))))
+(def (cut-hunk head hunk this other old? most)
+  (cond
+   ((null? hunk) "") ((<= (- (length hunk) 1) most) (joined (append head hunk) "\n"))
+   (else
+    (let* ((kept (list-tail hunk (- (length hunk) most))) (count (lambda (mark) (length (filter (lambda (s) (not (and (not (string=? s "")) (char=? (string-ref s 0) mark)))) kept)))) (olds (count #\+)) (news (count #\-)) (old-end (if old? this other)) (new-end (if old? other this)) (n number->string))
+      (joined (append head [(string-append "@@ -" (n (- old-end olds)) "," (n olds) " +" (n (- new-end news)) "," (n news) " @@")] kept) "\n")))))
+
+;; what a remark points at: (values commit line patch invalidated), or #f: there is no such line. review: its row or #f
+(def (pointed-at directory i pr review path line extra before after)
+  (let (first (and review (row "SELECT * FROM comment WHERE type = 21 AND review_id = ? AND tree_path = ? AND line = ? ORDER BY created_unix, id LIMIT 1" (id-of review) path line)))
+    (cond
+     (first (values (text (hash-ref first 'commit_sha)) line (text (hash-ref first 'patch)) (on? (hash-ref first 'invalidated))))
+     ((not (and before after)) (values #f #f #f #f))
+     (else
+      (let* ((n (abs line)) (seen (and (< line 0) (last-seen directory before path n after))) (still? (and seen (string=? (car seen) after) (let loop ((k 1)) (or (> k extra) (let (s (last-seen directory before path (+ n k) after)) (and s (string=? (car s) after) (loop (+ k 1)))))))) (who (cond ((> line 0) (blamed directory after path line)) (still? (blamed directory after path (cdr seen))) (else #f))))
+        (if (not (if (< line 0) seen who)) (values #f #f #f #f) ; Forgejo keeps a remark on any path and line, even where there is no such file
+          (let ((patch (cut-around (lines-of-diff directory before after path) (+ n extra) (< line 0) (+ 4 extra))) (otherwise (or (and review (known-id directory (text (hash-ref review 'commit_id)))) (and (not review) after) (commit-id directory (head-ref pr)))))
+            (cond (who (values (car who) (cdr who) patch #f)) ((or (> line 0) still?) (values otherwise line patch #f)) ((string=? (car seen) after) (values before line patch #f)) (else (values (car seen) (- (cdr seen)) patch #f))))))))))
+(def (line-form rq u repo o mode directory i form)
+  (let* ((of (lambda (name) (form-value form name))) (side (of "side")) (line (* (whole (of "line")) (if (string=? side "previous") -1 1))) (extra (whole (of "extra_lines_count"))) (path (of "path")) (content (of "content")) (origin (of "origin")) (pr (row "SELECT * FROM pull_request WHERE issue_id = ?" (id-of i)))
+         (reply (whole (of "reply"))) (answered (and (> reply 0) (row "SELECT * FROM review WHERE id = ? AND issue_id = ? AND (type <> 0 OR reviewer_id = ?)" reply (id-of i) (id-of u)))) (pending? (if (> reply 0) (and answered (eqv? 0 (hash-ref answered 'type))) (not (yes? (of "single_review"))))))
+    (cond
+     ((or (not (member origin '("timeline" "diff"))) (not (member side '("previous" "proposed"))) (string=? path "")) (plain 400 "This form is not complete.\n"))
+     ((string=? content "") (flash! rq "error" (string-append (tr-text "form.Content") (tr-text "form.require_error"))) (redirect (files-of repo i)))
+     ((zero? line) (plain 400 "No such line.\n")) ((not (<= 0 extra 49)) (plain 400 (if (< extra 0) "extra_lines_count must be >= 0\n" "a code comment may span at most 50 lines\n")))
+     ((and (> reply 0) (not answered)) (not-found rq)) ((kept-out u repo mode i) => values) ((positive? (string-length (of "files"))) (plain 501 "Files with a comment are not ported yet.\n"))
+     (else
+      (let* ((known? (and (> reply 0) (not pending?) (value "SELECT id FROM comment WHERE issue_id = ? AND tree_path = ? AND line = ? AND type = 21 LIMIT 1" (id-of i) path line))) (review (if known? answered (pending-review u i))) (latest (known-id directory (of "latest_commit_id"))))
+        (let-values (((commit at patch invalidated?) (pointed-at directory i pr review path line extra (known-id directory (of "before_commit_id")) latest)))
+          (if (not commit) (plain 400 "No such line.\n")
+            (let (id (in-transaction
+                      (lambda ()
+                        (let* ((review (if known? answered (pending-review u i))) (in (if review (id-of review) (new-review! u i 0 "" (or latest commit) #f #f)))
+                               (id (add-comment! u repo i 21 'content content 'line at 'extra_lines_count extra 'tree_path path 'commit_sha commit 'review_id in 'patch patch 'invalidated (if invalidated? 1 0))))
+                          (cond
+                           (known? (let (named (note-mentions! u repo i content)) (feed! u repo #t 23 (feed-text i (abridged content)) id) (notify! u repo i id) (for-each (lambda (to) (notify! u repo i id to)) named)))
+                           ((not pending?) (submit! u repo i 2 "" (or latest commit) #f)))
+                          id))))
+              (conversation-answer rq u repo o mode directory i (row "SELECT * FROM comment WHERE id = ?" id) origin (hash-ref i 'index))))))))))
+
+(def (may-mark? u repo mode i) (or (mine? u i) (can? mode repo 3 2) (official? u repo)))
+(def (conversation-answer rq u repo o mode directory i c origin (index #f))
+  (let* ((issue (issue-object i repo o)) (owner (user-by-id (hash-ref repo 'owner_id))) (pr (row "SELECT * FROM pull_request WHERE issue_id = ?" (id-of i)))
+         (l (filter (lambda (k) (and (string=? (field k 'TreePath []) (text (hash-ref c 'tree_path))) (eqv? (field k 'Line []) (hash-ref c 'line)))) (line-comments issue rq repo owner (reference-names repo u directory) (hash-ref c 'review_id) #t))))
+    (for-each (lambda (k) (set-field! k 'ShowRole (void))) l) ; a part of a page goes without
+    (upload-context! rq (repo-link repo) index)
+    (put! rq 'PageIsPullFiles (string=? origin "diff") 'comments l 'CanMarkConversation (may-mark? u repo mode i) 'Issue issue 'AfterCommitID (or (commit-id directory (head-ref pr)) ""))
+    (cond ((null? l) (not-found rq)) ((string=? origin "diff") (html-answer (fragment rq "repo/diff/conversation" (rq-data rq)))) ((string=? origin "timeline") (html-answer (fragment rq "repo/issue/view_content/conversation" (rq-data rq)))) (else (make-answer 200 [] (u8vector))))))
+
+(define-single! "resolve_conversation"
+  (lambda (rq u repo o mode directory form)
+    (let* ((c (row "SELECT * FROM comment WHERE id = ? AND type = 21" (whole (form-value form "comment_id")))) (i (and c (issue-by-id (hash-ref c 'issue_id)))) (review (and c (row "SELECT * FROM review WHERE id = ?" (hash-ref c 'review_id)))) (action (form-value form "action")))
+      (cond
+       ((not (and i (pull? i) (eqv? (hash-ref i 'repo_id) (id-of repo)) (can? mode repo 3 1) (not (and review (eqv? 0 (hash-ref review 'type)) (not (eqv? (hash-ref review 'reviewer_id) (id-of u))))))) (not-found rq))
+       ((not (may-mark? u repo mode i)) (forbidden)) ((not (member action '("Resolve" "UnResolve"))) (plain 400 "No such action.\n"))
+       (else
+        (if (string=? action "Resolve") (run! "UPDATE comment SET resolve_doer_id = ? WHERE id = ? AND coalesce(resolve_doer_id, 0) = 0" (id-of u) (id-of c)) (run! "UPDATE comment SET resolve_doer_id = 0 WHERE id = ?" (id-of c)))
+        (conversation-answer rq u repo o mode directory i c (form-value form "origin")))))))
+
+;;; Asking someone for a review
+
+(def (may-ask? u repo i) (or (mine? u i) (eqv? (id-of u) (hash-ref repo 'owner_id)) (value "SELECT id FROM collaboration WHERE repo_id = ? AND user_id = ?" (id-of repo) (id-of u))))
+(def (ask! u repo i who)                    ; => did it, or was it asked already
+  (let (last (last-review i (id-of who) "1, 3, 4"))
+    (cond
+     ((and last (eqv? 4 (hash-ref last 'type))) #t)
+     ((and last (or (closed? i) (on? (value "SELECT has_merged FROM pull_request WHERE issue_id = ?" (id-of i))))) #f)
+     (else
+      (let (official (official? who repo))
+        (when official (unofficial! i (id-of who)))
+        (let* ((review (new-review! who i 4 "" "" official #f)) (comment (add-comment! u repo i 27 'assignee_id (id-of who) 'review_id review)))
+          (unless (eqv? (id-of u) (id-of who)) (notify! u repo i comment (id-of who))) #t))))))
+(def (ask-no-more! u repo i who)
+  (let (last (last-review i (id-of who) "4"))
+    (when last
+      (run! "DELETE FROM review WHERE id = ?" (id-of last))
+      (when (official? who repo) (let (before (last-review i (id-of who) "1, 3, 4")) (when before (run! "UPDATE review SET official = 1 WHERE id = ?" (id-of before)))))
+      (add-comment! u repo i 27 'removed_assignee 1 'assignee_id (id-of who)))
+    #t))
+(define-single! "request_review"
+  (lambda (rq u repo o mode directory form)
+    (let* ((issues (named-issues repo mode form)) (id (whole (form-value form "id"))) (action (form-value form "action")) (who (and (> id 0) (user-by-id id))) (add? (string=? action "attach"))
+           (may? (lambda (i)
+                   (if add? (and (can? (mode-of who (id-of repo)) repo 3 1) (not (eqv? id (hash-ref i 'poster_id))) (may-ask? u repo i))
+                     (or (may-ask? u repo i) (and (eqv? id (id-of u)) (last-review i id "4")))))))
+      (cond
+       ((or (not issues) (null? issues)) (not-found rq)) ((not (member action '("attach" "detach"))) (forbidden))
+       ((< id 0) (plain 501 "Asking a team for a review is not ported yet.\n"))
+       ((not (and who (eqv? 0 (hash-ref who 'type)) (andmap pull? issues) (andmap may? issues))) (forbidden)) ((ormap (cut blocked-here? u repo <>) issues) (forbidden))
+       ((in-transaction (lambda () (andmap (lambda (i) (if add? (ask! u repo i who) (ask-no-more! u repo i who))) issues))) (fine))
+       (else (forbidden))))))
+
+(define-single! "dismiss_review"
+  (lambda (rq u repo o mode directory form)
+    (let* ((r (row "SELECT * FROM review WHERE id = ?" (whole (form-value form "review_id")))) (i (and r (issue-by-id (hash-ref r 'issue_id)))) (words (form-value form "message")))
+      (cond
+       ((not (and i (>= mode 3) (eqv? (hash-ref i 'repo_id) (id-of repo)) (memv (hash-ref r 'type) '(1 3)))) (not-found rq))
+       ((or (closed? i) (on? (value "SELECT has_merged FROM pull_request WHERE issue_id = ?" (id-of i)))) (forbidden))
+       (else
+        (redirect
+         (at-comment repo i
+          (in-transaction
+           (lambda ()
+             (run! "UPDATE review SET dismissed = 1, updated_unix = ? WHERE issue_id = ? AND reviewer_id = ? AND type IN (1, 3) AND dismissed = 0" (now) (id-of i) (hash-ref r 'reviewer_id))
+             (let* ((comment (add-comment! u repo i 32 'content words 'review_id (id-of r))) (original (text (hash-ref r 'original_author))) (who (user-by-id (hash-ref r 'reviewer_id))))
+               (feed! u repo #t 25 (go-json [(number->string (hash-ref i 'index)) (cond ((not (string=? original "")) original) (who (hash-ref who 'name)) (else "Ghost")) (abridged words)]) comment)
+               (notify! u repo i comment)
+               comment))))))))))
+
+;;; Addresses
+
+(define-long-action! "files"
+  (lambda (rq u repo o mode directory i form rest)
+    (cond ((equal? rest '("reviews" "submit")) (submit-form rq u repo mode directory i form)) ((equal? rest '("reviews" "comments")) (line-form rq u repo o mode directory i form)) (else (not-found rq))))
+  #f)
+(define-long-action! "commits"
+  (lambda (rq u repo o mode directory i form rest)
+    (if (and (= (length rest) 3) (pregexp-match "^[a-f0-9]{4,64}$" (car rest)) (equal? (cdr rest) '("reviews" "submit"))) (submit-form rq u repo mode directory i form) (not-found rq)))
+  #f)
+
+;; {"files": {name: seen?, …}, "headCommitSHA": id}
+(define-long-action! "viewed-files"
+  (lambda (rq u repo o mode directory i form rest)
+    (let* ((files (let (p (assoc "files" form)) (and p (cdr p)))) (given (form-value form "headCommitSHA")) (pr (row "SELECT * FROM pull_request WHERE issue_id = ?" (id-of i))) (commit (if (string=? given "") (commit-id directory (head-ref pr)) (known-id directory given))))
+      (if (or (pair? rest) (not (hash-table? files)) (not commit) (> (hash-length files) 1000)) (plain 400 "")
+        (begin
+          (in-transaction (lambda () (now-seen! (id-of u) (id-of pr) commit (hash-map (lambda (name seen?) (cons (if (symbol? name) (symbol->string name) name) (if (eq? seen? #t) 2 0))) files))))
+          (make-answer 200 [] (u8vector)))))))

@@ -32,7 +32,9 @@
 (def actions (make-hash-table-string))      ; name => (rq u repo o mode directory i form rest)
 (def (define-action! name handler) (hash-put! actions name handler))
 (def long-actions (make-hash-table-string)) ; the same for pull requests, but they make their transactions themselves: git works in between
-(def (define-long-action! name handler) (hash-put! long-actions name handler))
+(def (define-long-action! name handler (reads? #t)) (hash-put! long-actions name (cons handler reads?))) ; reads?: whoever does it has seen the page
+(def singles (make-hash-table-string))      ; POST /issues/name => (rq u repo o mode directory form); it checks everything itself
+(def (define-single! name handler) (hash-put! singles name handler))
 (def (write? mode repo i) (can? mode repo (if (pull? i) 3 2) 2))
 (def (mine? u i) (eqv? (id-of u) (hash-ref i 'poster_id)))
 (def (link-to-issue repo i) (issue-link repo (hash-ref i 'index) (pull? i)))
@@ -238,6 +240,7 @@
       (let (i (issue-row repo (whole (cadr rest)))) (if (and i (>= mode 3)) (begin (in-transaction (lambda () (unpin! u repo i))) (make-answer 204 [] (u8vector))) (not-found rq))))
      ((equal? rest '("move_pin"))
       (let (i (issue-by-id (whole (go-text (form-value form "id"))))) (if (and i (>= mode 3) (eqv? (hash-ref i 'repo_id) (id-of repo))) (begin (in-transaction (lambda () (move-pin! i (whole (go-text (form-value form "position")))))) (make-answer 204 [] (u8vector))) (not-found rq))))
+     ((and (not at-pulls?) (null? (cdr rest)) (hash-get singles (car rest))) => (lambda (handler) (handler rq u repo o mode directory form)))
      ((and (null? (cdr rest)) (hash-get batches (car rest)))
       => (lambda (handler) (let (issues (named-issues repo mode form)) (if (and issues (writable? mode repo issues)) (in-transaction (lambda () (handler rq u repo o mode directory issues form))) (not-found rq)))))
      ((and (pair? (cdr rest)) (pregexp-match "^[1-9][0-9]{0,14}$" (car rest)) (hash-get actions (cadr rest)))
@@ -247,7 +250,7 @@
      ((and at-pulls? (pair? (cdr rest)) (pregexp-match "^[1-9][0-9]{0,14}$" (car rest)) (hash-get long-actions (cadr rest)))
       => (lambda (handler)
            (let (i (issue-row repo (string->number (car rest))))
-             (if (and i (pull? i) (can? mode repo 3 1)) (begin (run! "UPDATE issue_user SET is_read = 1 WHERE uid = ? AND issue_id = ?" (id-of u) (id-of i)) (handler rq u repo o mode directory i form (cddr rest))) (not-found rq)))))
+             (if (and i (pull? i) (can? mode repo 3 1)) (begin (when (cdr handler) (read-by! (id-of u) i)) ((car handler) rq u repo o mode directory i form (cddr rest))) (not-found rq)))))
      (else (not-found rq)))))
 (define-form! "issues" (issue-form #f))
 (define-form! "pulls" (issue-form #t))

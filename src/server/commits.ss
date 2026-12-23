@@ -1,7 +1,7 @@
 ;;; commits.ss: a branch's history and a commit's page (routers/web/repo/commit.go and compare.go).
 (import :std/error :std/io :std/net/http/server :std/string/misc :std/text/pregexp
         "../template/value" "settings" "locale" "helpers" "db" "model" "git" "web" "page" "repo" "diff" "sanitize")
-(export listed git-answer set-view! assign-diff! totals verification-of first-of note! number-of flag-of author)
+(export listed git-answer set-view! show-outdated! assign-diff! totals verification-of first-of note! number-of flag-of author)
 
 (def (number-of rq name (otherwise 0)) (let (m (pregexp-match "^[0-9]{1,9}$" (query rq name))) (if m (string->number (car m)) otherwise)))
 (def (flag-of rq name) (and (member (query rq name) '("1" "t" "T" "true" "TRUE" "True")) #t))
@@ -122,6 +122,13 @@
         (unless (or (string=? space "") (equal? space (or saved "show-all")))
           (if saved (run! "UPDATE user_setting SET setting_value = ? WHERE user_id = ? AND setting_key = ?" space id key) (run! "INSERT INTO user_setting (user_id, setting_key, setting_value) VALUES (?, ?, ?)" id key space)))
         (put! rq 'IsSplitStyle (equal? style "split") 'WhitespaceBehavior (if (string=? space "") (or saved "show-all") space))))))
+
+(def (show-outdated! rq)                    ; the same for remarks on lines that have changed since
+  (let* ((u (rq-user rq)) (id (and u (hash-ref u 'id))) (key "comment_code.show_outdated") (asked (query rq "show-outdated")) (asked (and (member asked '("true" "false")) asked))
+         (saved (and u (value "SELECT setting_value FROM user_setting WHERE user_id = ? AND setting_key = ?" id key))) (shown? (equal? (or asked saved) "true")))
+    (when (and u asked (not (equal? asked saved)))
+      (if saved (run! "UPDATE user_setting SET setting_value = ? WHERE user_id = ? AND setting_key = ?" asked id key) (run! "INSERT INTO user_setting (user_id, setting_key, setting_value) VALUES (?, ?, ?)" id key asked)))
+    shown?))
 
 (def files-shown 20)
 ;; what changed between two commits, a page of files of it. => the files as the page sees them

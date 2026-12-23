@@ -94,7 +94,6 @@
 (def (only-here directory l)
   (let loop ((l l) (out []))
     (if (or (null? l) (> (length (string-split (or (git-text directory "for-each-ref" "--count=2" "--format=%(refname)" "--contains" (car l) "refs/heads/") "") #\newline)) 1)) (reverse out) (loop (cdr l) (cons (car l) out)))))
-(def (last-of l) (if (null? (cdr l)) (car l) (last-of (cdr l))))
 
 ;; "#12" in a commit's message puts a line into issue 12; "closes #12" closes it (services/issue/commit.go)
 (def (follow-references! u repo branch c)
@@ -173,7 +172,7 @@
                   (notify! u base i (push-comment! u base i forced? ids))
                   (when differs? (run! "UPDATE review SET stale = 1 WHERE issue_id = ?" (id-of i)))
                   (run! "UPDATE review SET stale = 0 WHERE issue_id = ? AND commit_id = ?" (id-of i) new)
-                  (for-each (lambda (id) (run! "UPDATE comment SET invalidated = 1 WHERE id = ?" id)) outdated)))))
+                  (for-each (lambda (id) (run! "UPDATE comment SET invalidated = 1, updated_unix = ? WHERE id = ?" (now) id)) outdated)))))
            (look-at-pull! pr))))
      from-here)
     (look-at-pulls-for! repo branch)))
@@ -182,13 +181,8 @@
 
 ;; remarks on lines that are no longer there
 (def (outdated-comments directory i new)
-  (filter-map
-   (lambda (c)
-     (let ((line (count-of (hash-ref c 'line))) (from (text (hash-ref c 'commit_sha))) (path (text (hash-ref c 'tree_path))))
-       (and (object-id? from) (not (string=? from new)) (not (zero? line))
-            (let* ((n (number->string (abs line))) (s (and (> line 0) (git-text directory "blame" "--reverse" (string-append from ".." new) "-L" (string-append n "," n) "-p" "--" path))))
-              (and s (not (string-prefix? new s)) (id-of c))))))
-   (rows "SELECT id, line, commit_sha, tree_path FROM comment WHERE issue_id = ? AND type = 21 AND invalidated = 0" (id-of i))))
+  (filter-map (lambda (c) (and (eq? 'gone (place-now directory (text (hash-ref c 'commit_sha)) (text (hash-ref c 'tree_path)) (count-of (hash-ref c 'line)) (count-of (hash-ref c 'extra_lines_count)) (text (hash-ref c 'patch)) new)) (id-of c)))
+              (rows "SELECT id, line, extra_lines_count, commit_sha, tree_path, patch FROM comment WHERE issue_id = ? AND type = 21 AND invalidated = 0" (id-of i))))
 
 ;; a branch is gone: so are the pull requests from it and for it
 (def (close-pulls! u repo-id branch)

@@ -31,7 +31,7 @@
     (when (and (not boundary) (string-prefix? "multipart/" (string-downcase type))) (error "a form in parts without its boundary"))
     (cond (boundary (map (lambda (p) (cons (part-name p) (utf8->string (part-body p)))) (filter (lambda (p) (not (part-file-name p))) (multipart-parts body boundary))))
           ((string-prefix? "application/json" (string-downcase type))
-           (let (t (string->json (utf8->string body) (JSONReadOptions object-as-hash: #t))) (if (hash-table? t) (map (lambda (p) (cons (if (symbol? (car p)) (symbol->string (car p)) (car p)) (if (void? (cdr p)) "" (go-text (cdr p))))) (hash->list t)) [])))
+           (let (t (string->json (utf8->string body) (JSONReadOptions object-as-hash: #t))) (if (hash-table? t) (map (lambda (p) (cons (if (symbol? (car p)) (symbol->string (car p)) (car p)) (cond ((void? (cdr p)) "") ((hash-table? (cdr p)) (cdr p)) (else (go-text (cdr p)))))) (hash->list t)) [])))
           (else (decoded-query (utf8->string body))))))
 (def (form-value form name) (let (p (assoc name form)) (if p (or (cdr p) "") "")))
 

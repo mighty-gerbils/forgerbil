@@ -173,6 +173,7 @@
   (lambda (rq repo o mode directory refs i rest)
     (if (not (on? (hash-ref i 'is_pull))) (redirect (issue-link repo (hash-ref i 'index) #f))
       (let (issue (issue-object i repo o))
+        (when (and (rq-user rq) (not (member "reviews" rest))) (read-by! (hash-ref (rq-user rq) 'id) i))
         (assign-ref! rq repo o mode directory refs 'branch (field o 'DefaultBranch []) (branch-commit directory (field o 'DefaultBranch [])) [])
         (handler rq repo o mode directory refs i issue rest)))))
 (define-one-issue-page! "commits"
@@ -193,24 +194,89 @@
        (cond
         ((not f) (not-found rq))
         ((null? rest) (files-page rq repo o mode directory i issue f (found-base f) (found-head f) #f))
+        ((equal? rest '("reviews" "new_comment")) (if (rq-user rq) (new-remark rq repo i issue f) (not-found rq)))
         ((and range (caddr range) (known (cadr range)) (known (caddr range))) (files-page rq repo o mode directory i issue f (cadr range) (caddr range) 'range))
         ((and range (not (caddr range)) (known (cadr range))) (files-page rq repo o mode directory i issue f (found-base f) (cadr range) 'range))
         (else (not-found rq)))))))
 
+;; a file's changes, line by line
+(def (lines-of-diff directory before after path)
+  (let (s (or (git-text directory "--literal-pathspecs" "diff" "--no-ext-diff" "--no-textconv" "-M" before after "--" path) "")) (string-split (if (string-suffix? "\n" s) (substring s 0 (- (string-length s) 1)) s) #\newline)))
+
+;; where the last line of a remark is at a commit: (path . line, below 0 on the old side), 'gone when what it is about has
+;; changed since, #f when git can't say (ResolveCurrentLine, CheckLineRangeValid)
+(def (place-now directory from path line extra patch to)
+  (and (object-id? from) (object-id? to) (not (zero? line))
+       (let (n (abs line))
+         (cond
+          ((< line 0) (let (at (still-there (lines-of-diff directory from to path) (+ n extra) (last-of (string-split patch #\newline)))) (if at (cons path (- at)) 'gone)))
+          ((string=? from to) (cons path (+ n extra)))
+          (else
+           (remembered [directory 'place from path line extra patch to]
+             (lambda ()
+               (let* ((s (git-text directory "blame" "--reverse" (string-append from ".." to) "-L" (string-append (number->string n) "," (number->string (+ n extra))) "-p" "--" path)) (l (if s (string-split s #\newline) []))
+                      (found (filter-map (lambda (x) (let (m (pregexp-match "^([0-9a-f]{40,64}) ([0-9]+) ([0-9]+)" x)) (and m [(string->number (cadddr m)) (cadr m) (string->number (caddr m))]))) l)) (first (assv n found)) (name (find (lambda (x) (string-prefix? "filename " x)) l)) (path (if name (substring name 9 (string-length name)) path)))
+                 (cond ((not first) #f) ((not (string=? (cadr first) to)) 'gone) ((or (zero? extra) (range-kept? directory path n extra (caddr first) patch to found)) (cons path (+ (caddr first) extra))) (else 'gone))))))))))
+(def (last-of l) (if (null? (cdr l)) (car l) (last-of (cdr l))))
+(def (hunk-start s at) (let (m (pregexp-match "^@@ -([0-9]+)(?:,[0-9]+)? \\+([0-9]+)(?:,[0-9]+)? @@" s)) (and m (string->number (list-ref m at)))))
+;; the old line n in a diff, if it still reads as it did
+(def (still-there lines n was)
+  (let loop ((l lines) (left #f))
+    (and (pair? l)
+         (let (s (car l))
+           (cond ((and (string-prefix? "@@" s) (hunk-start s 1)) => (lambda (at) (loop (cdr l) at))) ((or (not left) (string-prefix? "+" s) (string-prefix? "\\" s)) (loop (cdr l) left)) ((= left n) (and (string=? s was) left)) (else (loop (cdr l) (+ left 1))))))))
+(def (new-side patch)                       ; ((line . text) …) of a hunk's new side
+  (let loop ((l (string-split patch #\newline)) (at #f) (out []))
+    (if (null? l) out
+      (let (s (car l))
+        (cond ((and (string-prefix? "@@" s) (hunk-start s 2)) => (lambda (at) (loop (cdr l) at out))) ((or (not at) (string=? s "") (memv (string-ref s 0) '(#\- #\\))) (loop (cdr l) at out)) (else (loop (cdr l) (+ at 1) (cons (cons at (substring s 1 (string-length s))) out))))))))
+;; do the other lines of a range still follow its first, which is now line `at`
+(def (range-kept? directory path n extra at patch to found)
+  (let* ((was (new-side patch)) (e (entry-at directory to (string-split path #\/))) (now (if e (list->vector (string-split (text-of (blob directory e)) #\newline)) (vector))) (is (lambda (k) (and (<= 1 k (vector-length now)) (vector-ref now (- k 1))))) (said (lambda (k) (let (p (assv k was)) (and p (cdr p))))) (all (iota extra 1)))
+    (if (and (said n) (equal? (said n) (is at)) (andmap (lambda (i) (and (said (+ n i)) (is (+ at i)))) all)) (andmap (lambda (i) (string=? (said (+ n i)) (is (+ at i)))) all)
+      (andmap (lambda (i) (let (f (assv (+ n i) found)) (or (not f) (not (string=? (cadr f) to)) (= (caddr f) (+ at i))))) all))))
+
+;; the form for a remark on a line
+(def (new-remark rq repo i issue f)
+  (let* ((u (rq-user rq)) (pending (row "SELECT * FROM review WHERE issue_id = ? AND reviewer_id = ? AND type = 0 ORDER BY id LIMIT 1" (hash-ref i 'id) (hash-ref u 'id))) (asked (lambda (name otherwise) (let (s (query rq name)) (if (object-id? s) s otherwise)))))
+    (put! rq 'PageIsPullFiles #t 'Issue issue 'CurrentReview (if pending (review-object pending) (void)) 'AfterCommitID (asked "after_commit_id" (found-head f)) 'BeforeCommitID (asked "before_commit_id" (found-base f)))
+    (upload-context! rq (repo-link repo) (hash-ref i 'index))
+    (page rq 200 "repo/diff/new_comment")))
+
+;;; Which files someone has seen (models/pull/review_state.go): for each commit looked at, name => 0 not, 1 changed since, 2 seen
+
+(def (seen-states r)                        ; ((name . state) …)
+  (let (t (and r (with-catch (lambda (_) #f) (lambda () (string->json (text (hash-ref r 'updated_files)) (JSONReadOptions object-as-hash: #t))))))
+    (if (hash-table? t) (map (lambda (p) (cons (if (symbol? (car p)) (symbol->string (car p)) (car p)) (cdr p))) (hash->list t)) [])))
+(def (now-seen! user pull commit states)
+  (let* ((of "SELECT * FROM review_state WHERE user_id = ? AND pull_id = ?") (here (row (string-append of " AND commit_sha = ?") user pull commit)) (before (or here (row (string-append of " ORDER BY updated_unix DESC, id DESC LIMIT 1") user pull))) (t (make-hash-table)))
+    (for-each (lambda (p) (hash-put! t (string->symbol (car p)) (cdr p))) (append (seen-states before) states))
+    (if here (run! "UPDATE review_state SET updated_files = ?, updated_unix = ? WHERE id = ?" (go-json t) (current-seconds) (hash-ref here 'id))
+      (run! "INSERT INTO review_state (user_id, pull_id, commit_sha, updated_files, updated_unix) VALUES (?, ?, ?, ?, ?)" user pull commit (go-json t) (current-seconds)))))
+;; => how many are seen
+(def (mark-seen! rq u pr directory to files all?)
+  (let* ((r (and u (row "SELECT * FROM review_state WHERE user_id = ? AND pull_id = ? ORDER BY updated_unix DESC, id DESC LIMIT 1" (hash-ref u 'id) (hash-ref pr 'id)))) (states (seen-states r)) (state (lambda (name) (let (p (assoc name states)) (if p (cdr p) 0)))) (metadata (data rq 'DiffFileMetadata)))
+    (when (and r all? (pair? states))
+      (let* ((from (text (hash-ref r 'commit_sha))) (since (if (or (not (object-id? from)) (string=? from to)) [] (remembered [directory 'changed from to] (lambda () (string-split (or (git-text directory "diff" "--name-only" "-z" from to "--") "") #\nul)))))
+             (changed (filter-map (lambda (f) (let* ((name (field f 'Name [])) (s (state name))) (cond ((eqv? s 1) (set-field! f 'HasChangedSinceLastReview #t) #f) ((member name since) (set-field! f 'HasChangedSinceLastReview #t) (cons name 1)) (else (when (eqv? s 2) (set-field! f 'IsViewed #t) (set-field! f 'ShouldBeHidden #t)) #f)))) files)))
+        (when (pair? changed) (now-seen! (hash-ref u 'id) (hash-ref pr 'id) from changed) (set! states (append changed states)))))
+    (for-each (lambda (m) (set-field! m 'IsViewed (eqv? 2 (state (field m 'Name []))))) metadata)
+    (length (filter (lambda (m) (field m 'IsViewed [])) metadata))))
+
 ;; one?: #t one commit, 'range some of them, #f all
 (def (files-page rq repo o mode directory i issue f from to one?)
-  (let* ((u (rq-user rq)) (owner (user-by-id (hash-ref repo 'owner_id))) (names (reference-names repo u directory)) (sums (hash-ref (rq-data rq) 'Diff (void))) (outdated? (flag-of rq "show-outdated")) (pr (row "SELECT * FROM pull_request WHERE issue_id = ?" (hash-ref i 'id))) (link (field issue 'Link []))
+  (let* ((u (rq-user rq)) (owner (user-by-id (hash-ref repo 'owner_id))) (names (reference-names repo u directory)) (sums (hash-ref (rq-data rq) 'Diff (void))) (outdated? (show-outdated! rq)) (pr (row "SELECT * FROM pull_request WHERE issue_id = ?" (hash-ref i 'id))) (link (field issue 'Link []))
          (after (member to (found-commits f))) (previous (if (and after (pair? (cdr after))) (cadr after) #f)) (from (if (eq? one? #t) (or previous (found-base f)) from)) (next (let loop ((l (found-commits f)) (last #f)) (cond ((null? l) #f) ((string=? (car l) to) last) (else (loop (cdr l) (car l))))))
-         (files (assign-diff! rq repo directory from to)) (said (by (cut field <> 'TreePath []) (line-comments issue rq repo owner names #f outdated?))) (pending (and u (row "SELECT * FROM review WHERE issue_id = ? AND reviewer_id = ? AND type = 0 ORDER BY id DESC LIMIT 1" (hash-ref i 'id) (hash-ref u 'id)))))
+         (files (assign-diff! rq repo directory from to)) (said (by caar (filter-map (lambda (k) (let (at (or (place-now directory (field k 'CommitSHA []) (field k 'TreePath []) (field k 'Line []) (field k 'ExtraLinesCount []) (field k 'Patch []) to) (cons (field k 'TreePath []) (field k 'DisplayLine [])))) (and (pair? at) (cons at k)))) (line-comments issue rq repo owner names #f outdated?)))) (pending (and u (row "SELECT * FROM review WHERE issue_id = ? AND reviewer_id = ? AND type = 0 ORDER BY id DESC LIMIT 1" (hash-ref i 'id) (hash-ref u 'id)))))
     (for-each
      (lambda (file)
        (let (here (assoc (field file 'Name []) said))
          (when here
-           (let (lines (by (cut field <> 'DisplayLine []) (cdr here)))
+           (let (lines (map (lambda (p) (cons (car p) (map cdr (cdr p)))) (by cdar (cdr here))))
              (for-each (lambda (section)
                          (for-each (lambda (line)
                                      (let (at (lambda (n) (let (p (and (not (zero? n)) (assoc n lines))) (if p (map cdr (by (cut field <> 'ReviewID []) (cdr p))) []))))
-                                       (let (l (append (at (- (field line 'LeftIdx []))) (at (field line 'RightIdx [])))) (when (pair? l) (set-field! line 'Conversations l) (set-field! line 'CanComment #f)))))
+                                       (let (l (append (at (- (field line 'LeftIdx []))) (at (field line 'RightIdx [])))) (when (pair? l) (set-field! line 'Conversations l) (set-field! line 'GetCommentSide (field (caar l) 'DiffSide [])) (set-field! line 'CanComment #f)))))
                                    (field section 'Lines [])))
                        (field file 'Sections []))))))
      files)
@@ -220,7 +286,9 @@
     (let (head-repo (repo-by-id (hash-ref pr 'head_repo_id)))
       (when (and u head-repo (not (on? (hash-ref pr 'has_merged)))) (put! rq 'HeadBranchIsEditable (may-write-code? u (hash-ref head-repo 'id)) 'SourceRepoLink (repo-link head-repo))))
     (upload-context! rq (repo-link repo) (hash-ref i 'index))
-    (hash-put! (rq-page-data rq) 'prReview (go-map 'numberOfFiles (field (data rq 'DiffMetadata) 'TotalNumberOfFiles []) 'numberOfViewedFiles 0))
+    (let (seen (mark-seen! rq u pr directory to files (not one?)))
+      (set-field! (data rq 'DiffMetadata) 'NumberOfViewedFiles seen)
+      (hash-put! (rq-page-data rq) 'prReview (go-map 'numberOfFiles (field (data rq 'DiffMetadata) 'TotalNumberOfFiles []) 'numberOfViewedFiles seen)))
     (when (eq? one? #t)
       (let (c (read-commit directory to))
         (put! rq 'CommitID to 'Commit (known-commit to c) 'Author (or (author c) (void)) 'Verification (verification-of c) 'CommitStatus (void) 'CommitStatuses [])

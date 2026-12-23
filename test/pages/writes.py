@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """writes.py [-v]: does the same things to a copy of the reference (3019, tools/ref-copy.sh) and to the port (3018), both fresh, and compares
 the answers, then the rows of the databases, then the pages. -v shows every answer."""
-import importlib.util, json, os, re, sqlite3, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
+import difflib, importlib.util, json, os, re, sqlite3, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
 s = importlib.util.spec_from_file_location("compare", os.path.join(os.path.dirname(os.path.abspath(__file__)), "compare.py")); compare = importlib.util.module_from_spec(s); s.loader.exec_module(compare)
 REF, OURS = "http://localhost:3019", "http://localhost:3018"
 SCRATCH = os.path.expanduser("~/.cache/forgerbil-scratch"); T = "/drew/talk"; PASS = "reference-Pass1"
@@ -91,8 +91,10 @@ def main(STEPS=STEPS, TABLES=TABLES, PAGES=PAGES, before=lambda: None):
     for step, *a in zip(STEPS, *said):
         who, method, path, fields, kind = (step.__doc__, "", "", "", "") if callable(step) else step
         a = [tuple(LABEL(FOLDER[b], x) if isinstance(x, str) else x for x in v) for b, v in zip((REF, OURS), a)]
+        a = [tuple(re.sub(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d", "TIME", x) if isinstance(x, str) else x for x in v) for v in a]
         same = a[0] == a[1] or (not callable(step) and a[0][0] >= 400 and a[1][0] >= 400 and "json" not in str(a[0][1])) or ("/markup" in path and a[0][3] == a[1][3]); bad += not same
         if not same or "-v" in sys.argv: print("same" if same else "DIFF", f"{who} {method} {path} {str(fields)[:90]}\n    ref  {str(a[0])[:700]}" + ("" if same else f"\n    ours {str(a[1])[:700]}"))
+        if not same and all(len(str(x[3])) > 400 for x in a): [print("       ", l[:300]) for l in list(difflib.unified_diff(*(x[3].split("\n") for x in a), "ref", "ours", lineterm="", n=0))[:16]]
     time.sleep(2)
     for b in (REF, OURS): compare.fetch(o[b, D], b, "/drew/sample/labels")   # takes the last note ("deleted"), if there still is one
     # Forgejo means to delete a comment's lines in the feed with it (DeleteComment), but they stay; the port deletes them
@@ -108,7 +110,7 @@ def main(STEPS=STEPS, TABLES=TABLES, PAGES=PAGES, before=lambda: None):
                 if p != q and shown < 8: shown += 1; print("   ", k, f"only {'ref' if p else 'ours'} {str(p or q)[:300]}" if not (p and q) else {c: (p[c], q[c]) for c in p if p[c] != q[c]})
         else:
             for l, n in ((sorted(set(x) - set(y)), "ref "), (sorted(set(y) - set(x)), "ours")): [print("   ", n, r[:420]) for r in l[:5]]
-    import difflib
+
     for p in PAGES:
         a, b = (compare.fetch(o[x, D], x, p) for x in (REF, OURS)); clean = lambda r, base: [re.sub(r"localhost:301[789]|\d\d:\d\d:\d\d", "HOST", re.sub(r'(datetime|title)="[^"]*\d\d:\d\d[^"]*"', "", LABEL(FOLDER[base], x))) for x in compare.pieces(r[1], r[2])]
         if ANY_ORDER and a[0] == b[0] and sorted(clean(a, REF)) == sorted(clean(b, OURS)): continue

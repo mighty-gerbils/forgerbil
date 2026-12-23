@@ -34,7 +34,7 @@
   (let* ((given (let loop ((l fields)) (if (null? l) [] (cons (cons (car l) (cadr l)) (loop (cddr l)))))) (of (lambda (k) (cdr (or (assq k given) (assq k comment-columns))))) (at (now)) (issue (id-of i))
          (id (apply insert! "comment" 'type type 'poster_id (id-of u) 'issue_id issue 'created_unix at 'updated_unix at (append-map* (lambda (c) [(car c) (of (car c))]) comment-columns)))
          (pending? (and (> (of 'review_id) 0) (eqv? 0 (value "SELECT type FROM review WHERE id = ?" (of 'review_id))))))
-    (when (memv type '(0 21 22)) (unless pending? (count-comments! issue)))
+    (when (memv type '(0 21)) (unless pending? (count-comments! issue))) ; a review (22) is counted with the next comment, like Forgejo does
     (unless (and pending? (eqv? type 21)) (touch! issue))
     (when (memv type '(0 21)) (add-references! u repo i id [(of 'content)] #f))
     id))
