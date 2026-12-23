@@ -1,0 +1,91 @@
+;;; model.ss: users and repositories as the templates see them, and who may do what.
+(import :std/string/misc :std/text/pregexp "../template/value" "settings" "locale" "helpers" "db")
+(export #t)
+
+(def (text v) (or v ""))
+(def (on? v) (and v (not (eqv? v 0))))
+(def (user-by-name name) (row "SELECT * FROM user WHERE lower_name = ?" (string-downcase name)))
+(def (user-by-id id) (row "SELECT * FROM user WHERE id = ?" id))
+(def (repo-by-name owner name) (row "SELECT * FROM repository WHERE owner_id = ? AND lower_name = ?" (hash-ref owner 'id) (string-downcase name)))
+
+(def (display-name u) (let (full (text (hash-ref u 'full_name))) (if (or (string=? (string-trim full) "") (not (setting-on? "ui.DEFAULT_SHOW_FULL_NAME" #f))) (hash-ref u 'name) full)))
+(def (avatar-link u size)
+  (let (a (text (hash-ref u 'avatar)))
+    (cond ((string=? a "") "/assets/img/avatar_default.png")
+          ((<= 1 size 128) (string-append "/avatars/" a "?size=" (if (<= size 64) "64" "128")))  ; the sizes kept: 64 and 128
+          (else (string-append "/avatars/" a)))))
+(def (visibility n) (new-object 'Visibility 'IsPublic (eqv? n 0) 'IsLimited (eqv? n 1) 'IsPrivate (eqv? n 2) 'String (case n ((1) "limited") ((2) "private") (else "public"))))
+
+(def (user-object u)
+  (let* ((of (cut hash-ref u <>)) (name (of 'name)) (link (string-append "/" (path-escape name))) (organization? (eqv? (of 'type) 1)))
+    (new-object 'User 'ID (of 'id) 'Name name 'LowerName (of 'lower_name) 'FullName (text (of 'full_name)) 'Email (of 'email) 'Theme (text (of 'theme)) 'IsAdmin (on? (of 'is_admin)) 'IsActive (on? (of 'is_active))
+      'HomeLink link 'HTMLURL (string-append (app-url) (path-escape name)) 'IsOrganization organization? 'IsIndividual (eqv? (of 'type) 0) 'DisplayName (display-name u) 'GetDisplayName (display-name u)
+      'Visibility (visibility (of 'visibility)) 'AvatarLink (lambda _ (string-append (app-url) (substring (avatar-link u 0) 1 (string-length (avatar-link u 0)))))
+      'AvatarLinkWithSize (lambda (ctx size) (avatar-link u size)) 'CanCreateOrganization (or (on? (of 'is_admin)) (on? (of 'allow_create_organization)))
+      'EnableRepoUnitHints (on? (of 'enable_repo_unit_hints)) 'NumRepos (or (of 'num_repos) 0) 'ShortName (cut ellipsis name <>) 'KeepEmailPrivate (on? (of 'keep_email_private)) 'GetShortDisplayNameLinkHTML (html (string-append "<a class=\"author text black tw-font-semibold muted\" href=\"" link "\">" (html-text (display-name u)) "</a>")))))
+
+(def avatar-utils
+  (new-object 'AvatarUtils
+    'Avatar (lambda (user (size 28) (class "")) (avatar-html (field user 'AvatarLinkWithSize [(void) (* 2 size)]) size (class-names class) (field user 'DisplayName [])))
+    'AvatarByAction (lambda (action (size 28) (class "")) (avatar-html (field (field action 'ActUser []) 'AvatarLinkWithSize [(void) (* 2 size)]) size (class-names class) (field (field action 'ActUser []) 'DisplayName [])))
+    'AvatarByEmail (lambda (email name (size 28) (class "")) (avatar-html "/assets/img/avatar_default.png" size (class-names class) name))))
+(def (class-names class) (if (string=? class "") "ui avatar tw-align-middle" (string-append "ui avatar tw-align-middle " class)))
+
+;;; Which repositories someone may read, as a condition on `repository` (AccessibleRepositoryCondition), and its values.
+;;; Not yet: private repositories by a team's membership.
+(def (readable-condition doer)
+  (cond
+   ((not doer) (values "(repository.is_private = 0 AND repository.owner_id NOT IN (SELECT id FROM user WHERE visibility IN (1, 2)))" []))
+   ((on? (hash-ref doer 'is_admin)) (values "1 = 1" []))
+   (else
+    (let (id (hash-ref doer 'id))
+      (values (string-append "(repository.owner_id = ? OR repository.id IN (SELECT repo_id FROM access WHERE user_id = ? AND mode > 0)"
+                             (if (on? (hash-ref doer 'is_restricted)) "" " OR (repository.is_private = 0 AND repository.owner_id NOT IN (SELECT id FROM user WHERE visibility = 2))") ")")
+              [id id])))))
+
+;;; Access: 0 none, 1 read, 2 write, 3 admin, 4 owner (models/perm/access). A repository of an organisation is
+;;; stricter than Forgejo for now: its teams' rights unit by unit aren't read, so a member has only what the public has.
+
+(def (access-mode doer owner repo)
+  (let* ((private? (on? (hash-ref repo 'is_private))) (seen (hash-ref owner 'visibility)) (organization? (eqv? (hash-ref owner 'type) 1))
+         (public (cond (private? 0) ((eqv? seen 0) 1) ((and (eqv? seen 1) doer (not (on? (hash-ref doer 'is_restricted)))) 1) (else 0))))
+    (cond
+     ((not doer) public)
+     ((or (not (on? (hash-ref doer 'is_active))) (on? (hash-ref doer 'prohibit_login))) public)
+     ((or (on? (hash-ref doer 'is_admin)) (eqv? (hash-ref doer 'id) (hash-ref owner 'id))) 4)
+     (organization? (if (on? (hash-ref doer 'is_restricted)) 0 public))
+     (else (max (if (on? (hash-ref doer 'is_restricted)) 0 public)
+                (or (value "SELECT mode FROM access WHERE user_id = ? AND repo_id = ?" (hash-ref doer 'id) (hash-ref repo 'id)) 0))))))
+
+(def unit-types '((Code . 1) (Issues . 2) (PullRequests . 3) (Releases . 4) (Wiki . 5) (ExternalWiki . 6) (ExternalTracker . 7) (Projects . 8) (Packages . 9) (Actions . 10)))
+(def (repo-units repo) (map (cut hash-ref <> 'type) (rows "SELECT type FROM repo_unit WHERE repo_id = ?" (hash-ref repo 'id))))
+(def (permission-object mode units)
+  (let (can (lambda (least) (lambda (unit) (and (>= mode least) (memv unit units) #t))))
+    (new-object 'Permission 'AccessMode mode 'IsAdmin (>= mode 3) 'IsOwner (>= mode 4) 'HasAccess (> mode 0) 'CanRead (can 1) 'CanWrite (can 2)
+      'CanReadAny (lambda us (ormap (can 1) us)) 'CanReadIssuesOrPulls (lambda (pull?) ((can 1) (if pull? 3 2))) 'CanWriteIssuesOrPulls (lambda (pull?) ((can 2) (if pull? 3 2))))))
+
+(def (repo-path repo) (string-append (repositories) "/" (string-downcase (hash-ref repo 'owner_name)) "/" (hash-ref repo 'lower_name) ".git"))
+(def (repo-link repo) (string-append "/" (path-escape (hash-ref repo 'owner_name)) "/" (path-escape (hash-ref repo 'name))))
+(def (count-issues repo pull? closed?)
+  (value "SELECT count(*) FROM issue WHERE repo_id = ? AND is_pull = ? AND is_closed = ?" (hash-ref repo 'id) (if pull? 1 0) (if closed? 1 0)))
+
+(def (ssh-link repo)
+  (let ((user (setting "server.SSH_USER" (setting "RUN_USER" "git"))) (domain (setting "server.SSH_DOMAIN" (setting "server.DOMAIN" "localhost"))) (port (setting "server.SSH_PORT" "22"))
+        (path (string-append (path-escape (hash-ref repo 'owner_name)) "/" (path-escape (hash-ref repo 'name)) ".git")))
+    (if (string=? port "22") (string-append user "@" domain ":" path) (string-append "ssh://" user "@" domain ":" port "/" path))))
+(def (repo-object repo owner units)
+  (let* ((of (cut hash-ref repo <>)) (link (repo-link repo)) (full (string-append (of 'owner_name) "/" (of 'name))) (url (string-append (app-url) (substring link 1 (string-length link))))
+         (has (lambda (u) (and (memv u units) #t))) (int (lambda (n) (or (of n) 0))))
+    (new-object 'Repository 'ID (of 'id) 'Name (of 'name) 'FullName full 'OwnerName (of 'owner_name) 'Owner (user-object owner) 'Description (text (of 'description)) 'Website (text (of 'website))
+      'Link link 'HTMLURL url 'APIURL (string-append (app-url) "api/v1/repos/" full) 'DefaultBranch (text (of 'default_branch)) 'IsPrivate (on? (of 'is_private)) 'IsEmpty (on? (of 'is_empty)) 'IsArchived (on? (of 'is_archived))
+      'IsMirror (on? (of 'is_mirror)) 'IsFork (on? (of 'is_fork)) 'IsTemplate (on? (of 'is_template)) 'IsGenerated (on? (int 'template_id)) 'IsBeingCreated (eqv? (of 'status) 1) 'IsBeingMigrated (eqv? (of 'status) 1) 'IsBroken (eqv? (of 'status) 3)
+      'NumStars (int 'num_stars) 'NumWatches (int 'num_watches) 'NumForks (int 'num_forks) 'NumOpenIssues (lambda _ (count-issues repo #f #f)) 'NumOpenPulls (lambda _ (count-issues repo #t #f))
+      'NumOpenProjects (- (int 'num_projects) (int 'num_closed_projects)) 'NumOpenMilestones (- (int 'num_milestones) (int 'num_closed_milestones)) 'ObjectFormatName (of 'object_format_name)
+      'Size (int 'size) 'SizeDetailsString (lambda _ (if (and (zero? (int 'lfs_size)) (not (setting-on? "server.LFS_START_SERVER" #f))) (tr-text "repo.size_format.no_lfs" "git" (size-text (int 'git_size))) (tr-text "repo.size_format" "git" (size-text (int 'git_size)) "lfs" (size-text (int 'lfs_size))))) 'ArchivedUnix (int 'archived_unix) 'UpdatedUnix (int 'updated_unix)
+      'CanCreateBranch (not (on? (of 'is_mirror))) 'CanEnableEditor (not (or (on? (of 'is_mirror)) (on? (of 'is_archived)))) 'CanEnablePulls (not (or (on? (of 'is_mirror)) (on? (of 'is_empty)))) 'AllowsPulls (lambda _ (has 3))
+      'UnitEnabled (lambda (ctx u) (has u)) 'AllUnitsEnabled (lambda _ (andmap has '(1 2 3 4 5 8 9 10))) 'DescriptionHTML (lambda _ (html (html-text (without-tags (text (of 'description))))))
+      'RelAvatarLink (lambda _ "") 'CommitLink (lambda (id) (string-append link "/commit/" id)) 'CloneLink (clone-object repo url) 'GetWikiBranchName (text (of 'wiki_branch)))))
+(def (clone-object repo url) (new-object 'CloneLink 'HTTPS (string-append url ".git") 'SSH (ssh-link repo)))
+
+;; a description as Forgejo's stricter rules leave it, but plainer: no tag at all is kept, and what is left is escaped
+(def (without-tags s) (pregexp-replace* "</?[A-Za-z!?][^>]*>" s ""))

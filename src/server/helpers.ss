@@ -1,0 +1,164 @@
+;;; helpers.ss: the functions Forgejo's templates call (modules/templates/helper.go). One that isn't here yet raises
+;;; "not ported" when a page calls it.
+(import :std/error :std/string/misc :std/text/pregexp "../template/value" "../template/render" "settings" "locale" "db")
+(export ellipsis unported! define-helper! milliseconds since templates svg html-text path-escape path-escape-segments time-html (struct-out moment) avatar-html current-seconds)
+
+(def (html-text s) (safe-text ((lambda (v) (tr-html v)) s)))
+(def (tr-html s)
+  (html (call-with-output-string
+         (lambda (out) (string-for-each (lambda (c) (case c ((#\&) (display "&amp;" out)) ((#\<) (display "&lt;" out)) ((#\>) (display "&gt;" out)) ((#\") (display "&#34;" out)) ((#\') (display "&#39;" out)) (else (write-char c out)))) s)))))
+
+(def (current-seconds) (inexact->exact (floor (time->seconds (current-time)))))
+
+;; url.PathEscape
+(def (path-escape v)
+  (let (bytes (string->utf8 (go-text v)))
+    (call-with-output-string
+     (lambda (out)
+       (for-each (lambda (b) (if (or (<= 48 b 57) (<= 65 b 90) (<= 97 b 122) (memv b (map char->integer (string->list "-_.~$&+=:@")))) (write-char (integer->char b) out)
+                                 (begin (write-char #\% out) (display (string-upcase (pad (number->string b 16) 2 #f #t)) out))))
+                 (u8vector->list bytes))))))
+(def (path-escape-segments v)
+  (let (s (go-text v))
+    (joined (map path-escape (let loop ((i 0) (start 0) (out [])) (cond ((= i (string-length s)) (reverse (cons (substring s start i) out))) ((char=? (string-ref s i) #\/) (loop (+ i 1) (+ i 1) (cons (substring s start i) out))) (else (loop (+ i 1) start out))))) "/")))
+
+;;; Icons
+
+(def icons (make-hash-table-string))
+(def (icon name)
+  (or (hash-get icons name)
+      (let* ((path (string-append (assets) "/public/assets/img/svg/" name ".svg"))
+             (s (if (and (pregexp-match "^[A-Za-z0-9_-]+$" name) (file-exists? path)) (normal-icon (read-text path)) "")))
+        (hash-put! icons name s) s)))
+(def (normal-icon s)
+  (let* ((s (string-trim (pregexp-replace* "<!--.*?-->" (pregexp-replace "<[?]xml.*?>" s "") ""))) (end (string-index s #\>)) (tag (substring s 0 end))
+         (tag (pregexp-replace* "\\s+(width|height)\\s*=\\s*\"[^\"]+\"" (pregexp-replace* "\\s+xmlns\\s*=\\s*\"[^\"]*\"" tag "") ""))
+         (tag (string-append (string-trim (pregexp-replace "\\s+class\\s*=\\s*\"" tag " class=\"")) " width=\"16\" height=\"16\"")))
+    (string-append (if (text-at tag " class=\"") tag (string-append tag " class=\"svg\"")) (substring s end (string-length s)))))
+(def (replace-first s from to) (let (i (text-at s from)) (if i (string-append (substring s 0 i) to (substring s (+ i (string-length from)) (string-length s))) s)))
+(def (size-and-class size class others)
+  (values (if (and (pair? others) (number? (car others)) (not (zero? (car others)))) (car others) size)
+          (if (and (pair? others) (pair? (cdr others)) (not (string=? (go-text (cadr others)) ""))) (string-append (go-text (cadr others)) " " class) class)))
+(def (svg name . others)
+  (let-values (((size class) (size-and-class 16 "" others)))
+    (let* ((s (icon (go-text name))) (n (number->string size)) (class (string-trim class))
+           (s (if (= size 16) s (replace-first (replace-first s "width=\"16\"" (string-append "width=\"" n "\"")) "height=\"16\"" (string-append "height=\"" n "\"")))))
+      (html (if (string=? class "") s (replace-first s "class=\"" (string-append "class=\"" class " ")))))))
+
+(def (avatar-html src size class name)
+  (html (string-append "<img loading=\"lazy\" alt=\"\" class=\"" class "\" src=\"" src "\" title=\"" (html-text (if (string=? name "") "avatar" name)) "\" width=\"" (number->string size) "\" height=\"" (number->string size) "\"/>")))
+
+;;; Times: seconds since 1970, or a moment with its own zone (a commit's)
+
+(defstruct moment (seconds zone) final: #t)
+(def (days->date z)                         ; the civil date of a day since 1970
+  (let* ((z (+ z 719468)) (era (floor (/ z 146097))) (doe (- z (* era 146097)))
+         (yoe (quotient (- doe (quotient doe 1460) (- (quotient doe 36524)) (quotient doe 146096)) 365)) (doy (- doe (- (+ (* 365 yoe) (quotient yoe 4)) (quotient yoe 100))))
+         (mp (quotient (+ (* 5 doy) 2) 153)) (m (if (< mp 10) (+ mp 3) (- mp 9))))
+    (values (+ yoe (* era 400) (if (<= m 2) 1 0)) m (+ 1 (- doy (quotient (+ (* 153 mp) 2) 5))))))
+(def (two n) (pad (number->string n) 2 #f #t))
+(def (moment-parts v)
+  (let* ((zone (if (moment? v) (moment-zone v) "+0000")) (minutes (+ (* 60 (string->number (substring zone 1 3))) (string->number (substring zone 3 5))))
+         (offset (* 60 (if (char=? (string-ref zone 0) #\-) (- minutes) minutes))) (s (+ offset (if (moment? v) (moment-seconds v) v))) (day (floor (/ s 86400))) (r (- s (* day 86400))))
+    (let-values (((y m d) (days->date day)))
+      (values (string-append (pad (number->string y) 4 #f #t) "-" (two m) "-" (two d)) (string-append (two (quotient r 3600)) ":" (two (quotient (remainder r 3600) 60)) ":" (two (remainder r 60)))
+              (string-append (substring zone 0 3) ":" (substring zone 3 5))))))
+(def (no-time? v) (or (not v) (void? v) (eqv? v 0)))
+(def (rfc3339 v) (let-values (((day time zone) (moment-parts v))) (string-append day "T" time (if (string=? zone "+00:00") "Z" zone))))
+(def (full-text v) (let-values (((day time zone) (moment-parts v))) (string-append day " " time " " zone)))
+(def (time-since v)
+  (if (no-time? v) (html "-")
+    (html (string-append "<relative-time prefix=\"\" tense=\"" (if (< (current-seconds) (if (moment? v) (moment-seconds v) v)) "future" "past") "\" datetime=\"" (html-text (rfc3339 v))
+                         "\" data-tooltip-content data-tooltip-interactive=\"true\">" (html-text (full-text v)) "</relative-time>"))))
+(def (time-html format v)
+  (if (no-time? v) (html "-")
+    (let-values (((day time zone) (moment-parts v)))
+      (html
+       (if (equal? format "full")
+         (string-append "<relative-time weekday=\"\" year=\"numeric\" format=\"datetime\" month=\"short\" day=\"numeric\" hour=\"numeric\" minute=\"numeric\" second=\"numeric\" data-tooltip-content data-tooltip-interactive=\"true\" datetime=\"" (html-text (rfc3339 v)) "\">" (html-text (full-text v)) "</relative-time>")
+         (string-append "<absolute-date weekday=\"" (if (equal? format "short-with-day") "short" "") "\" year=\"numeric\" month=\"" (if (equal? format "long") "long" "short") "\" day=\"numeric\" date=\"" (html-text (rfc3339 v)) "\">" day "</absolute-date>"))))))
+
+;;; The utilities that are objects
+
+(def (split-all s sep)
+  (let ((n (string-length sep)))
+    (let loop ((s s) (out [])) (let (i (text-at s sep)) (if i (loop (substring s (+ i n) (string-length s)) (cons (substring s 0 i) out)) (reverse (cons s out)))))))
+(def (ellipsis s n) (cond ((<= n 3) "...") ((<= (string-length s) n) s) (else (string-append (substring s 0 (- n 3)) "..."))))
+(def string-utils
+  (new-object 'StringUtils
+    'Make list 'HasPrefix (lambda (s p) (and (or (string? s) (safe? s)) (string-prefix? p (go-text s)))) 'ToString go-text
+    'Contains (lambda (s p) (and (text-at s p) #t)) 'Split split-all 'Join (lambda (l sep) (if (void? l) "" (joined l sep)))
+    'Cut (lambda (s sep) (let (i (text-at s sep)) (if i [(substring s 0 i) (substring s (+ i (string-length sep)) (string-length s)) #t] [s "" #f])))
+    'EllipsisString ellipsis 'ToUpper string-upcase))
+(def slice-utils (new-object 'SliceUtils 'Contains (lambda (l v) (and (list? l) (ormap (cut go-equal? v <>) l)))))
+(def json-utils (new-object 'JsonUtils 'EncodeToString go-json))
+(def date-utils
+  (new-object 'DateUtils 'TimeSince time-since 'AbsoluteShort (cut time-html "short" <>) 'AbsoluteShortWithDay (cut time-html "short-with-day" <>)
+    'AbsoluteLong (cut time-html "long" <>) 'FullTime (cut time-html "full" <>)))
+
+(def (dict . pairs)
+  (let (table (make-hash-table))
+    (let loop ((p pairs))
+      (unless (null? p)
+        (if (equal? (car p) ".") (when (hash-table? (cadr p)) (hash-for-each (lambda (k v) (hash-put! table k v)) (cadr p)))
+          (hash-put! table (string->symbol (car p)) (cadr p)))
+        (loop (cddr p))))
+    table))
+
+;; Eval 1 "+" 2 …: * and / before + and -, those before comparisons
+(def (evaluate . tokens)
+  (def (level tokens operators next)
+    (let-values (((v rest) (next tokens)))
+      (let loop ((v v) (rest rest))
+        (if (and (pair? rest) (assoc (car rest) operators)) (let-values (((w after) (next (cdr rest)))) (loop ((cdr (assoc (car rest) operators)) v w) after)) (values v rest)))))
+  (def (number tokens) (let (t (car tokens)) (values (if (string? t) (string->number t) t) (cdr tokens))))
+  (def (truth p) (lambda (a b) (if (p a b) 1 0)))
+  (def (times t) (level t (list (cons "*" *) (cons "/" (lambda (a b) (if (and (exact-integer? a) (exact-integer? b)) (quotient a b) (/ a b))))) number))
+  (def (plus t) (level t (list (cons "+" +) (cons "-" -)) times))
+  (let-values (((v _) (level tokens (list (cons "==" (truth =)) (cons "<" (truth <)) (cons "<=" (truth <=)) (cons ">" (truth >)) (cons ">=" (truth >=))) plus))) v))
+
+(def (milliseconds) (inexact->exact (round (* 1000 (time->seconds (current-time))))))
+(def (since start) (string-append (number->string (- (milliseconds) start)) "ms"))
+(def (constant v) (lambda _ v))
+(def functions
+  (hash
+   ("dict" dict) ("Eval" evaluate) ("svg" svg) ("StringUtils" (constant string-utils)) ("SliceUtils" (constant slice-utils)) ("JsonUtils" (constant json-utils)) ("DateUtils" (constant date-utils))
+   ("TrustHTML" (lambda (s) (html (go-text s)))) ("HTMLEscape" (lambda (s) (if (safe? s) s (tr-html s)))) ("HTMLFormat" (lambda (f . args) (html (apply go-printf f (map (lambda (a) (if (string? a) (tr-html a) a)) args)))))
+   ("PathEscape" path-escape) ("PathEscapeSegments" path-escape-segments) ("QueryEscape" (lambda (s) (make-safe 'url (query-escape s)))) ("DotEscape" (lambda (s) (joined (split-all s ".") "\x200d;.\x200d;")))
+   ("URLJoin" (lambda (base . parts) (joined (cons (if (string-suffix? "/" base) (substring base 0 (- (string-length base) 1)) base) parts) "/")))
+   ("EntryIcon" (lambda (e) (let ((mode (field e 'ModeName []))) (cond ((equal? mode "symlink") "file-symlink-file") ((equal? mode "tree") "file-directory-fill") ((equal? mode "commit") "file-submodule") (else "file")))))
+   ("FileSize" (lambda (n) (if (number? n) (size-text n) "-"))) ("CountFmt" (lambda (n) (cond ((< n 1000) (number->string n)) ((< n 1000000) (string-append (fixed (/ n 1000) 1) "k")) (else (string-append (fixed (/ n 1000000) 1) "M")))))
+   ("ShortSha" (lambda (s) (if (< (string-length s) 10) s (substring s 0 10))))
+   ("AppName" app-name) ("AppSlogan" (lambda () (setting "APP_SLOGAN" ""))) ("AppDisplayName" app-display-name) ("AppSubUrl" (constant "")) ("AssetUrlPrefix" (constant "/assets")) ("AppUrl" app-url)
+   ("AppVer" (constant version)) ("AppVerNoMetadata" (constant "17.0.4")) ("AssetVersion" (constant asset-version)) ("AppDomain" (lambda () (setting "server.DOMAIN" "localhost")))
+   ("AppDocsURL" (lambda (path) (string-append "https://forgejo.org/docs/v17.0" path)))
+   ("RepoFlagsEnabled" (lambda () (setting-on? "repository.ENABLE_FLAGS" #f))) ("DefaultShowFullName" (lambda () (setting-on? "ui.DEFAULT_SHOW_FULL_NAME" #f)))
+   ("ShowFooterTemplateLoadTime" (lambda () (setting-on? "other.SHOW_FOOTER_TEMPLATE_LOAD_TIME" #t))) ("LoadTimes" since) ("ShowFooterPoweredBy" (lambda () (setting-on? "other.SHOW_FOOTER_POWERED_BY" #t)))
+   ("AllowedReactions" (constant '("+1" "-1" "laugh" "hooray" "confused" "heart" "rocket" "eyes"))) ("CustomEmojis" (constant '("git" "gitea" "codeberg" "gitlab" "github" "gogs" "forgejo")))
+   ("MetaAuthor" (lambda () (setting "ui.meta.AUTHOR" "Forgejo – Beyond coding. We forge."))) ("MetaDescription" meta-description) ("MetaKeywords" (lambda () (setting "ui.meta.KEYWORDS" "git,forge,forgejo")))
+   ("EnableTimetracking" (lambda () (setting-on? "service.ENABLE_TIMETRACKING" #t))) ("DisableGitHooks" (constant #t)) ("DisableWebhooks" (constant #f)) ("DisableImportLocal" (constant #t))
+   ("ThemeName" (lambda (user) (let (t (field user 'Theme [])) (if (and (string? t) (not (string=? t ""))) t (setting "ui.DEFAULT_THEME" "forgejo-auto")))))
+   ("NotificationSettings" (constant (go-map 'MinTimeout 10000 'TimeoutStep 10000 'MaxTimeout 60000 'EventSourceUpdateTime 10000))) ("MermaidMaxSourceCharacters" (constant 50000)) ("FederationEnabled" (constant #f))
+   ;; the subject shown whole and escaped; no links to issues yet
+   ("RenderCommitMessage" (lambda (ctx message . _) (tr-html (first-line message)))) ("RenderCommitMessageLinkSubject" commit-subject) ("RenderCommitBody" commit-body)
+   ("IsMultilineCommitMessage" (lambda (m) (> (length (filter (lambda (l) (not (string=? (string-trim l) ""))) (string-split (string-trim m) #\newline))) 1)))
+   ("RenderCodeBlock" (lambda (s) (html (pregexp-replace* "`([^`]+)`" (go-text s) "<code class=\"inline-code-block\">\\1</code>")))) ("RenderEmoji" (lambda (ctx s) (tr-html s)))
+   ("TabSizeClass" (constant "tab-size-4"))))
+(def (meta-description) (setting "ui.meta.DESCRIPTION" "Forgejo is a self-hosted lightweight software forge. Easy to install and low maintenance, it just does the job."))
+(def (first-line m) (let (i (string-index m #\newline)) (if i (substring m 0 i) m)))
+(def (commit-subject ctx message link . _) (html (string-append "<a href=\"" (html-text link) "\" class=\"default-link muted\">" (html-text (first-line message)) "</a>")))
+(def (commit-body ctx message . _) (let (i (string-index message #\newline)) (html (if i (html-text (string-trim (substring message i (string-length message)))) ""))))
+
+(def unported
+  '("ExecuteTemplate" "DumpVar" "JSEscape" "SanitizeHTML" "SanitizeHTMLStrict" "MigrationIcon" "ActionIcon" "SortArrow" "ContrastColor" "Sec2Time" "TimeSince" "TimeSinceUnix" "DateTime" "AppNextDocsURL"
+    "RenderIssueTitle" "RenderRefIssueTitle" "ReactionToEmoji" "RenderMarkdownToHtml" "RenderLabel" "RenderLabels" "RenderUser" "RenderReviewRequest" "ActionContent2Commits" "CommentMustAsDiff" "MirrorRemoteAddress" "FilenameIsImage"))
+(for-each (lambda (name) (hash-put! functions name (lambda _ (error (string-append name " is not ported yet"))))) unported)
+
+;; a module that knows more gives its own
+(def (define-helper! name procedure) (hash-put! functions name procedure))
+(def (unported! . names) (for-each (lambda (name) (hash-put! functions name (lambda _ (error (string-append name " is not ported yet"))))) names))
+
+(def templates
+  (make-template-set
+   (lambda (name) (let (path (string-append (assets) "/templates/" name ".tmpl")) (and (file-exists? path) (read-text path))))
+   functions))

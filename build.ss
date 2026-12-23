@@ -1,0 +1,9 @@
+#!/usr/bin/env gxi
+;;; build.ss compile. With FORGERBIL_MODULES=1 only the modules, not the program: half a minute less.
+(import :std/build-script)
+(def modules
+  '("src/template/value" "src/template/parse" "src/template/escape" "src/template/render"
+    "src/server/settings" "src/server/locale" "src/server/db" "src/server/git" (gxc: "src/server/password" "-ld-options" "-lcrypto") "src/server/helpers" "src/server/model" "src/server/web" "src/server/page" "src/server/activity" "src/server/language" "src/server/odd" "src/server/sanitize" "src/server/markup" "src/server/repo" "src/server/main"))
+(defbuild-script
+  (if (getenv "FORGERBIL_MODULES" #f) modules
+    (append (reverse (cdr (reverse modules))) '((exe: "src/server/main" bin: "forgerbil")))))

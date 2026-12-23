@@ -1,0 +1,42 @@
+;;; odd.ss: text with the characters marked that can hide what it says: invisible ones, those that turn the direction, and
+;;; those that look like another (modules/charset/escape_stream.go; data/odd-characters.tsv).
+(import :std/string/misc "../template/value" "settings" "locale" "helpers")
+(export mark-odd escape-status)
+
+(def odd                                    ; character => what it looks like, or 'hidden
+  (delay (let (t (make-hash-table-eqv))
+           (for-each (lambda (l) (let (i (string-index l #\tab)) (when i (hash-put! t (integer->char (string->number (substring l 0 i))) (let (v (substring l (+ i 1) (string-length l))) (if (string=? v "-") 'hidden (integer->char (string->number v))))))))
+                     (string-split (read-text (string-append (assets) "/data/odd-characters.tsv")) #\newline)) t)))
+(def (plain? c) (or (char<=? #\space c #\~) (char=? c #\tab) (char=? c #\newline)))
+(def (kind c)
+  (cond ((plain? c) 'basic) ((char=? c #\xfffd) 'broken)
+        (else (let ((k (hash-get (force odd) c)) (n (char->integer c))) (cond ((eq? k 'hidden) k) ((or (< n 32) (<= 127 n 159)) 'hidden) (k k) (else 'other))))))
+(def (between-words? c) (or (memv c (string->list "`~!@#$%^&*()-=+[{]}\\|;:'\",.<>/? \t\r\f")) (char<=? c #\x1f)))
+
+;; => HTML, and which kinds were in it. Letters that look like others are marked only in a word that has plain letters too.
+(def (mark-odd s)
+  (if (let loop ((i 0)) (or (= i (string-length s)) (and (plain? (string-ref s i)) (loop (+ i 1))))) (values (html-text s) [])
+    (let ((found []) (n (string-length s)))
+      (def (note! k) (unless (memq k found) (set! found (cons k found))))
+      (def (mark c out)
+        (let (k (kind c))
+          (cond
+           ((memq k '(basic other)) (display (html-text (string c)) out))
+           ((eq? k 'broken) (note! 'broken) (display "<span class=\"broken-code-point\">&lt;EFBFBD&gt;</span>" out))
+           ((eq? k 'hidden) (note! 'hidden) (display (string-append "<span class=\"escaped-code-point\" data-escaped=\"[U+" (string-upcase (pad (number->string (char->integer c) 16) 4 #f #t)) "]\"><span class=\"char\">" (html-text (string c)) "</span></span>") out))
+           (else (note! 'alike) (display (string-append "<span class=\"ambiguous-code-point\" data-tooltip-content=\"" (html-text (alike-text c k)) "\"><span class=\"char\">" (html-text (string c)) "</span></span>") out)))))
+      (let (text
+            (call-with-output-string
+             (lambda (out)
+               (let loop ((i 0))
+                 (when (< i n)
+                   (if (between-words? (string-ref s i)) (begin (mark (string-ref s i) out) (loop (+ i 1)))
+                     (let* ((end (let scan ((j i)) (if (or (= j n) (between-words? (string-ref s j))) j (scan (+ j 1))))) (word (string->list (substring s i end))) (kinds (map kind word)))
+                       (if (or (memq 'broken kinds) (and (or (memq 'basic kinds) (not (memq 'other kinds))) (ormap (lambda (k) (or (eq? k 'hidden) (char? k))) kinds)))
+                         (for-each (cut mark <> out) word) (display (html-text (list->string word)) out))
+                       (loop end))))))))
+        (values text found)))))
+(def (alike-text c like) (tr-text "repo.ambiguous_character" (char->integer c) (char->integer like)))
+
+(def (escape-status found)
+  (new-object 'EscapeStatus 'Escaped (pair? found) 'HasAmbiguous (and (memq 'alike found) #t) 'HasInvisible (and (memq 'hidden found) #t) 'HasBadRunes (and (memq 'broken found) #t) 'HasError #f))

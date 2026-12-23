@@ -1,0 +1,97 @@
+;;; main.ss: Forgerbil's server. FORGERBIL_LISTEN (inet4:127.0.0.1:3018), FORGERBIL_CONFIG (Forgejo's app.ini), FORGERBIL_ASSETS.
+(import :std/error :std/interface :std/io :std/log :std/net/http/server :std/net/uri :std/string/misc :std/text/pregexp
+        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "repo" "activity")
+(export main)
+
+(def (home rq)
+  (cond
+   ((rq-user rq) (dashboard rq))
+   (else (put! rq 'PageIsHome #t 'IsRepoIndexerEnabled #f 'OpenGraphDescription (meta-text)) (page rq 200 "home"))))
+(def (meta-text) (setting "ui.meta.DESCRIPTION" "Forgejo is a self-hosted lightweight software forge. Easy to install and low maintenance, it just does the job."))
+(def (login-data! rq)
+  (put! rq 'Title (tr "sign_in") 'OAuth2Providers [] 'SignInLink "/user/login" 'PageIsSignIn #t 'PageIsLogin #t 'EnableInternalSignIn #t 'DisablePassword #f))
+(def (login rq)
+  (if (rq-user rq) (redirect "/") (begin (login-data! rq) (page rq 200 "user/auth/signin"))))
+(def (login! rq)
+  (let* ((f (form rq)) (name (string-trim (form-value f "user_name"))) (password (form-value f "password")) (to (cookie rq "redirect_to")))
+    (def (again key) (login-data! rq)
+      (put! rq 'user_name name 'Flash (new-object 'Flash 'ErrorMsg (tr key) 'SuccessMsg "" 'InfoMsg "" 'WarningMsg "")) (page rq 200 "user/auth/signin"))
+    (if (too-many-tries? name) (make-answer 429 '(("Content-Type" . "text/plain;charset=utf-8")) (string->utf8 "Too many wrong passwords. Try again in ten minutes.\n"))
+      (let (u (checked-user name password))
+        (cond
+         ((not u) (wrong-try! name) (again "form.username_password_incorrect"))
+         ((or (second-factor? u) (on? (hash-ref u 'must_change_password))) (plain 403 "This account needs a second factor or a new password, which this server can't ask for yet.\n"))
+         (else
+          (end-session! (rq-session rq))
+          (set-cookie! rq (session-cookie) (new-session! (hash-ref u 'id)) #f)
+          (when to (set-cookie! rq "redirect_to" "" 0))
+          (run! "UPDATE user SET last_login_unix = ? WHERE id = ?" (current-seconds) (hash-ref u 'id))
+          (redirect (let (to (and to (with-catch (lambda (_) #f) (lambda () (uri-decode to))))) (if (and to (own-path? to)) to "/")))))))))
+(def (logout! rq) (end-session! (rq-session rq)) (set-cookie! rq (session-cookie) "" 0) (redirect "/"))
+
+;;; Files
+
+(def types '(("js" . "text/javascript; charset=utf-8") ("css" . "text/css; charset=utf-8") ("svg" . "image/svg+xml") ("png" . "image/png") ("woff2" . "font/woff2") ("woff" . "font/woff") ("txt" . "text/plain; charset=utf-8") ("json" . "application/json") ("map" . "application/json") ("ttf" . "font/ttf") ("wasm" . "application/wasm") ("ico" . "image/x-icon") ("gif" . "image/gif") ("webp" . "image/webp")))
+(def (regular? path) (and (file-exists? path) (eq? (file-type path) 'regular)))
+(def (safe-names? names) (andmap (lambda (n) (and (not (member n '("" "." ".."))) (not (string-index n #\nul)) (not (string-index n #\/)))) names))
+(def (asset rq names)
+  (let (path (string-append (assets) "/public/assets/" (joined names "/")))
+    (if (and (safe-names? names) (regular? path))
+      (let* ((dot (pregexp-match "\\.([a-z0-9]+)$" path)) (type (and dot (assoc (cadr dot) types))))
+        (make-answer 200 (list (cons "Content-Type" (if type (cdr type) "application/octet-stream")) '("Cache-Control" . "private, max-age=21600") '("X-Content-Type-Options" . "nosniff")) (read-file-bytes path)))
+      (not-found rq))))
+(def (avatar rq name)
+  (let (path (string-append (data-path) "/avatars/" name))
+    (if (and (pregexp-match "^[0-9a-f-]+$" name) (regular? path))
+      (let* ((b (read-file-bytes path)) (n (u8vector-length b)) (type (cond ((and (> n 3) (= (u8vector-ref b 0) 137)) "image/png") ((and (> n 3) (= (u8vector-ref b 0) 255)) "image/jpeg") ((and (> n 3) (= (u8vector-ref b 0) 71)) "image/gif") ((and (> n 3) (= (u8vector-ref b 0) 82)) "image/webp") (else "application/octet-stream"))))
+        (make-answer 200 (list (cons "Content-Type" type) '("Cache-Control" . "private, max-age=21600") '("X-Content-Type-Options" . "nosniff")) b))
+      (not-found rq))))
+
+;;; Where a request goes
+
+(def (route rq)
+  (let ((names (rq-path rq)) (get? (member (rq-method rq) '("GET" "HEAD"))) (post? (equal? (rq-method rq) "POST")))
+    (match names
+      ([] (if get? (home rq) (not-found rq)))
+      (["user" "login"] (cond (get? (login rq)) (post? (login! rq)) (else (not-found rq))))
+      (["user" "logout"] (if post? (logout! rq) (not-found rq)))
+      (["api" "healthz"] (plain 200 "ok\n"))
+      (["assets" . rest] (asset rq rest))
+      (["avatars" name] (avatar rq name))
+      ([owner repo "info" "refs"] (git-request rq owner repo "info/refs"))
+      ([owner repo (? (cut member <> '("git-upload-pack" "git-receive-pack")) action)] (git-request rq owner repo action))
+      ([owner repo . rest] (if get? (repo-page rq owner repo (if (and (pair? rest) (equal? (last rest) "")) (take-off-last rest) rest)) (not-found rq)))
+      (else (not-found rq)))))
+(def (take-off-last l) (if (null? (cdr l)) [] (cons (car l) (take-off-last (cdr l)))))
+
+(def (path-names path)
+  (let loop ((i 1) (start 1) (out []))
+    (cond ((>= i (string-length path)) (let (names (reverse (if (< start (string-length path)) (cons (substring path start (string-length path)) out) out))) (map (lambda (n) (with-catch (lambda (_) n) (lambda () (uri-decode n)))) names)))
+          ((char=? (string-ref path i) #\/) (loop (+ i 1) (+ i 1) (cons (substring path start i) out)))
+          (else (loop (+ i 1) start out)))))
+
+(def (handle (req : Request) (res : ResponseHandler))
+  (let* ((start (milliseconds)) (token #f) (rq (make-rq req req.method (path-names req.url.path) (decoded-query req.url.query) req.headers #f #f (make-hash-table) #f []))
+         (a (with-catch
+             (lambda (e) (log-line "error: " req.method " " req.url.path ": " (call-with-output-string (cut display-exception e <>))) (plain 500 "Internal server error\n"))
+             (lambda ()
+               (let (token (cookie rq (session-cookie)))
+                 (set! (rq-session rq) token) (set! (rq-user rq) (session-user token)) (prepare! rq)
+                 (if (from-elsewhere? rq) (plain 403 "This request came from another site.\n") (route rq)))))))
+    (log-line req.method " " req.url.path " " (answer-status a) " " (- (milliseconds) start) "ms")
+    (if (procedure? (answer-body a)) ((answer-body a) req res)
+      (res.write! (status-code->status (answer-status a)) (append (rq-cookies rq) (answer-headers a)) (if (equal? req.method "HEAD") (u8vector) (answer-body a))))))
+
+(defstruct one-handler ((it :- RequestHandler)) final: #t)
+(implement ServerMux one-handler (request-handler (lambda (self req) self.it)))
+
+(def (main . args)
+  (load-settings! (getenv "FORGERBIL_CONFIG" "/etc/gitea/app.ini"))
+  (load-locale!)
+  (open-database! (setting "database.PATH" (string-append (data-path) "/forgejo.db")))
+  (let ((address (getenv "FORGERBIL_LISTEN" "inet4:127.0.0.1:3018")) (log (console-log-sink)))
+    (using (log : LogSink) (log.set-level! WARN))
+    (using (server (new-http-server (ServerConfig listen: [address] log: log max-request-line: 16384 max-headers: 65536 mux: (ServerMux (make-one-handler (new-closure-handler handle))))) : Server)
+      (server.start!)
+      (log-line "forgerbil: listening on " address)
+      (thread-sleep! +inf.0))))

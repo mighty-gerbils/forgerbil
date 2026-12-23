@@ -1,0 +1,71 @@
+;;; activity.ss: what happened, as the dashboard shows it (models/activities): the feed and the heatmap.
+(import :std/string/misc :std/encoding/json :std/text/pregexp "../template/value" "settings" "locale" "helpers" "db" "model" "page" "web")
+(export dashboard)
+
+(def kinds
+  '#("" "create_repo" "rename_repo" "star_repo" "watch_repo" "commit_repo" "create_issue" "create_pull_request" "transfer_repo" "push_tag" "comment_issue" "merge_pull_request" "close_issue" "reopen_issue" "close_pull_request"
+     "reopen_pull_request" "delete_tag" "delete_branch" "mirror_sync_push" "mirror_sync_create" "mirror_sync_delete" "approve_pull_request" "reject_pull_request" "comment_pull" "publish_release" "pull_review_dismissed"
+     "pull_request_ready_for_review" "auto_merge_pull_request"))
+(def (kind n) (if (< 0 n (vector-length kinds)) (vector-ref kinds n) (string-append "action-" (number->string n))))
+(def (icon-of kind)
+  (cond
+   ((member kind '("create_repo" "transfer_repo" "rename_repo")) "repo") ((equal? kind "commit_repo") "git-commit") ((equal? kind "delete_branch") "git-branch")
+   ((member kind '("merge_pull_request" "auto_merge_pull_request")) "git-merge") ((equal? kind "create_pull_request") "git-pull-request") ((equal? kind "close_pull_request") "git-pull-request-closed")
+   ((equal? kind "create_issue") "issue-opened") ((equal? kind "close_issue") "issue-closed") ((member kind '("reopen_issue" "reopen_pull_request")) "issue-reopened")
+   ((member kind '("comment_issue" "comment_pull")) "comment-discussion") ((member kind '("mirror_sync_push" "mirror_sync_create" "mirror_sync_delete")) "mirror") ((equal? kind "approve_pull_request") "check")
+   ((equal? kind "reject_pull_request") "file-diff") ((member kind '("publish_release" "push_tag" "delete_tag")) "tag") ((equal? kind "pull_review_dismissed") "x") (else "question")))
+(define-helper! "ActionIcon" (lambda (o) (icon-of (field o 'String []))))
+(define-helper! "ActionContent2Commits" (lambda (ctx a) (pushed (field a 'Content []))))
+
+(def (starts? s p) (string-prefix? p s))
+(def (after s p) (if (starts? s p) (substring s (string-length p) (string-length s)) s))
+(def (ref-link link ref)
+  (cond ((starts? ref "refs/heads/") (string-append link "/src/branch/" (path-escape-segments (after ref "refs/heads/")))) ((starts? ref "refs/tags/") (string-append link "/src/tag/" (path-escape-segments (after ref "refs/tags/")))) (else link)))
+
+(def (parsed content) (with-catch (lambda (_) #f) (lambda () (string->json content (JSONReadOptions object-as-hash: #t)))))
+(def (infos content)
+  (or (and (starts? content "[") (string-suffix? "]" content) (let (l (parsed content)) (and (list? l) (andmap string? l) l)))
+      (let (m (pregexp-match "^([^|]*)(?:\\|([^|]*)(?:\\|(.*))?)?$" content)) (if m (map (lambda (s) (or s "")) (cdr m)) [content "" ""]))))
+
+(def (get t k default) (let (v (and (hash-table? t) (or (hash-get t k) (hash-get t (symbol->string k))))) (if (or (not v) (void? v)) default v)))
+(def (pushed content)
+  (let* ((p (or (parsed content) (make-hash-table))) (commits (get p 'Commits [])) (head (get p 'HeadCommit #f)))
+    (new-object 'PushCommits 'Commits (map push-commit commits) 'Len (get p 'Len 0) 'CompareURL (get p 'CompareURL "")
+      'AvatarLink (lambda (ctx email) (let (u (row "SELECT u.* FROM user u JOIN email_address e ON e.uid = u.id WHERE e.lower_email = ?" (string-downcase email))) (if u (avatar-link u 56) "/assets/img/avatar_default.png"))))))
+(def (push-commit c)
+  (new-object 'PushCommit 'Sha1 (get c 'Sha1 "") 'Message (get c 'Message "") 'AuthorEmail (get c 'AuthorEmail "") 'AuthorName (get c 'AuthorName "") 'Signature (void) 'Verification (void)))
+
+(def (action-object a)
+  (let* ((of (cut hash-ref a <>)) (u (or (user-by-id (of 'act_user_id)) (hash (id -1) (name "Ghost") (lower_name "ghost") (full_name "") (avatar "") (type 0) (visibility 0) (is_admin 0) (is_active 1) (theme "") (email "") (num_repos 0) (allow_create_organization 0) (enable_repo_unit_hints 0) (keep_email_private 1))))
+         (repo (row "SELECT * FROM repository WHERE id = ?" (of 'repo_id))) (link (repo-link repo)) (ref (text (of 'ref_name))) (content (text (of 'content))) (issue-title (lambda _ (or (value "SELECT name FROM issue WHERE repo_id = ? AND \"index\" = ?" (of 'repo_id) (or (string->number (car (infos content))) 0)) "<Issue not found>"))))
+    (new-object 'Action 'ID (of 'id) 'ActUser (user-object u) 'Content content 'GetContent content 'GetActUserName (lambda _ (hash-ref u 'name)) 'ShortActUserName (lambda _ (ellipsis (hash-ref u 'name) 20))
+      'GetActDisplayName (lambda _ (ellipsis (display-name u) 20)) 'GetActDisplayNameTitle (lambda _ (text (hash-ref u 'full_name)))
+      'GetOpType (let (k (kind (of 'op_type))) (new-object 'ActionType 'String k 'InActions (lambda names (and (member k names) #t))))
+      'GetRepoLink (lambda _ link) 'ShortRepoPath (lambda _ (string-append (ellipsis (hash-ref repo 'owner_name) 20) "/" (ellipsis (hash-ref repo 'name) 33))) 'GetRefLink (lambda _ (ref-link link ref))
+      'GetBranch (after ref "refs/heads/") 'GetTag (after ref "refs/tags/") 'GetIssueInfos (infos content) 'GetIssueTitle issue-title 'GetCommentLink (lambda _ (string-append link "/issues/" (car (infos content)) (if (> (or (of 'comment_id) 0) 0) (string-append "#issuecomment-" (number->string (of 'comment_id))) "")))
+      'GetCreate (of 'created_unix) 'Repo (new-object 'Repository 'ComposeMetas (lambda _ (void))))))
+
+;; the feed of the signed-in user: what they did or watch, in repositories they may still read
+(def (feed-of u condition . values*)
+  (let-values (((readable who) (readable-condition u)))
+    (values (string-append " FROM action JOIN repository ON repository.id = action.repo_id WHERE action.user_id = ? AND " readable
+                           (if (on? (hash-ref u 'is_admin)) "" " AND (action.act_user_id = ? OR action.act_user_id IN (SELECT id FROM user WHERE keep_activity_private = 0 AND visibility IN (0, 1)) OR action.act_user_id IN (SELECT org_id FROM team_user WHERE uid = ?))") condition)
+            (append [(hash-ref u 'id)] who (if (on? (hash-ref u 'is_admin)) [] [(hash-ref u 'id) (hash-ref u 'id)]) values*))))
+
+(def (day-start s) (and (pregexp-match "^\\d{4}-\\d{2}-\\d{2}$" s) (value "SELECT CAST(strftime('%s', ?) AS INTEGER)" s)))
+(def (dashboard rq)
+  (let* ((u (rq-user rq)) (id (hash-ref u 'id)) (me (hash-ref (rq-data rq) 'SignedUser)) (number (max 1 (or (string->number (query rq "page")) 1))) (number (if (exact-integer? number) number 1)) (date (query rq "date")) (day (day-start date)) (size (string->number (setting "ui.FEED_PAGING_NUM" "20")))
+         (orgs (map user-object (rows "SELECT * FROM user WHERE type = 1 AND id IN (SELECT org_id FROM org_user WHERE uid = ?) ORDER BY lower_name" id))))
+    (put! rq 'ContextUser me 'Orgs (map (lambda (o) (hash-put! (object-fields o) 'OrganisationLink (string-append "/org/" (path-escape (field o 'Name [])))) (hash-put! (object-fields o) 'UploadedAvatarLink (lambda (size) (field o 'AvatarLinkWithSize [(void) size]))) o) orgs)
+      'UserOrgsCount (length orgs) 'Title (string-append (display-name u) " - " (tr-text "dashboard")) 'PageIsDashboard #t 'PageIsNews #t 'MirrorsEnabled (setting-on? "mirror.ENABLED" #t) 'UsersPageIsDisabled (setting-on? "service.explore.DISABLE_USERS_PAGE" #f)
+      'OrganizationsPageIsDisabled (setting-on? "service.explore.DISABLE_ORGANIZATIONS_PAGE" #f) 'Date date)
+    (hash-put! (rq-page-data rq) 'dashboardRepoList (go-map 'searchLimit (string->number (setting "ui.user.REPO_PAGING_NUM" "15")) 'uid id))
+    (when (setting-on? "service.ENABLE_USER_HEATMAP" #t)
+      (let-values (((from given) (feed-of u " AND action.act_user_id = ? AND action.created_unix >= ?" id (- (current-seconds) 32054400))))
+        (let (l (apply rows (string-append "SELECT action.created_unix / 900 * 900 AS at, count(action.user_id) AS n" from " GROUP BY at ORDER BY at") given))
+          (put! rq 'HeatmapData (map (lambda (r) (vector "timestamp" (hash-ref r 'at) "contributions" (hash-ref r 'n))) l) 'HeatmapTotalContributions (apply + (map (cut hash-ref <> 'n) l))))))
+    (let-values (((from given) (if day (feed-of u " AND action.created_unix >= ? AND action.created_unix <= ?" day (+ day 86399)) (feed-of u ""))))
+      (let (count (apply value (string-append "SELECT count(*)" from) given))
+        (put! rq 'Feeds (map action-object (apply rows (string-append "SELECT action.*" from " ORDER BY action.created_unix DESC LIMIT ? OFFSET ?") (append given [size (* size (- number 1))])))
+          'Page (pagination count size number 5 (string-append "date=" (query-escape date))))))
+    (page rq 200 "user/dashboard/dashboard")))

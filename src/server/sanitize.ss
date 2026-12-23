@@ -1,0 +1,105 @@
+;;; sanitize.ss: HTML someone else wrote, as Forgejo lets it onto a page (modules/markup/sanitizer.go and bluemonday's UGCPolicy).
+;;; The text is parsed as a browser parses it. Only elements and attributes named here are written again, all text escaped:
+;;; nothing of the original markup is ever copied.
+(import :std/text/markup/xml :std/text/markup/html :std/text/pregexp :std/string/misc)
+(export sanitize sanitize-nodes parse-html plain-element? local-name escape-text)
+
+(def (parse-html text) (read-html-fragment text scripting?: #t))
+(def (sanitize text) (sanitize-nodes (parse-html text)))
+(def (sanitize-nodes nodes) (call-with-output-string (lambda (out) (for-each (cut write-node <> out) nodes))))
+
+(def (set-of . names) (let (t (make-hash-table-string)) (for-each (lambda (n) (hash-put! t n #t)) names) t))
+(def (words s) (string-split s #\space))
+(def (has? t k) (hash-get t k))
+
+(def elements
+  (apply set-of (words "a abbr acronym article aside b bdi bdo blockquote br button caption center-is-not cite code col colgroup dd del details dfn div dl dt em figcaption figure h1 h2 h3 h4 h5 h6 h7 h8 hgroup hr i img input ins kbd label li mark meter ol p pre progress q rp rt ruby s samp section small span strike strong sub summary sup table tbody td tfoot th thead time tr tt u ul var video wbr svg path")))
+(def dropped (apply set-of (words "script style iframe object embed noscript noembed noframes frame frameset template applet"))) ; with what's in them
+(def childless (apply set-of (words "br hr img input wbr col")))
+(def needs-attributes (set-of "a" "img" "span" "video" "input" "svg"))
+
+;; for these elements, these attributes, whatever they say
+(def general-elements
+  (apply set-of (words "h1 h2 h3 h4 h5 h6 h7 h8 br b i strong em a pre code img tt div ins del sup sub p ol ul table thead tbody tfoot blockquote label dl dt dd kbd q samp var hr ruby rt rp li tr td th s strike summary details caption figure figcaption abbr bdo cite dfn mark small span time video wbr")))
+(def general-attributes
+  (apply set-of (words "abbr accept accept-charset accesskey align alt aria-describedby aria-hidden aria-label aria-labelledby axis border cellpadding cellspacing char charoff charset checked clear cols colspan color compact coords datetime dir disabled enctype for frame headers height hreflang hspace ismap label lang maxlength media method multiple name nohref noshade nowrap open prompt readonly rel rev rows rowspan rules scope selected shape size span start summary tabindex target title type usemap valign value vspace width itemprop")))
+
+;; element, attribute, what the value has to be
+(def (rule element attribute pattern) (cons (string-append element " " attribute) (pregexp pattern)))
+(def rules
+  (let (t (make-hash-table-string))
+    (for-each
+     (lambda (r) (hash-update! t (car r) (cut cons (cdr r) <>) []))
+     (list
+      (rule "pre" "class" "^code-block( is-loading)?$") (rule "p" "class" "^attention-title$") (rule "blockquote" "class" "^attention-header attention-\\w+$") (rule "strong" "class" "^attention-\\w+$")
+      (rule "svg" "class" "^svg octicon-[\\w-]+$") (rule "svg" "viewbox" "^[0-9 .]+$") (rule "svg" "width" "^\\d+$") (rule "svg" "height" "^\\d+$") (rule "svg" "aria-hidden" "^true$") (rule "path" "d" "^[-0-9A-Za-z., ]+$") (rule "path" "fill-rule" "^\\w+$")
+      (rule "code" "class" "^(chroma )?language-[\\w-]+( display)?( is-loading)?$") (rule "code" "class" "^code-inner$")
+      (rule "input" "type" "^checkbox$") (rule "input" "checked" "^(checked)?$") (rule "input" "disabled" "^(disabled)?$") (rule "input" "data-source-position" "^\\d+$") (rule "button" "type" "^button$") (rule "button" "title" "")
+      (rule "a" "class" "^(ref-issue( ref-external-issue)?|mention|muted|text black)$") (rule "li" "class" "^(task-list-item|unchecked|checked|indeterminate)$") (rule "i" "class" "^icon(\\s+[A-Za-z0-9_-]+)+$") (rule "img" "class" "^emoji$") (rule "img" "loading" "^lazy$")
+      (rule "span" "class" "^(icon(\\s+[A-Za-z0-9_-]+)+|emoji|language-math display|language-math inline|[a-z][a-z0-9]{0,2}|color-preview|text grey|ambiguous-code-point)$") (rule "span" "data-alias" "^[a-zA-Z0-9_+-]+$") (rule "span" "data-tooltip-content" "") (rule "span" "data-line-number" "^[0-9]+$")
+      (rule "video" "autoplay" "") (rule "video" "controls" "") (rule "div" "itemscope" "") (rule "div" "itemtype" "")))
+    t))
+(def (matches-rule? element attribute value) (ormap (lambda (p) (pregexp-match p value)) (hash-ref rules (string-append element " " attribute) [])))
+
+;; an address: any scheme but the three that run or carry something themselves
+(def (safe-address v)
+  (let (v (string-trim v))
+    (and (not (string=? v "")) (andmap (lambda (c) (and (char>? c #\space) (not (char=? c #\delete)))) (string->list (pregexp-replace* " " v "")))
+         (let (m (pregexp-match "^([^/?#]*?):" v))
+           (or (not m) (and (pregexp-match "^[A-Za-z][A-Za-z0-9+.-]*$" (cadr m)) (not (member (string-downcase (cadr m)) '("javascript" "vbscript" "data"))))))
+         (pregexp-replace* " " v "%20"))))
+
+;; of a style, a plain colour
+(def (safe-style v)
+  (let (kept (filter given (map (lambda (part) (let (m (pregexp-match "^\\s*(color|background-color)\\s*:\\s*(#[0-9A-Fa-f]{3,8}|[A-Za-z]{1,30}|(?:rgb|rgba|hsl|hsla)\\([0-9., %]{1,60}\\))\\s*$" part)) (and m (string-append (cadr m) ": " (caddr m))))) (string-split v #\;))))
+    (and (pair? kept) (let loop ((l (cdr kept)) (s (car kept))) (if (null? l) s (loop (cdr l) (string-append s "; " (car l))))))))
+(def (given v) v)
+
+(def (kept-value element name value)
+  (cond
+   ((member name '("href" "src" "cite"))
+    (and (member (string-append element " " name) '("a href" "img src" "video src" "blockquote cite" "q cite" "del cite" "ins cite")) (safe-address value)))
+   ((string=? name "id") (and (not (member element '("svg" "path" "input"))) (pregexp-match "^[^\\s\"'<>`&]+$" value) value))
+   ((string=? name "style") (and (member element '("span" "p" "th" "td")) (safe-style value)))
+   ((and (has? general-attributes name) (has? general-elements element)) value)
+   ((matches-rule? element name value) value)
+   (else #f)))
+
+(def (plain-element? n) (XMLElement? n))
+(def (local-name n) (XMLName-local (XMLElement-name n)))
+(def (space n) (XMLName-uri (XMLElement-name n)))
+(def html-space "http://www.w3.org/1999/xhtml")
+
+(def (write-node n out)
+  (cond
+   ((XMLText? n) (escape-text (XMLText-data n) out))
+   ((XMLElement? n)
+    (let* ((name (string-downcase (local-name n))) (foreign? (not (member (space n) (list "" html-space)))))
+      (cond
+       ((has? dropped name) #!void)
+       ((or (not (has? elements name)) (and foreign? (not (member name '("svg" "path")))) (and (not foreign?) (member name '("svg" "path")))) (write-children n out))
+       (else
+        (let* ((attributes (kept-attributes n name)))
+          (if (and (null? attributes) (has? needs-attributes name)) (write-children n out)
+            (begin
+              (write-char #\< out) (display name out)
+              (for-each (lambda (a) (write-char #\space out) (display (car a) out) (display "=\"" out) (escape-text (cdr a) out) (write-char #\" out)) attributes)
+              (write-char #\> out)
+              (unless (has? childless name)
+                (when (and (string=? name "pre") (pair? (XMLElement-children n)) (XMLText? (car (XMLElement-children n))) (string-prefix? "\n" (XMLText-data (car (XMLElement-children n))))) (newline out))
+                (write-children n out)
+                (display "</" out) (display name out) (write-char #\> out)))))))))
+   (else #!void)))                          ; comments and the rest
+(def (write-children n out) (for-each (cut write-node <> out) (XMLElement-children n)))
+
+(def (kept-attributes n element)
+  (let* ((l (filter given (map (lambda (a) (let* ((name (string-downcase (XMLName-local (XMLAttribute-name a)))) (v (and (string=? (XMLName-uri (XMLAttribute-name a)) "") (kept-value element name (XMLAttribute-value a))))) (and v (cons name v)))) (XMLElement-attributes n)))))
+    (if (and (string=? element "a") (assoc "href" l))
+      (append (filter (lambda (a) (not (string=? (car a) "rel"))) l)
+              (list (cons "rel" (if (assoc "target" l) "nofollow noopener" "nofollow"))))
+      l)))
+
+(def (escape-text s (out #f))
+  (if out
+    (string-for-each (lambda (c) (case c ((#\&) (display "&amp;" out)) ((#\<) (display "&lt;" out)) ((#\>) (display "&gt;" out)) ((#\") (display "&#34;" out)) ((#\') (display "&#39;" out)) ((#\nul) #!void) (else (write-char c out)))) s)
+    (call-with-output-string (cut escape-text s <>))))

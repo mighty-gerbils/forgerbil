@@ -1,0 +1,129 @@
+;;; web.ss: a request, its session, and a page as an answer.
+(import :std/error :std/io :std/net/http/server :std/net/uri :std/net/address :std/string/misc :std/encoding/hex :std/encoding/base64 (only-in :std/crypto/random random-bytes)
+        "../template/value" "../template/render" "settings" "locale" "helpers" "db" "model" "password")
+(export #t)
+
+(defstruct rq (raw method path query headers session user data page-data cookies) final: #t)
+(defstruct answer (status headers body) final: #t)   ; body: bytes, or a procedure given the raw request and response
+
+(defstatus-code (429 "Too Many Requests"))
+(def (header rq name) (let (h (find (lambda (h) (string-ci=? (car h) name)) (rq-headers rq))) (and h (cdr h))))
+(def (string-ci=? a b) (string=? (string-downcase a) (string-downcase b)))
+(def (cookie rq name)
+  (let (h (header rq "Cookie"))
+    (and h (ormap (lambda (part) (let* ((part (string-trim part)) (i (string-index part #\=))) (and i (string=? (substring part 0 i) name) (substring part (+ i 1) (string-length part))))) (string-split h #\;)))))
+(def (query rq name) (let (p (assoc name (rq-query rq))) (if p (or (cdr p) "") "")))
+(def (decoded-query q) (if q (with-catch (lambda (_) []) (lambda () (form-url-decode q))) []))
+
+(def (read-body rq limit)
+  (using (req (rq-raw rq) : Request)
+    (let loop ((chunks []) (size 0))
+      (let* ((chunk (make-u8vector 65536)) (n (req.body.read chunk 0 65536 0)))
+        (cond ((zero? n) (apply u8vector-append (reverse chunks)))
+              ((> (+ size n) limit) (error "the request is too large"))
+              (else (loop (cons (subu8vector chunk 0 n) chunks) (+ size n))))))))
+(def (form rq) (decoded-query (utf8->string (read-body rq 1048576))))
+(def (form-value form name) (let (p (assoc name form)) (if p (or (cdr p) "") "")))
+
+;;; Sessions: in memory, as Forgejo's default. token => (user id . when it was last used)
+
+(def sessions (make-hash-table-string))
+(def session-lock (make-mutex 'sessions))
+(def (session-life) (string->number (setting "session.SESSION_LIFE_TIME" "86400")))
+(def (session-user token)
+  (let (id (and token (with-lock session-lock
+                        (lambda ()
+                          (let (s (hash-get sessions token))
+                            (cond ((not s) #f) ((> (- (current-seconds) (cdr s)) (session-life)) (hash-remove! sessions token) #f)
+                                  (else (hash-put! sessions token (cons (car s) (current-seconds))) (car s))))))))
+    (let (u (and id (user-by-id id)))
+      (and u (on? (hash-ref u 'is_active)) (not (on? (hash-ref u 'prohibit_login))) u))))
+(def (new-session! id)
+  (let (token (hex-encode (random-bytes 16)))
+    (with-lock session-lock
+      (lambda ()
+        (hash-for-each (lambda (t s) (when (> (- (current-seconds) (cdr s)) (session-life)) (hash-remove! sessions t))) (hash-copy sessions))
+        (hash-put! sessions token (cons id (current-seconds)))))
+    token))
+(def (end-session! token) (when token (with-lock session-lock (lambda () (hash-remove! sessions token)))))
+(def (session-cookie) (setting "session.COOKIE_NAME" "session"))
+(def (set-cookie! rq name value age)
+  (set! (rq-cookies rq)
+    (cons (cons "Set-Cookie" (string-append name "=" value "; Path=/" (if age (string-append "; Max-Age=" (number->string age)) "") "; HttpOnly" (if (https?) "; Secure" "") "; SameSite=Lax")) (rq-cookies rq))))
+
+;; a name and a password, or #f. A second factor isn't ported: such an account can't sign in here.
+(def (checked-user name password)
+  (let* ((u (if (string-index name #\@) (row "SELECT u.* FROM user u JOIN email_address e ON e.uid = u.id WHERE e.lower_email = ? AND e.is_activated = 1" (string-downcase name)) (user-by-name name))))
+    (cond
+     ((not (and u (eqv? (hash-ref u 'type) 0) (memv (hash-ref u 'login_type) '(0 1 #f)))) (password-matches? password "pbkdf2$320000$50" "" "00000000") #f)
+     ((not (password-matches? password (hash-ref u 'passwd_hash_algo) (hash-ref u 'passwd) (hash-ref u 'salt))) #f)
+     ((not (and (on? (hash-ref u 'is_active)) (not (on? (hash-ref u 'prohibit_login))))) #f)
+     (else u))))
+(def (second-factor? u)
+  (or (value "SELECT count(*) FROM two_factor WHERE uid = ? HAVING count(*) > 0" (hash-ref u 'id)) (value "SELECT count(*) FROM webauthn_credential WHERE user_id = ? HAVING count(*) > 0" (hash-ref u 'id))))
+
+;; so many wrong passwords from one name in ten minutes, and it has to wait
+(def tries (make-hash-table-string))
+(def (too-many-tries? name)
+  (let (t (filter (lambda (at) (< (- (current-seconds) at) 600)) (hash-ref tries (string-downcase name) []))) (hash-put! tries (string-downcase name) t) (>= (length t) 10)))
+(def (wrong-try! name) (hash-update! tries (string-downcase name) (cut cons (current-seconds) <>) []))
+
+(def (basic-user rq)
+  (let (h (header rq "Authorization"))
+    (and h (string-prefix? "Basic " h)
+         (let* ((s (with-catch (lambda (_) "") (lambda () (utf8->string (base64-decode (substring h 6 (string-length h))))))) (i (string-index s #\:)))
+           (and i (let ((name (substring s 0 i)) (password (substring s (+ i 1) (string-length s))))
+                    (and (not (too-many-tries? name))
+                         (let (u (checked-user name password))
+                           (cond ((not u) (wrong-try! name) #f) ((second-factor? u) #f) (else u))))))))))
+
+;;; Pages
+
+(def (put! rq . pairs) (let loop ((p pairs)) (unless (null? p) (hash-put! (rq-data rq) (car p) (cadr p)) (loop (cddr p)))))
+
+(def (current-url rq) (using (req (rq-raw rq) : Request) (string-append req.url.path (if req.url.query (string-append "?" req.url.query) ""))))
+(def (prepare! rq)
+  (let ((u (rq-user rq)) (page (go-map 'PLURAL_RULE_LANG 0 'PLURAL_RULE_FALLBACK 0 'PLURALSTRINGS_FALLBACK (go-map) 'DATETIMESTRINGS (go-map 'FUTURE (tr-text "relativetime.future") 'NOW (tr-text "relativetime.now")))) (plurals (go-map)))
+    (for-each (lambda (k) (hash-put! plurals (string->symbol k) (field locale 'TrPluralStringAllForms [k])))
+              '("relativetime.mins" "relativetime.hours" "relativetime.days" "relativetime.weeks" "relativetime.months" "relativetime.years" "relativetime.duration.secs" "relativetime.duration.mins"
+                "relativetime.duration.hours" "relativetime.duration.days" "relativetime.duration.weeks" "relativetime.duration.months" "relativetime.duration.years"))
+    (hash-put! page 'PLURALSTRINGS_LANG plurals)
+    (for-each (lambda (k) (when (field locale 'HasKey [k]) (hash-put! (hash-ref page 'DATETIMESTRINGS) (string->symbol k) (tr-text k)))) '("relativetime.1day" "relativetime.1week" "relativetime.1month" "relativetime.1year"))
+    (set! (rq-page-data rq) page)
+    (put! rq 'IsLandingPageOrganizations #f 'ShowRegistrationButton (setting-on? "service.SHOW_REGISTRATION_BUTTON" (not (setting-on? "service.DISABLE_REGISTRATION" #f))) 'ShowMilestonesDashboardPage #t
+      'ShowFooterVersion (setting-on? "other.SHOW_FOOTER_VERSION" #t) 'DisableDownloadSourceArchives #f 'EnableSwagger (setting-on? "api.ENABLE_SWAGGER" #t) 'EnableOpenIDSignIn #f 'RunModeIsProd #t
+      'PageStartTime (milliseconds) 'Context (new-object 'Context) 'CurrentURL (current-url rq) 'Link (link rq) 'PageData page 'DisableMigrations #f 'DisableStars #f 'DisableForks #f 'EnableActions #t 'EnableFederation #f
+      'UnitWikiGlobalDisabled #f 'UnitIssuesGlobalDisabled #f 'UnitPullsGlobalDisabled #f 'UnitProjectsGlobalDisabled #f 'UnitActionsGlobalDisabled #f 'AllLangs all-languages
+      'IsSigned (and u #t) 'SignedUserID (if u (hash-ref u 'id) 0) 'IsAdmin (and u (on? (hash-ref u 'is_admin)))
+      'NotificationUnreadCount (make-func (lambda () (if u (value "SELECT count(*) FROM notification WHERE user_id = ? AND status = 1" (hash-ref u 'id)) 0))))
+    (when u (put! rq 'SignedUser (user-object u)))))
+(def (link rq) (let (p (using (req (rq-raw rq) : Request) req.url.path)) (if (string-suffix? "/" p) (substring p 0 (- (string-length p) 1)) p)))
+
+(def show-missing? (getenv "FORGERBIL_MISSING" #f))
+(def log-lock (make-mutex 'log))
+(def (log-line . parts) (with-lock log-lock (lambda () (for-each display parts) (newline) (force-output))))
+
+(def (page rq status name)
+  (let ((missing (make-hash-table)) (start (milliseconds)))
+    (put! rq 'TemplateLoadTimes (make-func (lambda () (since start))))
+    (let (text (parameterize ((current-missing (if show-missing? (lambda (type name) (hash-put! missing (cons type name) #t)) void)))
+                 (render templates name (rq-data rq) (new-object 'TemplateContext 'Locale locale 'AvatarUtils avatar-utils 'Data (rq-data rq)))))
+      (when show-missing? (hash-for-each (lambda (k _) (log-line "missing: " name " " (or (car k) "") "." (cdr k))) missing))
+      (make-answer status '(("Content-Type" . "text/html; charset=utf-8") ("Cache-Control" . "max-age=0, private, must-revalidate") ("X-Frame-Options" . "SAMEORIGIN")) (string->utf8 text)))))
+(def (plain status text) (make-answer status '(("Content-Type" . "text/plain;charset=utf-8") ("X-Content-Type-Options" . "nosniff")) (string->utf8 text)))
+(def (redirect to) (make-answer 303 (list (cons "Location" to) '("Cache-Control" . "max-age=0, private, must-revalidate") '("X-Frame-Options" . "SAMEORIGIN")) (u8vector)))
+(def (not-found rq)
+  (if (text-at (or (header rq "Accept") "") "text/html")
+    (begin (put! rq 'IsRepo (and (hash-get (rq-data rq) 'Repository) #t) 'Title (tr-text "error.not_found.title")) (page rq 404 "status/404"))
+    (plain 404 "Not found.\n")))
+
+;; only to a path of this site: "/x", never "//x" or "/\x"
+(def (own-path? s) (and (> (string-length s) 0) (char=? (string-ref s 0) #\/) (not (and (> (string-length s) 1) (memv (string-ref s 1) '(#\/ #\\)))) (not (string-index s #\newline)) (not (string-index s #\return))))
+
+;; a form sent from another site (Forgejo looks at the same headers)
+(def (from-elsewhere? rq)
+  (and (not (member (rq-method rq) '("GET" "HEAD" "OPTIONS")))
+       (let ((site (header rq "Sec-Fetch-Site")) (origin (header rq "Origin")))
+         (cond (site (not (member site '("same-origin" "none"))))
+               (origin (not (let (host (header rq "Host")) (or (equal? origin (string-append "http://" (or host ""))) (equal? origin (string-append "https://" (or host "")))))))
+               (else #f)))))

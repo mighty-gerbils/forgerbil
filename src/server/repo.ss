@@ -1,0 +1,227 @@
+;;; repo.ss: a repository's code pages, and git over HTTP.
+(import :std/error :std/io :std/net/http/server :std/string/misc :std/encoding/zlib :std/crypto/digest :std/text/pregexp
+        "../template/value" "settings" "locale" "helpers" "db" "model" "git" "web" "language" "markup" "odd")
+(export repo-page git-request)
+
+;; owner, repository and access for a path's first two names; found gets them, else the page isn't there
+(def (with-repo rq owner-name repo-name found)
+  (let* ((owner (user-by-name owner-name)) (repo (and owner (repo-by-name owner repo-name))) (mode (if repo (access-mode (rq-user rq) owner repo) 0)))
+    (if (> mode 0) (found owner repo mode) (not-found rq))))
+
+(def (assign-repo! rq owner repo mode)
+  (let* ((units (repo-units repo)) (o (repo-object repo owner units)) (link (repo-link repo)) (id (hash-ref repo 'id)) (u (rq-user rq)) (can (lambda (unit) (and (>= mode 2) (memv unit units) #t))) (full (field o 'FullName [])) (about (field o 'Description [])))
+    (for-each (lambda (t) (put! rq (string->symbol (string-append "UnitType" (symbol->string (car t)))) (cdr t))) unit-types)
+    (put! rq 'ContextUser (field o 'Owner []) 'Username (hash-ref owner 'name) 'HasAccess #t 'Permission (permission-object mode units) 'RepoName (hash-ref repo 'name) 'IsEmptyRepo (on? (hash-ref repo 'is_empty))
+      'RepoLink link 'RepoRelPath full 'EnableFeed #t 'FeedURL link 'NumTags (value "SELECT count(*) FROM release WHERE repo_id = ? AND sha1 <> ''" id)
+      'NumReleases (value "SELECT count(*) FROM release WHERE repo_id = ? AND is_tag = 0 AND (is_draft = 0 OR ? = 1)" id (if (can 4) 1 0)) 'NumPackages (value "SELECT count(*) FROM package WHERE repo_id = ?" id)
+      'NumOpenActionRuns (value "SELECT count(*) FROM action_run WHERE repo_id = ? AND status IN (4, 5, 6, 7)" id) 'Title full 'Repository o 'Owner (field o 'Owner []) 'IsRepositoryOwner (>= mode 4) 'IsRepositoryAdmin (>= mode 3)
+      'RepoOwnerIsOrganization (eqv? (hash-ref owner 'type) 1) 'CanWriteCode (can 1) 'CanWriteIssues (can 2) 'CanWritePulls (can 3) 'CanWriteActions (can 10) 'IsModerationEnabled #f
+      'CanSignedUserFork (and u (not (eqv? (hash-ref u 'id) (hash-ref owner 'id)))) 'UserAndOrgForks [] 'ShowForkModal #f 'RepoCloneLink (field o 'CloneLink []) 'CloneButtonShowHTTPS #t
+      'CloneButtonShowSSH (and (not (setting-on? "server.DISABLE_SSH" #f)) (or u (setting-on? "server.SSH_EXPOSE_ANONYMOUS" #f)) #t) 'CloneButtonOriginLink (field o 'CloneLink []) 'RepoSearchEnabled #f
+      'OpenGraphTitle (hash-ref repo 'name) 'OpenGraphURL (field o 'HTMLURL []) 'OpenGraphType "object" 'OpenGraphDescription about 'OpenGraphImageURL (string-append (field o 'HTMLURL []) "/-/summary-card") 'OpenGraphImageWidth 1200 'OpenGraphImageHeight 600
+      'OpenGraphImageAltText (if (string=? about "") (tr "repo.summary_card_alt" full) (tr "og.repo.summary_card.alt_description" full about)) 'BranchName (field o 'DefaultBranch []) 'CodeSearchOptions ["exact" "union" "regexp"] 'CodeIndexerDisabled #t)
+    (when u
+      (put! rq 'IsStaringRepo (and (value "SELECT id FROM star WHERE uid = ? AND repo_id = ?" (hash-ref u 'id) id) #t)
+        'RepoWatchSelection (watching (row "SELECT * FROM watch WHERE user_id = ? AND repo_id = ?" (hash-ref u 'id) id))))
+    o))
+
+(def (watching w)
+  (let (of (lambda (k) (and w (on? (hash-ref w k)))))
+    (let ((issues (of 'watch_selection_issues)) (pulls (of 'watch_selection_pull_requests)) (releases (of 'watch_selection_releases)))
+      (new-object 'WatchSelection 'Issues issues 'PullRequests pulls 'Releases releases 'IsWatching (or issues pulls releases) 'IsFullyWatching (and issues pulls releases)))))
+
+;; "branch/a/b/c": the longest branch (or tag) that starts the path, and the rest. (values type name commit names) or type #f
+(def (resolve directory refs type rest)
+  (let try ((n (length rest)))
+    (if (zero? n) (values #f #f #f [])
+      (let* ((name (joined (take rest n) "/"))
+             (id (case type
+                   ((branch) (ref-commit refs (string-append "refs/heads/" name))) ((tag) (ref-commit refs (string-append "refs/tags/" name)))
+                   (else (and (= n 1) (pregexp-match "^[0-9a-f]{4,64}$" name) (commit-id directory name))))))
+        (if (and id (read-commit directory id)) (values type name id (list-tail rest n)) (try (- n 1)))))))
+(def (ref-commit refs name) (let (r (assoc name refs)) (and r (cdr r))))
+(def (take l n) (if (zero? n) [] (cons (car l) (take (cdr l) (- n 1)))))
+
+(def (repo-page rq owner-name repo-name rest)
+  (with-repo rq owner-name repo-name
+    (lambda (owner repo mode)
+      (let* ((o (assign-repo! rq owner repo mode)) (directory (repo-path repo)) (refs (all-refs directory)) (default (field o 'DefaultBranch [])) (home (ref-commit refs (string-append "refs/heads/" default))))
+        (cond
+         ((not (memv 1 (repo-units repo))) (not-found rq))
+         ((and (null? rest) (not home)) (put! rq 'PageIsViewCode #t 'RepositoryUploadEnabled (setting-on? "repository.upload.ENABLED" #t)) (page rq 200 "repo/empty"))
+         ((null? rest) (code-page rq repo o mode directory refs 'branch default home []))
+         ((and (equal? (car rest) "src") (pair? (cdr rest)) (member (cadr rest) '("branch" "tag" "commit")))
+          (let-values (((type name id names) (resolve directory refs (string->symbol (cadr rest)) (cddr rest))))
+            (if type (code-page rq repo o mode directory refs type name id names) (not-found rq))))
+         ((and (member (car rest) '("raw" "media")) (pair? (cdr rest)) (member (cadr rest) '("branch" "tag" "commit")))
+          (let-values (((type name id names) (resolve directory refs (string->symbol (cadr rest)) (cddr rest))))
+            (let (e (and type (pair? names) (entry-at directory id names)))
+              (if (and e (equal? (entry-type e) "blob")) (raw-file directory e) (not-found rq)))))
+         (else (not-found rq)))))))
+
+;; a file as it is: never as a type a browser would run
+(def (raw-file directory e)
+  (let* ((bytes (blob directory e)) (image (image-type (entry-name e))))
+    (make-answer 200 (list (cons "Content-Type" (cond ((text? bytes) "text/plain; charset=utf-8") (image image) (else "application/octet-stream"))) '("X-Content-Type-Options" . "nosniff")
+                           '("Content-Security-Policy" . "default-src 'none'; style-src 'unsafe-inline'; sandbox")) bytes)))
+(def (image-type name)
+  (let (m (pregexp-match "\\.(?i:(png|jpe?g|gif|webp))$" name)) (and m (cdr (assoc (string-downcase (cadr m)) '(("png" . "image/png") ("jpg" . "image/jpeg") ("jpeg" . "image/jpeg") ("gif" . "image/gif") ("webp" . "image/webp")))))))
+(def (text? bytes) (let (n (min 8000 (u8vector-length bytes))) (let loop ((i 0)) (or (= i n) (and (not (zero? (u8vector-ref bytes i))) (loop (+ i 1)))))))
+
+(def (signature name email time zone) (new-object 'Signature 'Name name 'Email email 'When (make-moment time zone)))
+(def (commit-object c)
+  (new-object 'Commit 'Message (lambda () (commit-message c)) 'CommitMessage (commit-message c) 'Summary (first-line (commit-message c)) 'Signature (void)
+    'Author (signature (commit-author-name c) (commit-author-email c) (commit-author-time c) (commit-author-zone c)) 'Committer (signature (commit-committer-name c) (commit-committer-email c) (commit-committer-time c) (commit-committer-zone c)) 'ParentCount (length (commit-parents c))))
+(def (first-line m) (let (i (string-index m #\newline)) (if i (substring m 0 i) m)))
+
+;; as people order names: numbers by size, letters whatever their case, and of two alike the small letter first
+(def (natural<? a b)
+  (let loop ((x (string->list a)) (y (string->list b)))
+    (cond ((and (null? x) (null? y)) (string>? a b)) ((null? y) #f) ((null? x) #t)
+          ((and (char<=? #\0 (car x) #\9) (char<=? #\0 (car y) #\9))
+           (let*-values (((m x) (digits-of x)) ((n y) (digits-of y))) (if (= m n) (loop x y) (< m n))))
+          (else (let ((m (char-downcase (car x))) (n (char-downcase (car y)))) (if (char=? m n) (loop (cdr x) (cdr y)) (char<? m n)))))))
+(def (digits-of l) (let loop ((l l) (n 0)) (if (and (pair? l) (char<=? #\0 (car l) #\9)) (loop (cdr l) (+ (* 10 n) (- (char->integer (car l)) 48))) (values n l))))
+
+(def (code-page rq repo o mode directory refs type name id names)
+  (let* ((commit (read-commit directory id)) (e (and (pair? names) (entry-at directory id names))) (kind (symbol->string type)) (sub (string-append kind "/" (path-escape-segments name)))
+         (branch-link (string-append (repo-link repo) "/src/" sub)) (path (joined names "/")) (about (field o 'Description []))
+         (paths (let loop ((n 1)) (if (> n (length names)) [] (cons (joined (take names n) "/") (loop (+ n 1)))))))
+    (put! rq 'PageIsViewCode #t 'RepositoryUploadEnabled #t 'Title (string-append (field o 'FullName []) (if (string=? about "") "" (string-append ": " about))) 'Topics (repo-topics repo) 'LanguageStats (language-stats (hash-ref repo 'id))
+      'IsViewBranch (eq? type 'branch) 'IsViewTag (eq? type 'tag) 'IsViewCommit (eq? type 'commit) 'CanCreateBranch (and (>= mode 2) (not (on? (hash-ref repo 'is_mirror))) (not (on? (hash-ref repo 'is_archived)))) 'BranchName (if (eq? type 'branch) name (field o 'DefaultBranch [])) 'RefName name 'TagName (if (eq? type 'tag) name "") 'BranchNameSubURL sub 'CommitID id 'TreePath path 'TreeNames names 'Paths paths
+      'BranchLink branch-link 'TreeLink (if (null? names) branch-link (string-append branch-link "/" (path-escape-segments path))) 'CommitsCount (commit-count directory id) 'BranchesCount (length (ref-names refs "refs/heads/"))
+      'Branches (ref-names refs "refs/heads/") 'Tags (ref-names refs "refs/tags/") 'CanCompareOrPull (and (field o 'AllowsPulls []) #t) 'BaseRepo o 'PullRequestCtx (new-object 'PullRequestCtx 'Allowed (can-propose? rq repo mode) 'SameRepo #t 'BaseRepo o 'HeadInfoSubURL (path-escape-segments (if (eq? type 'branch) name (field o 'DefaultBranch [])))) 'CanEditReadmeFile (and (eq? type 'branch) (>= mode 2) (field o 'CanEnableEditor []) (free-branch? repo name))
+      'OpenWithEditorApps (map (lambda (a) (go-map 'DisplayName (car a) 'OpenURL (cadr a) 'IconHTML (svg (caddr a) 16 "tw-mr-2")))
+                               '(("VS Code" "vscode://vscode.git/clone?url={url}" "gitea-open-with-vscode") ("VSCodium" "vscodium://vscode.git/clone?url={url}" "gitea-open-with-vscodium") ("Intellij IDEA" "jetbrains://idea/checkout/git?idea.required.plugins.id=Git4Idea&checkout.repo={url}" "gitea-open-with-jetbrains"))))
+    (when (pair? names) (put! rq 'HasParentPath #t) (when (> (length names) 1) (put! rq 'ParentPath (string-append "/" (joined (take names (- (length names) 1)) "/")))))
+    (cond
+     ((and (pair? names) (not e)) (not-found rq))
+     ((or (not e) (equal? (entry-type e) "tree")) (directory-page rq directory commit (if e (entry-id e) id) (if (null? names) "" (string-append path "/")) id))
+     ((equal? (entry-type e) "blob") (file-page rq directory e names))
+     (else (not-found rq)))))
+;; who may write to the code, or has a fork of it, can propose a pull request
+(def (can-propose? rq repo mode)
+  (or (>= mode 2) (and (rq-user rq) (value "SELECT id FROM repository WHERE owner_id = ? AND fork_id = ? LIMIT 1" (hash-ref (rq-user rq) 'id) (hash-ref repo 'id)) #t)))
+;; no rule protects it: the rules themselves aren't ported, so a repository with any counts as protected
+(def (free-branch? repo name) (zero? (value "SELECT count(*) FROM protected_branch WHERE repo_id = ?" (hash-ref repo 'id))))
+(def (repo-topics repo) (map (cut hash-ref <> 'name) (rows "SELECT t.name AS name, t.id AS id FROM topic t JOIN repo_topic r ON r.topic_id = t.id WHERE r.repo_id = ? ORDER BY t.repo_count DESC, t.id" (hash-ref repo 'id))))
+
+(def (latest! rq directory id)
+  (let (c (read-commit directory id))
+    (put! rq 'LatestCommit (known-commit id c) 'LatestCommitUser (or (author c) (void)) 'LatestCommitVerification (new-object 'Verification 'Verified #f 'Warning #f 'Reason "gpg.error.not_signed_commit") 'LatestCommitStatus (void) 'LatestCommitStatuses [])))
+(def (author c) (let (u (row "SELECT u.* FROM user u JOIN email_address e ON e.uid = u.id WHERE e.lower_email = ? AND e.is_activated = 1" (string-downcase (commit-author-email c)))) (and u (user-object u))))
+(def (known-commit id c) (let (o (commit-object c)) (hash-put! (object-fields o) 'ID (new-object 'ObjectID 'String id 'IsZero #f)) o))
+
+(def (entry-object e folder)
+  (new-object 'TreeEntry 'Name (entry-name e) 'IsDir (equal? (entry-type e) "tree") 'IsSubModule (equal? (entry-type e) "commit") 'IsSubmodule (equal? (entry-type e) "commit") 'IsLink (equal? (entry-mode e) "120000") 'IsExecutable (equal? (entry-mode e) "100755")
+    'ModeName (cond ((equal? (entry-mode e) "120000") "symlink") (else (entry-type e))) 'GetSubJumpablePathName (entry-name e) 'Size (or (entry-size e) 0)))
+
+(def (directory-page rq directory commit tree folder id)
+  (let* ((entries (list-tree directory tree)) (order (lambda (a b) (natural<? (entry-name a) (entry-name b)))) (folder? (lambda (e) (member (entry-type e) '("tree" "commit"))))
+         (entries (append (list-sort order (filter folder? entries)) (list-sort order (filter (lambda (e) (not (folder? e))) entries))))
+         (last (last-commits directory id folder (map entry-name entries))) (seen (make-hash-table-string))
+         (the-commit (lambda (cid) (if cid (or (hash-get seen cid) (let (o (known-commit cid (read-commit directory cid))) (hash-put! seen cid o) o)) (void))))
+         (newest (if (string=? folder "") id (last-change directory id folder)))
+         (readme (find (lambda (e) (and (equal? (entry-type e) "blob") (pregexp-match "^(?i:readme(\\.(md|txt|markdown))?)$" (entry-name e)))) entries)))
+    (latest! rq directory newest)
+    (unless (string=? folder "")
+      (put! rq 'HideRepoInfo #t 'Title (tr "repo.file.title" (string-append (field (hash-ref (rq-data rq) 'Repository) 'Name []) "/" (hash-ref (rq-data rq) 'TreePath)) (hash-ref (rq-data rq) 'RefName))))
+    (put! rq 'IsViewDirectory #t 'Files (map (lambda (e) (go-map 'Entry (entry-object e folder) 'Commit (the-commit (hash-get last (entry-name e))) 'Submodule (void))) entries))
+    (when readme (show-readme! rq directory readme (hash-ref (rq-data rq) 'TreePath)))
+    (page rq 200 "repo/home")))
+
+;; Markdown as HTML that is safe to show, anything else as its own text
+(def plain-status (new-object 'EscapeStatus 'Escaped #f 'HasAmbiguous #f 'HasInvisible #f 'HasBadRunes #f 'HasError #f))
+(def (show-text! rq name bytes folder)
+  (let* ((type (markup-type name)) (small? (< (u8vector-length bytes) 1048576)) (data (rq-data rq))
+         (markup (and small? (string=? type "markdown") (remembered ['markdown (sha256 bytes) (hash-ref data 'RepoLink) (hash-ref data 'BranchNameSubURL) folder] (lambda () (markdown->html (text-of bytes) (make-links (hash-ref data 'RepoLink) (hash-ref data 'BranchNameSubURL) folder #t)))))))
+    (put! rq 'EscapeStatus plain-status)
+    (if markup (put! rq 'IsMarkup #t 'MarkupType type 'FileContent markup) (let-values (((text found) (mark-odd (text-of bytes)))) (put! rq 'IsPlainText #t 'FileContent (html text) 'EscapeStatus (escape-status found))))))
+(def (show-readme! rq directory e folder)
+  (let (bytes (blob directory e))
+    (put! rq 'ReadmeInList #t 'FileName (entry-name e) 'ReadmeExist #t 'FileIsSymlink #f 'RawFileLink "" 'FileIsText (text? bytes))
+    (when (text? bytes) (show-text! rq (entry-name e) bytes folder))))
+
+;; one file: Markdown rendered, text line by line (no colours yet: Forgejo's come from Chroma), pictures shown, the rest to download
+(def (file-page rq directory e names)
+  (let* ((data (rq-data rq)) (bytes (blob directory e)) (size (u8vector-length bytes)) (text? (text? bytes)) (path (joined names "/")) (name (entry-name e)) (repo (hash-ref data 'Repository))
+         (last (last-change directory (hash-ref data 'CommitID) path)) (raw (string-append (repo-link* rq) "/raw/" (hash-ref data 'BranchNameSubURL) "/" (path-escape-segments path)))
+         (source? (and text? (equal? (query rq "display") "source"))) (type (if text? (markup-type name) "")) (markup? (not (string=? type ""))) (large? (>= size 8388608)) (may-edit? (hash-ref data 'CanEditReadmeFile)) (branch? (hash-ref data 'IsViewBranch))
+         (title (tr "repo.file.title" (string-append (field repo 'Name []) "/" path) (hash-ref data 'RefName))) (tip (lambda (yes no) (tr (cond (may-edit? yes) ((not branch?) "repo.editor.must_be_on_a_branch") (else no))))))
+    (latest! rq directory last)
+    (put! rq 'IsViewFile #t 'HideRepoInfo #t 'Title title 'OpenGraphTitle title 'OpenGraphURL (string-append (app-url) (hash-ref data 'Link)) 'OpenGraphNoDescription #t 'FileName name 'FileIsSymlink (equal? (entry-mode e) "120000") 'RawFileLink raw 'FileSize size 'IsLFSFile #f
+      'IsTextFile text? 'IsRepresentableAsText text? 'IsDisplayingSource source? 'IsDisplayingRendered (not source?) 'IsTextSource text? 'CanCopyContent text? 'IsExecutable (equal? (entry-mode e) "100755") 'EscapeStatus plain-status 'HasSourceRenderedToggle markup?
+      'CanEditFile (and text? may-edit?) 'CanDeleteFile may-edit? 'EditFileTooltip (if text? (tip "repo.editor.edit_this_file" "repo.editor.fork_before_edit") (tr "repo.editor.cannot_edit_non_text_files")) 'DeleteFileTooltip (tip "repo.editor.delete_this_file" "repo.editor.must_have_write_access"))
+    (cond
+     ((not text?) (cond ((image-type name) (put! rq 'IsImageFile #t 'CanCopyContent #t)) (large? (put! rq 'IsFileTooLarge #t))))
+     (large? (put! rq 'IsFileTooLarge #t))
+     ((and markup? (not source?)) (put! rq 'ReadmeExist (readme-name? name)) (show-text! rq name bytes (joined (take names (- (length names) 1)) "/")))
+     (else
+      (let* ((lines (lines-of (text-of bytes))) (marked (map (lambda (l) (let-values (((h f) (mark-odd l))) (cons h f))) lines)) (all (apply append (map cdr marked))))
+        (put! rq 'EscapeStatus (escape-status all) 'ReadmeExist (readme-name? name) 'NumLines (length lines) 'NumLinesSet #t 'HasNoTrailingEOL (and (> size 0) (not (= 10 (u8vector-ref bytes (- size 1))))) 'LexerName "Text" 'LineEscapeStatus (map (lambda (m) (if (null? (cdr m)) plain-status (escape-status (cdr m)))) marked) 'FileContent (map (lambda (m) (html (car m))) marked)))))
+    (page rq 200 "repo/home")))
+(def (readme-name? name) (and (pregexp-match "^(?i:readme(\\.|$))" name) #t))
+(def (repo-link* rq) (hash-ref (rq-data rq) 'RepoLink))
+(def (lines-of s) (let loop ((i 0) (start 0) (out [])) (cond ((= i (string-length s)) (reverse (if (< start i) (cons (substring s start i) out) out))) ((char=? (string-ref s i) #\newline) (loop (+ i 1) (+ i 1) (cons (substring s start (+ i 1)) out))) (else (loop (+ i 1) start out)))))
+
+;;; git over HTTP: /<owner>/<repo>.git/info/refs?service=git-…, …/git-upload-pack, …/git-receive-pack
+
+(def (git-request rq owner-name repo-name action)
+  (let* ((service (cond ((equal? action "info/refs") (query rq "service")) (else action))) (push? (equal? service "git-receive-pack"))
+         (owner (user-by-name owner-name)) (repo (and owner (repo-by-name owner (without-git repo-name)))) (doer (basic-user rq)) (mode (if repo (access-mode doer owner repo) 0)))
+    (cond
+     ((not (member service '("git-upload-pack" "git-receive-pack"))) (plain 403 "Only git's smart protocol is served.\n"))
+     ((and (not doer) (or push? (< mode 1))) (make-answer 401 '(("WWW-Authenticate" . "Basic realm=\"Gitea\"") ("Content-Type" . "text/plain;charset=utf-8")) (string->utf8 "Unauthorized\n")))
+     ((or (not repo) (not (memv 1 (repo-units repo))) (< mode (if push? 2 1))) (plain 404 "Repository not found"))
+     ((and push? (on? (hash-ref repo 'is_archived))) (plain 403 "This repo is archived. You can view files and clone it, but cannot push or open issues/pull-requests."))
+     ((and push? (on? (hash-ref repo 'is_mirror))) (plain 403 "mirror repository is read-only"))
+     ;; the rules of protected branches and tags are kept by hooks this server doesn't have yet: no push rather than an unchecked one
+     ((and push? (or (positive? (value "SELECT count(*) FROM protected_branch WHERE repo_id = ?" (hash-ref repo 'id))) (positive? (value "SELECT count(*) FROM protected_tag WHERE repo_id = ?" (hash-ref repo 'id)))))
+      (plain 403 "This repository has protected branches or tags, which this server can't check yet."))
+     ((equal? action "info/refs") (if (equal? (rq-method rq) "GET") (advertise rq repo service) (plain 405 "Method not allowed")))
+     ((not (and (equal? (rq-method rq) "POST") (equal? (header rq "Content-Type") (string-append "application/x-" service "-request")))) (plain 401 ""))
+     (else (make-answer 200 [] (lambda (req res) (serve rq req res repo doer service push?)))))))
+(def (without-git s) (if (string-suffix? ".git" s) (substring s 0 (- (string-length s) 4)) s))
+(def (protocol rq) (let (p (header rq "Git-Protocol")) (if (and p (pregexp-match "^[0-9a-zA-Z]+=[0-9a-zA-Z]+(:[0-9a-zA-Z]+=[0-9a-zA-Z]+)*$" p)) [(string-append "GIT_PROTOCOL=" p)] [])))
+(def no-cache '(("Expires" . "Fri, 01 Jan 1980 00:00:00 GMT") ("Pragma" . "no-cache") ("Cache-Control" . "no-cache, max-age=0, must-revalidate")))
+
+(def (advertise rq repo service)
+  (let* ((out (u8vector)) (first (string-append "# service=" service "\n")))
+    (let-values (((code errors) (run-git (repo-path repo) [(substring service 4 (string-length service)) "--stateless-rpc" "--advertise-refs" "."] #f (lambda (r) (set! out (all-of r))) env: (protocol rq))))
+      (if (eqv? code 0)
+        (make-answer 200 (cons (cons "Content-Type" (string-append "application/x-" service "-advertisement")) no-cache)
+                     (u8vector-append (string->utf8 (string-append (pad (number->string (+ 4 (string-length first)) 16) 4 #f #t) first "0000")) out))
+        (begin (log-line "git " service ": " errors) (plain 500 "git failed\n"))))))
+
+(def (serve rq (req : Request) (res : ResponseHandler) repo doer service push?)
+  (using (writer (res.begin! (status-code->status 200) (append [(cons "Content-Type" (string-append "application/x-" service "-result")) '("Transfer-Encoding" . "chunked")] no-cache)) : BufferedWriter)
+    (let-values (((code errors)
+                  (run-git (repo-path repo) [(substring service 4 (string-length service)) "--stateless-rpc" "."]
+                           (lambda ((stdin : Writer))
+                             (if (equal? (header rq "Content-Encoding") "gzip")
+                               (using (body (open-inflate-reader req.body) : Reader) (drain body (lambda (b n) (stdin.write b 0 n))))
+                               (drain req.body (lambda (b n) (stdin.write b 0 n)))))
+                           (lambda (out) (drain out (lambda (b n) (writer.write b 0 n) (writer.flush))))
+                           env: (protocol rq))))
+      (unless (eqv? code 0) (log-line "git " service " in " (repo-path repo) ": " errors))
+      (when push? (after-push repo doer))
+      (writer.close))))
+
+;; what Forgejo's hook records of the branches: which there are, and where they point
+(def (after-push repo doer)
+  (let* ((id (hash-ref repo 'id)) (directory (repo-path repo)) (now (current-seconds)) (refs (all-refs directory)) (names (ref-names refs "refs/heads/")))
+    (let (commits (map (lambda (n) (let (c (ref-commit refs (string-append "refs/heads/" n))) (list n c (read-commit directory c)))) names))
+      (in-transaction
+       (lambda ()
+         (for-each
+          (lambda (b)
+            (with ([name cid c] b)
+              (let (old (row "SELECT id, commit_id, is_deleted FROM branch WHERE repo_id = ? AND name = ?" id name))
+                (cond
+                 ((not old) (run! "INSERT INTO branch (repo_id, name, commit_id, commit_message, pusher_id, is_deleted, deleted_by_id, deleted_unix, commit_time, created_unix, updated_unix) VALUES (?, ?, ?, ?, ?, 0, 0, 0, ?, ?, ?)" id name cid (first-line (commit-message c)) (hash-ref doer 'id) (commit-committer-time c) now now))
+                 ((or (on? (hash-ref old 'is_deleted)) (not (equal? (hash-ref old 'commit_id) cid)))
+                  (run! "UPDATE branch SET commit_id = ?, commit_message = ?, pusher_id = ?, is_deleted = 0, deleted_by_id = 0, deleted_unix = 0, commit_time = ?, updated_unix = ? WHERE id = ?" cid (first-line (commit-message c)) (hash-ref doer 'id) (commit-committer-time c) now (hash-ref old 'id)))))))
+          commits)
+         (for-each (lambda (r) (unless (member (hash-ref r 'name) names) (run! "UPDATE branch SET is_deleted = 1, deleted_by_id = ?, deleted_unix = ? WHERE id = ?" (hash-ref doer 'id) now (hash-ref r 'id))))
+                   (rows "SELECT id, name FROM branch WHERE repo_id = ? AND is_deleted = 0" id))
+         (run! "UPDATE repository SET is_empty = ?, updated_unix = ? WHERE id = ?" (if (null? names) 1 0) now id))))))

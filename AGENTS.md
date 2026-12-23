@@ -1,0 +1,56 @@
+# Forgerbil: Forgejo in Gerbil Scheme
+
+A port of Forgejo 17.0.4's server to Gerbil, for one container on Alpine with SQLite. GPL-3.0-or-later, like Forgejo.
+
+## Decided with Drew (2026-12-22)
+
+1. **Pages:** Forgejo's own templates, styles and scripts, unchanged. `src/template/` runs Go's templates.
+2. **Data:** Forgejo 17's own tables and repository folders. Either server can be started on the same volume, not both at once.
+3. **Order:** first the core (sign-in, repositories, code, git over HTTP and SSH, issues, pull requests), then the REST API, then the rest.
+
+TLS, rate limits and a firewall are the proxy's work (Squeakeasy), not this server's.
+
+## What is where
+
+- `src/template/`: `parse` (a template's text), `value` (Go's values, printing, comparing), `escape` (html/template's escaping by context: a **security boundary**, keep it function by function like Go's), `render`.
+- `src/server/`: `settings` (app.ini), `locale`, `db`, `git` (runs git), `password`, `helpers` (what templates call), `model` (users, repositories, **who may do what**), `web` (request, session, page), `sanitize` (someone else's HTML: a **security boundary**), `markup` (Markdown), `repo` (code pages, git over HTTP), `activity` (dashboard), `language`, `page`, `main` (addresses).
+- `data/`: emoji and language colours, made from Forgejo's and go-enry's sources.
+- `Containerfile`, `tools/image.sh`: the image. The pages come out of Forgejo's own image.
+
+## Working on it
+
+Everything is built in a container; the tree of Gerbil in it is `$GERBIL_TREE` (staging, 75ae94d72, built for musl).
+
+- `tools/dev.sh [compare's arguments]`: compiles, starts on a **copy** of the reference's data (localhost:3018), compares.
+- `tools/image.sh` builds the program and the image (2 minutes); `tools/serve.sh image` starts it on a fresh copy. Before calling anything done, run every test on the image, not only the dev server: a library it lacks shows only there.
+- `tools/gx.sh '<command>'` runs in the build container, one at a time; `tools/run.sh '<command>'` for what builds nothing.
+- The reference is real Forgejo 17.0.4: container `forgerbil-ref`, localhost:3017, user `drew`, password `reference-Pass1` (test data only). Its files are never opened by the port.
+- Forgejo's source is in `~/.cache/forgerbil-scratch/forgejo-17`. Scratch files go in that folder's parent, not in /tmp.
+
+## Tests
+
+- `test/pages/compare.py [-v] [-q] [-m] [path …]`: each page piece by piece against the reference (`-m`: the Markdown samples, repository drew/markdown).
+- `test/pages/refusals.sh`: what must not work. `test/git/http.sh`: clone and push.
+- `test/pages/injection.py`: the hostile READMEs. `tools/measure.py`: speed and memory beside Forgejo.
+- `test/template/`: 2,291 cases against real Go (`compare.ss`), and every template compiles (`check-all.ss`).
+- `FORGERBIL_MISSING=1` (on in dev) logs each field a page asked for and didn't get.
+
+## Not there yet (2026-12-22)
+
+Every address but `/`, sign-in, a repository's home, `src`, `raw`, `media`, `assets`, `avatars` and git over HTTP is a 404, though Forgejo's pages link to them. Also missing:
+code colours (Chroma), links for @names, #numbers and commit ids, notifications and feed entries after a push, push hooks, rights by an organisation's teams (members have only what the public has), second factors, "remember me", languages other than English, LFS, signature checks.
+Known differences in Markdown: `compare.py -m` shows them; ids of footnotes are numbers, not names.
+
+## Rules
+
+- A page asks for something we don't have yet: say so (`unported`, or a refusal), never pretend. Pushing to a repository with protected branches is refused, since the rules aren't checked yet.
+- An account with a second factor can't sign in here yet: a password alone is never enough for it.
+- A query to SQLite blocks the whole server: keep them short.
+
+## Traps in Gerbil
+
+- `[x . (f y)]` is a list of three; use `cons`. `with` patterns are written `[a b]`. Sorting is `(list-sort less? list)`.
+- Don't define `values`, `void`, `with` or `commit-id`-like names a struct already makes.
+- A Reader's `read` waits until it has its minimum: 0 returns what there is, and 0 bytes at the end.
+- `string-contains` in an `if` isn't narrowed to a number by the type checker: use `text-at`.
+- A module with C in it needs its library on its own line in `build.ss` (`-ld-options`) to load under gxi.
