@@ -1,5 +1,5 @@
 ;;; activity.ss: what happened, as the dashboard shows it (models/activities): the feed and the heatmap.
-(import :std/string/misc :std/encoding/json :std/text/pregexp "../template/value" "settings" "locale" "helpers" "db" "model" "page" "web")
+(import :std/string/misc :std/encoding/json :std/text/pregexp "../template/value" "settings" "locale" "helpers" "db" "model" "page" "web" "repo")
 (export dashboard)
 
 (def kinds
@@ -35,15 +35,15 @@
 (def (push-commit c)
   (new-object 'PushCommit 'Sha1 (get c 'Sha1 "") 'Message (get c 'Message "") 'AuthorEmail (get c 'AuthorEmail "") 'AuthorName (get c 'AuthorName "") 'Signature (void) 'Verification (void)))
 
-(def (action-object a)
+(def (action-object a doer)
   (let* ((of (cut hash-ref a <>)) (u (or (user-by-id (of 'act_user_id)) (hash (id -1) (name "Ghost") (lower_name "ghost") (full_name "") (avatar "") (type 0) (visibility 0) (is_admin 0) (is_active 1) (theme "") (email "") (num_repos 0) (allow_create_organization 0) (enable_repo_unit_hints 0) (keep_email_private 1))))
          (repo (row "SELECT * FROM repository WHERE id = ?" (of 'repo_id))) (link (repo-link repo)) (ref (text (of 'ref_name))) (content (text (of 'content))) (issue-title (lambda _ (or (value "SELECT name FROM issue WHERE repo_id = ? AND \"index\" = ?" (of 'repo_id) (or (string->number (car (infos content))) 0)) "<Issue not found>"))))
     (new-object 'Action 'ID (of 'id) 'ActUser (user-object u) 'Content content 'GetContent content 'GetActUserName (lambda _ (hash-ref u 'name)) 'ShortActUserName (lambda _ (ellipsis (hash-ref u 'name) 20))
       'GetActDisplayName (lambda _ (ellipsis (display-name u) 20)) 'GetActDisplayNameTitle (lambda _ (text (hash-ref u 'full_name)))
       'GetOpType (let (k (kind (of 'op_type))) (new-object 'ActionType 'String k 'InActions (lambda names (and (member k names) #t))))
       'GetRepoLink (lambda _ link) 'ShortRepoPath (lambda _ (string-append (ellipsis (hash-ref repo 'owner_name) 20) "/" (ellipsis (hash-ref repo 'name) 33))) 'GetRefLink (lambda _ (ref-link link ref))
-      'GetBranch (after ref "refs/heads/") 'GetTag (after ref "refs/tags/") 'GetIssueInfos (infos content) 'GetIssueTitle issue-title 'GetCommentLink (lambda _ (string-append link "/issues/" (car (infos content)) (if (> (or (of 'comment_id) 0) 0) (string-append "#issuecomment-" (number->string (of 'comment_id))) "")))
-      'GetCreate (of 'created_unix) 'Repo (new-object 'Repository 'ComposeMetas (lambda _ (void))))))
+      'GetBranch (after ref "refs/heads/") 'GetTag (after ref "refs/tags/") 'GetIssueInfos (infos content) 'GetIssueTitle issue-title 'GetCommentLink (lambda _ (string-append link (if (value "SELECT id FROM issue WHERE repo_id = ? AND \"index\" = ? AND is_pull = 1" (of 'repo_id) (or (string->number (car (infos content))) 0)) "/pulls/" "/issues/") (car (infos content)) (if (> (or (of 'comment_id) 0) 0) (string-append "#issuecomment-" (number->string (of 'comment_id))) "")))
+      'GetCreate (of 'created_unix) 'Repo (new-object 'Repository 'ComposeMetas (lambda _ (go-map 'names (reference-names repo doer (repo-path repo))))))))
 
 ;; the feed of the signed-in user: what they did or watch, in repositories they may still read
 (def (feed-of u condition . values*)
@@ -66,6 +66,6 @@
           (put! rq 'HeatmapData (map (lambda (r) (vector "timestamp" (hash-ref r 'at) "contributions" (hash-ref r 'n))) l) 'HeatmapTotalContributions (apply + (map (cut hash-ref <> 'n) l))))))
     (let-values (((from given) (if day (feed-of u " AND action.created_unix >= ? AND action.created_unix <= ?" day (+ day 86399)) (feed-of u ""))))
       (let (count (apply value (string-append "SELECT count(*)" from) given))
-        (put! rq 'Feeds (map action-object (apply rows (string-append "SELECT action.*" from " ORDER BY action.created_unix DESC LIMIT ? OFFSET ?") (append given [size (* size (- number 1))])))
+        (put! rq 'Feeds (map (cut action-object <> u) (apply rows (string-append "SELECT action.*" from " ORDER BY action.created_unix DESC LIMIT ? OFFSET ?") (append given [size (* size (- number 1))])))
           'Page (pagination count size number 5 (string-append "date=" (query-escape date))))))
     (page rq 200 "user/dashboard/dashboard")))

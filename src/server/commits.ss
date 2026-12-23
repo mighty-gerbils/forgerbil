@@ -1,10 +1,10 @@
 ;;; commits.ss: a branch's history and a commit's page (routers/web/repo/commit.go and compare.go).
 (import :std/error :std/io :std/net/http/server :std/string/misc :std/text/pregexp
         "../template/value" "settings" "locale" "helpers" "db" "model" "git" "web" "page" "repo" "diff" "sanitize")
-(export)
+(export listed git-answer set-view! assign-diff! totals verification-of first-of note! number-of flag-of author)
 
 (def (number-of rq name (otherwise 0)) (let (m (pregexp-match "^[0-9]{1,9}$" (query rq name))) (if m (string->number (car m)) otherwise)))
-(def (true-of rq name) (and (member (query rq name) '("1" "t" "T" "true" "TRUE" "True")) #t))
+(def (flag-of rq name) (and (member (query rq name) '("1" "t" "T" "true" "TRUE" "True")) #t))
 (def (all-of-query rq name) (filter-map (lambda (p) (and (equal? (car p) name) (or (cdr p) ""))) (rq-query rq)))
 (def (filter-map f l) (filter identity (map f l)))
 
@@ -65,7 +65,7 @@
 
 ;; words, author:, committer:, after: and before:; a word that is a commit's id finds that commit too
 (def (search rq repo directory id)
-  (let* ((q (string-trim (query rq "q"))) (all? (true-of rq "all")) (words (filter (lambda (w) (not (string=? w ""))) (string-split (string-map (lambda (c) (if (char-whitespace? c) #\space c)) q) #\space)))
+  (let* ((q (string-trim (query rq "q"))) (all? (flag-of rq "all")) (words (filter (lambda (w) (not (string=? w ""))) (string-split (string-map (lambda (c) (if (char-whitespace? c) #\space c)) q) #\space)))
          (starting (lambda (p) (filter-map (lambda (w) (and (string-prefix? p w) (substring w (string-length p) (string-length w)))) words))) (after (starting "after:")) (before (starting "before:"))
          (plain (filter (lambda (w) (not (ormap (cut string-prefix? <> w) '("author:" "committer:" "after:" "before:")))) words))
          (common (append ["-i"] (map (cut string-append "--author=" <>) (starting "author:")) (map (cut string-append "--committer=" <>) (starting "committer:"))
@@ -92,18 +92,20 @@
        ((equal? (cdr rest) '("load-branches-and-tags")) (contained-in directory id (hash-ref (rq-data rq) 'RepoLink) (field o 'DefaultBranch [])))
        (else (not-found rq))))))
 
-(def (raw-diff rq directory id c kind)
-  (let* ((parents (commit-parents c)) (parent (and (pair? parents) (car parents))))
+;; what git says, as plain text
+(def (git-answer rq directory arguments)
     (make-answer 200 []
       (lambda (req (res : ResponseHandler))
         (let (headers '(("Content-Type" . "text/plain; charset=utf-8") ("X-Content-Type-Options" . "nosniff")))
           (if (equal? (rq-method rq) "HEAD") (res.write! (status-code->status 200) headers (u8vector))
             (using (writer (res.begin! (status-code->status 200) (cons '("Transfer-Encoding" . "chunked") headers)) : BufferedWriter)
-              (run-git directory
+              (run-git directory arguments #f (lambda (out) (drain out (lambda (b n) (writer.write b 0 n)))))
+              (writer.close)))))))
+(def (raw-diff rq directory id c kind)
+  (let* ((parents (commit-parents c)) (parent (and (pair? parents) (car parents))))
+    (git-answer rq directory
                        (cond ((equal? kind "diff") (if parent ["diff" "--no-ext-diff" "--no-textconv" "-M" parent id] ["show" "--no-ext-diff" "--no-textconv" id]))
-                             (parent ["format-patch" "--no-ext-diff" "--no-signature" "--stdout" (string-append id "..." parent)]) (else ["format-patch" "--no-ext-diff" "--no-signature" "--stdout" "--root" id]))
-                       #f (lambda (out) (drain out (lambda (b n) (writer.write b 0 n)))))
-              (writer.close))))))))
+                             (parent ["format-patch" "--no-ext-diff" "--no-signature" "--stdout" (string-append id "..." parent)]) (else ["format-patch" "--no-ext-diff" "--no-signature" "--stdout" "--root" id])))))
 
 (def (contained-in directory id link default)
   (def (names kind) (filter (lambda (n) (not (string=? n ""))) (string-split (or (git-text directory "for-each-ref" "--sort=-creatordate" "--format=%(refname:lstrip=2)" "--contains" id (string-append "refs/" kind "/")) "") #\newline)))
@@ -122,27 +124,33 @@
         (put! rq 'IsSplitStyle (equal? style "split") 'WhitespaceBehavior (if (string=? space "") (or saved "show-all") space))))))
 
 (def files-shown 20)
-(def (commit-page rq repo o mode directory refs home id c)
-  (assign-ref! rq repo o mode directory refs 'branch (field o 'DefaultBranch []) home [])
-  (set-view! rq)
-  (let* ((parents (commit-parents c)) (parent (and (pair? parents) (car parents))) (before (or parent (empty-tree id))) (wanted (all-of-query rq "files")) (only? (true-of rq "file-only")) (at (max 1 (number-of rq "diff-page")))
+;; what changed between two commits, a page of files of it. => the files as the page sees them
+(def (assign-diff! rq repo directory parent id (before (or parent (empty-tree id))))
+  (let* ((wanted (all-of-query rq "files")) (only? (flag-of rq "file-only")) (at (max 1 (number-of rq "diff-page")))
          (metadata (changed-files directory (append [before id "--"] wanted) files-shown)) (total (length metadata)) (here (first-of (from-place metadata (* files-shown (- at 1))) files-shown))
          (names (append-map* (lambda (m) (let ((n (field m 'Name [])) (old (field m 'OldName []))) (if (string? old) [n old] [n]))) here))
          (space (assoc (hash-ref (rq-data rq) 'WhitespaceBehavior) '(("ignore-all" . "-w") ("ignore-change" . "-b") ("ignore-eol" . "--ignore-space-at-eol")))) (flags (if space [(cdr space)] []))
          (files (if (null? names) [] (read-diff directory (append flags [before id "--"] names) (if (and only? (<= 1 total 2)) #f 1000)))) (marks (file-marks directory id (map dfile-name files))) (budget (make-budget 2))
          (objects (map (lambda (f mark) (let (lines (lambda (commit) (delay (let (e (and commit (blob-at directory commit (dfile-name f)))) (if e (blob-lines directory e) 0))))) (file-object f (car mark) (cdr mark) (lines parent) (lines id) budget))) files marks))
          (sums (if only? (cons (apply + (map (cut field <> 'Addition []) objects)) (apply + (map (cut field <> 'Deletion []) objects))) (totals directory (append flags [before id]))))
-         (summary (first-line (commit-message c))) (title (string-append summary " · " (substring id 0 10))) (link (hash-ref (rq-data rq) 'RepoLink)) (source (lambda (kind commit) (string-append link "/" kind "/commit/" commit)))
-         (pictures (picture-functions directory files)) (author-user (author c)) (committer (user-with-email (commit-committer-email c))) (message (commit-message c)) (rest (string-index message #\newline)))
-    (put! rq 'PageIsDiff #t 'DiffFileMetadata metadata 'FileSelection wanted 'DiffMetadata (new-object 'DiffMetadata 'HasNext (> total (* files-shown at)) 'CurrentPage (max 1 (min at (quotient (+ total files-shown -1) files-shown))) 'TotalNumberOfFiles total 'NumberOfViewedFiles 0)
-      'Diff (new-object 'Diff 'Files objects 'TotalAddition (car sums) 'TotalDeletion (cdr sums)) 'DiffNotAvailable (null? objects) 'CommitID id 'AfterCommitID id 'Username (field (hash-ref (rq-data rq) 'Owner) 'Name []) 'Reponame (hash-ref repo 'name)
-      'Commit (known-commit id c) 'Parents parents 'Author (or author-user (void)) 'CommitStatus (void) 'CommitStatuses [] 'Title title
-      'Verification (new-object 'Verification 'Verified #f 'Warning #f 'Reason "gpg.error.not_signed_commit" 'CommittingUser (if committer (user-object committer) (new-object 'User 'ID 0)))
+         (link (hash-ref (rq-data rq) 'RepoLink)) (source (lambda (kind commit) (string-append link "/" kind "/commit/" commit))) (pictures (picture-functions directory files)))
+    (put! rq 'DiffFileMetadata metadata 'FileSelection wanted 'DiffMetadata (new-object 'DiffMetadata 'HasNext (> total (* files-shown at)) 'CurrentPage (max 1 (min at (quotient (+ total files-shown -1) files-shown))) 'TotalNumberOfFiles total 'NumberOfViewedFiles 0)
+      'Diff (new-object 'Diff 'Files objects 'TotalAddition (car sums) 'TotalDeletion (cdr sums)) 'DiffNotAvailable (null? objects) 'AfterCommitID id 'Username (field (hash-ref (rq-data rq) 'Owner) 'Name []) 'Reponame (hash-ref repo 'name)
       'BeforeCommit (if parent (new-object 'Commit 'id (lambda () parent)) (void)) 'HeadCommit (new-object 'Commit 'id (lambda () id)) 'SourcePath (source "src" id) 'RawPath (source "raw" id)
       'SignInLink (string-append "/user/login?redirect_to=" (query-escape (hash-ref (rq-data rq) 'Link)))
-      'GetBlobByPathForCommit (car pictures) 'GetSniffedTypeForBlob (cadr pictures) 'IsSniffedTypeAnImage (make-func (lambda (t) (string-prefix? "image/" (field t 'GetMimeType [])))) 'IsCsvFile (make-func (lambda (_) #f))
-      'OpenGraphTitle title 'OpenGraphURL (string-append (field o 'HTMLURL []) "/commit/" id) 'OpenGraphDescription (if rest (substring message (+ rest 1) (string-length message)) ""))
+      'GetBlobByPathForCommit (car pictures) 'GetSniffedTypeForBlob (cadr pictures) 'IsSniffedTypeAnImage (make-func (lambda (t) (string-prefix? "image/" (field t 'GetMimeType [])))) 'IsCsvFile (make-func (lambda (_) #f)))
     (when parent (put! rq 'BeforeSourcePath (source "src" parent) 'BeforeRawPath (source "raw" parent)))
+    objects))
+(def (verification-of c)
+  (let (committer (user-with-email (commit-committer-email c)))
+    (new-object 'Verification 'Verified #f 'Warning #f 'Reason "gpg.error.not_signed_commit" 'CommittingUser (if committer (user-object committer) (new-object 'User 'ID 0)))))
+(def (commit-page rq repo o mode directory refs home id c)
+  (assign-ref! rq repo o mode directory refs 'branch (field o 'DefaultBranch []) home [])
+  (set-view! rq)
+  (let* ((parents (commit-parents c)) (parent (and (pair? parents) (car parents))) (message (commit-message c)) (title (string-append (first-line message) " · " (substring id 0 10))) (rest (string-index message #\newline)))
+    (assign-diff! rq repo directory parent id)
+    (put! rq 'PageIsDiff #t 'CommitID id 'Commit (known-commit id c) 'Parents parents 'Author (or (author c) (void)) 'CommitStatus (void) 'CommitStatuses [] 'Title title 'Verification (verification-of c)
+      'OpenGraphTitle title 'OpenGraphURL (string-append (field o 'HTMLURL []) "/commit/" id) 'OpenGraphDescription (if rest (substring message (+ rest 1) (string-length message)) ""))
     (note! rq directory id)
     (page rq 200 "repo/commit_page")))
 (def (append-map* f l) (apply append (map f l)))

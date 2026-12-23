@@ -4,7 +4,7 @@ As a visitor, and signed in as the test user. Tags and text are compared one by 
 import concurrent.futures, difflib, html, http.cookiejar, re, sys, urllib.error, urllib.parse, urllib.request
 from html.parser import HTMLParser
 REF, OURS = "http://localhost:3017", "http://localhost:3018"
-PAGES = ["/", "/user/login", "/drew/sample", "/drew/sample/src/branch/main", "/drew/sample/src/branch/feature", "/drew/sample/src/tag/v1.0", "/drew/secret", "/nobody", "/drew/nothing", "/drew/markdown/src/branch/main/many"]
+PAGES = ["/drew/talk", "/drew/talk/commits/branch/main", "/", "/user/login", "/drew/sample", "/drew/sample/src/branch/main", "/drew/sample/src/branch/feature", "/drew/sample/src/tag/v1.0", "/drew/secret", "/nobody", "/drew/nothing", "/drew/markdown/src/branch/main/many"]
 MARKDOWN = [f"/drew/markdown/src/branch/main/{n}" for n in "01-basic 02-links 03-images 04-tasks 05-table 06-code 07-notes 08-html 09-math 10-alerts 11-escape 12-colour 13-unicode 14-front 20-xss-tags 21-xss-attrs 22-xss-svg 23-xss-parse 30-plain 31-txt".split()]
 # the commits of drew/diffs (test/data/make-diffs.sh), by their subjects: their ids differ each time it is made
 DIFFS = ["/drew/sample/commits/branch/main", "/drew/diffs/commits/branch/main", "/drew/diffs/commits/branch/main?page=2", "/drew/diffs/commits/branch/side", "/drew/diffs/commits/tag/v1", "/drew/diffs/commits/branch/main?page=2&limit=10",
@@ -44,14 +44,20 @@ def fetch(o, base, path):
     return r.status, r.headers.get("Content-Type"), r.read()
 def pieces(kind, body):
     if "html" not in (kind or ""): return body.decode("utf8", "replace").splitlines()
-    p = Pieces(); p.feed(body.decode("utf8", "replace")); p.close()
+    p = Pieces(); p.feed(body.decode("utf8", "replace").replace("%!s(<nil>)", "").replace("%!s(&lt;nil&gt;)", "")); p.close()
     return [re.sub(r"\b\d+ms\b", "Nms", re.sub(r"localhost:301[78]", "HOST", x)) for x in p.out]
 
+def issue_pages():
+    lists = [k + q for k in ("/drew/talk/issues", "/drew/talk/pulls") for q in ("", "?state=closed", "?state=all", "?state=all&sort=oldest", "?type=created_by", "?type=assigned", "?poster=1&state=all")]
+    more = ["/drew/talk/issues" + q for q in ("?page=2", "?page=9", "?labels=1", "?labels=1,-3", "?labels=0", "?labels=x", "?milestone=1", "?milestone=-1", "?assignee=1", "?assignee=-1", "?sort=recentupdate", "?sort=leastupdate", "?sort=mostcomment", "?sort=leastcomment", "?sort=nearduedate", "?sort=farduedate",
+        "?state=all&q=is%3Aclosed", "?q=author%3Arobin", "?archived=true")] + ["/drew/talk/pulls?type=review_requested", "/drew/talk/pulls?type=reviewed_by&state=all", "/drew/sample/issues", "/drew/sample/pulls", "/drew/talk/issues/999", "/drew/talk/issues/30", "/drew/talk/pulls/1"]
+    return lists + more + [f"/drew/talk/issues/{n}" for n in (1, 2, 3, 4, 5)] + [f"/drew/talk/pulls/{n}" for n in range(30, 35)] + [f"/drew/talk/pulls/{n}/{t}" for n in range(30, 35) for t in ("commits", "files")] + ["/drew/talk/pulls/30.diff", "/drew/talk/pulls/30.patch"]
+
 def main():
-    quiet = "-q" in sys.argv; paths = [a for a in sys.argv[1:] if a.startswith("/")] or (MARKDOWN if "-m" in sys.argv else diff_pages() if "-d" in sys.argv else PAGES)
+    quiet = "-q" in sys.argv; paths = [a for a in sys.argv[1:] if a.startswith("/")] or (MARKDOWN if "-m" in sys.argv else diff_pages() if "-d" in sys.argv else issue_pages() if "-i" in sys.argv else PAGES)
     jobs = []
     for who, user in (("visitor", None), ("drew", ("drew", "reference-Pass1"))):
-        if "-v" in sys.argv and user: continue
+        if "-v" in sys.argv and user and "-u" not in sys.argv: continue
         a, b = opener(REF, user), opener(OURS, user)
         jobs += [(who, p, a, b) for p in paths]
     def one(job):

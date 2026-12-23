@@ -36,7 +36,7 @@
       (rule "code" "class" "^(chroma )?language-[\\w-]+( display)?( is-loading)?$") (rule "code" "class" "^code-inner$")
       (rule "input" "type" "^checkbox$") (rule "input" "checked" "^(checked)?$") (rule "input" "disabled" "^(disabled)?$") (rule "input" "data-source-position" "^\\d+$") (rule "button" "type" "^button$") (rule "button" "title" "")
       (rule "a" "class" "^(ref-issue( ref-external-issue)?|mention|muted|text black)$") (rule "li" "class" "^(task-list-item|unchecked|checked|indeterminate)$") (rule "i" "class" "^icon(\\s+[A-Za-z0-9_-]+)+$") (rule "img" "class" "^emoji$") (rule "img" "loading" "^lazy$")
-      (rule "span" "class" "^(icon(\\s+[A-Za-z0-9_-]+)+|emoji|language-math display|language-math inline|[a-z][a-z0-9]{0,2}|color-preview|text grey|ambiguous-code-point)$") (rule "span" "data-alias" "^[a-zA-Z0-9_+-]+$") (rule "span" "data-tooltip-content" "") (rule "span" "data-line-number" "^[0-9]+$")
+      (rule "span" "class" "^(icon(\\s+[A-Za-z0-9_-]+)+|emoji|language-math display|language-math inline|[a-z][a-z0-9]{0,2}|color-preview|text grey|ambiguous-code-point|issue-keyword)$") (rule "span" "data-alias" "^[a-zA-Z0-9_+-]+$") (rule "span" "data-tooltip-content" "") (rule "span" "data-line-number" "^[0-9]+$")
       (rule "video" "autoplay" "") (rule "video" "controls" "") (rule "div" "itemscope" "") (rule "div" "itemtype" "")))
     t))
 (def (matches-rule? element attribute value) (ormap (lambda (p) (pregexp-match p value)) (hash-ref rules (string-append element " " attribute) [])))

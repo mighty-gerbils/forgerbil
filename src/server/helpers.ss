@@ -1,7 +1,7 @@
 ;;; helpers.ss: the functions Forgejo's templates call (modules/templates/helper.go). One that isn't here yet raises
 ;;; "not ported" when a page calls it.
 (import :std/error :std/string/misc :std/text/pregexp "../template/value" "../template/render" "settings" "locale" "db")
-(export ellipsis unported! define-helper! milliseconds since templates svg html-text path-escape path-escape-segments time-html (struct-out moment) avatar-html current-seconds)
+(export ellipsis unported! define-helper! milliseconds since templates svg html-text path-escape path-escape-segments time-html moment-parts date-of (struct-out moment) avatar-html current-seconds)
 
 (def (html-text s) (safe-text ((lambda (v) (tr-html v)) s)))
 (def (tr-html s)
@@ -82,6 +82,14 @@
          (string-append "<relative-time weekday=\"\" year=\"numeric\" format=\"datetime\" month=\"short\" day=\"numeric\" hour=\"numeric\" minute=\"numeric\" second=\"numeric\" data-tooltip-content data-tooltip-interactive=\"true\" datetime=\"" (html-text (rfc3339 v)) "\">" (html-text (full-text v)) "</relative-time>")
          (string-append "<absolute-date weekday=\"" (if (equal? format "short-with-day") "short" "") "\" year=\"numeric\" month=\"" (if (equal? format "long") "long" "short") "\" day=\"numeric\" date=\"" (html-text (rfc3339 v)) "\">" day "</absolute-date>"))))))
 
+;; "2026-12-22" (or with a time in it) => seconds since 1970, 0 when it isn't a date
+(def (date-of s)
+  (let (m (pregexp-match "^(\\d{4})-(\\d{2})-(\\d{2})(?:T(\\d{2}):(\\d{2}):(\\d{2})Z)?$" (go-text s)))
+    (if (not m) 0
+      (let* ((n (map (lambda (x) (if x (string->number x) 0)) (cdr m))) (y (car n)) (mo (cadr n)) (d (caddr n)) (y (if (<= mo 2) (- y 1) y)) (era (quotient y 400)) (yoe (- y (* era 400)))
+             (doy (+ (quotient (+ (* 153 (+ mo (if (> mo 2) -3 9))) 2) 5) (- d 1))) (days (+ (* era 146097) (* yoe 365) (quotient yoe 4) (- (quotient yoe 100)) doy -719468)))
+        (+ (* days 86400) (* 3600 (cadddr n)) (* 60 (list-ref n 4)) (list-ref n 5))))))
+
 ;;; The utilities that are objects
 
 (def (split-all s sep)
@@ -93,12 +101,13 @@
     'Make list 'HasPrefix (lambda (s p) (and (or (string? s) (safe? s)) (string-prefix? p (go-text s)))) 'ToString go-text
     'Contains (lambda (s p) (and (text-at s p) #t)) 'Split split-all 'Join (lambda (l sep) (if (void? l) "" (joined l sep)))
     'Cut (lambda (s sep) (let (i (text-at s sep)) (if i [(substring s 0 i) (substring s (+ i (string-length sep)) (string-length s)) #t] [s "" #f])))
-    'EllipsisString ellipsis 'ToUpper string-upcase))
+    'EllipsisString ellipsis 'ToUpper string-upcase
+    'RemoveAllPrefix (lambda (s . prefixes) (joined (filter (lambda (w) (not (or (string=? w "") (ormap (cut string-prefix? <> w) prefixes)))) (string-split s #\space)) " "))))
 (def slice-utils (new-object 'SliceUtils 'Contains (lambda (l v) (and (list? l) (ormap (cut go-equal? v <>) l)))))
 (def json-utils (new-object 'JsonUtils 'EncodeToString go-json))
 (def date-utils
   (new-object 'DateUtils 'TimeSince time-since 'AbsoluteShort (cut time-html "short" <>) 'AbsoluteShortWithDay (cut time-html "short-with-day" <>)
-    'AbsoluteLong (cut time-html "long" <>) 'FullTime (cut time-html "full" <>)))
+    'ParseLegacy date-of 'AbsoluteLong (cut time-html "long" <>) 'FullTime (cut time-html "full" <>)))
 
 (def (dict . pairs)
   (let (table (make-hash-table))
@@ -139,7 +148,7 @@
    ("ShortSha" (lambda (s) (if (< (string-length s) 10) s (substring s 0 10))))
    ("AppName" app-name) ("AppSlogan" (lambda () (setting "APP_SLOGAN" ""))) ("AppDisplayName" app-display-name) ("AppSubUrl" (constant "")) ("AssetUrlPrefix" (constant "/assets")) ("AppUrl" app-url)
    ("AppVer" (constant version)) ("AppVerNoMetadata" (constant "17.0.4")) ("AssetVersion" (constant asset-version)) ("AppDomain" (lambda () (setting "server.DOMAIN" "localhost")))
-   ("AppDocsURL" (lambda (path) (string-append "https://forgejo.org/docs/v17.0" path)))
+   ("AppDocsURL" (lambda (path) (string-append "https://forgejo.org/docs/v17.0" (if (string-prefix? "/" path) "" "/") path)))
    ("RepoFlagsEnabled" (lambda () (setting-on? "repository.ENABLE_FLAGS" #f))) ("DefaultShowFullName" (lambda () (setting-on? "ui.DEFAULT_SHOW_FULL_NAME" #f)))
    ("ShowFooterTemplateLoadTime" (lambda () (setting-on? "other.SHOW_FOOTER_TEMPLATE_LOAD_TIME" #t))) ("LoadTimes" since) ("ShowFooterPoweredBy" (lambda () (setting-on? "other.SHOW_FOOTER_POWERED_BY" #t)))
    ("AllowedReactions" (constant '("+1" "-1" "laugh" "hooray" "confused" "heart" "rocket" "eyes"))) ("CustomEmojis" (constant '("git" "gitea" "codeberg" "gitlab" "github" "gogs" "forgejo")))

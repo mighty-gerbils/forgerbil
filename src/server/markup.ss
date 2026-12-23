@@ -2,7 +2,7 @@
 ;;; Not yet: colours in code, and links for @names, #numbers and commit ids.
 (import :std/text/markup/md :std/text/markup/xml :std/text/markup/html :std/text/pregexp :std/string/misc
         "../template/value" "settings" "locale" "helpers" "sanitize")
-(export markdown->html markup-type (struct-out links))
+(export markdown->html markup-type (struct-out links) emoji-html title-html with-aliases emoji-of (struct-out names))
 
 ;; base: /owner/repo; branch: "branch/main" or ""; folder: where the file is; file?: a file of the repository
 (defstruct links (base branch folder file?) final: #t)
@@ -149,7 +149,7 @@
 (def (own s) (if (or (string-prefix? "user-content-" s) (pregexp-match "^fn(ref)?:" s)) s (string-append "user-content-" s)))
 (def (finish n l in-link? plain?)
   (cond
-   ((XMLText? n) (if plain? [n] (with-emoji (XMLText-data n))))
+   ((XMLText? n) (cond (plain? [n]) (in-link? (with-emoji (XMLText-data n))) (else (with-references (XMLText-data n) (current-names)))))
    ((not (XMLElement? n)) [])
    (else
     (let* ((name (local-name n)) (raw-src (and (string=? name "img") (attribute n "src"))))
@@ -163,7 +163,7 @@
                        (else a))))
              (XMLElement-attributes n))
         (if (and (string=? name "i") (pregexp-match "\\bicon\\b" (or (attribute n "class") ""))) []
-          (gather (cut finish <> l in-link? (or plain? (and (member name '("code" "pre" "svg")) #t))) (XMLElement-children n)))
+          (gather (cut finish <> l (or in-link? (string=? name "a")) (or plain? (and (member name '("code" "pre" "svg")) #t))) (XMLElement-children n)))
         namespace: (XMLName-uri (XMLElement-name n)))]))))
 
 (def emoji                                  ; first letter => (code description alias), the longest first; and by alias
@@ -220,14 +220,103 @@
 (def (values* x) x)
 
 ;; safe HTML, or #f when it can't be made (nested too deep)
-(def (markdown->html text l)
+(def (markdown->html text l (names #f))
   (with-catch
    (lambda (e) #f)
    (lambda ()
-    (parameterize ((ids (make-hash-table-string)))
+    (parameterize ((ids (make-hash-table-string)) (current-names names))
      (let* ((nodes (let (document (string->md (apart-notes text) dialect: dialect)) (append (front-matter (md-document-front-matter document)) (gather (cut dress <> l #f) (md->html-fragment document))))) (parsed (parse-html (html->string nodes))))
-       (html (sanitize-nodes (gather (cut finish <> l #f #f) parsed))))))))
+       (let (safe (sanitize-nodes (gather (cut finish <> l #f #f) parsed))) (html (if names (with-positions safe text) safe))))))))
+
+;; where in the text each box to tick is, for the page's script to change it: "[ ]" counted from the text's start, in
+;; bytes. None when the text has more or fewer of them than the page.
+(def box "<input type=\"checkbox\" disabled=\"\"")
+(def (box-places text)
+  (let loop ((lines (string-split text #\newline)) (at 0) (fence #f) (out []))
+    (if (null? lines) (reverse out)
+      (let* ((s (car lines)) (next (+ at 1 (u8vector-length (string->utf8 s)))) (f (pregexp-match "^[ \t>]*(```|~~~)" s)) (m (and (not fence) (not f) (pregexp-match-positions "^[ \t>]*(?:(?:[-*+]|[0-9]{1,9}[.)])[ \t]+)+\\[[ xX]\\]\\s" s))))
+        (loop (cdr lines) next (cond ((not f) fence) ((not fence) (cadr f)) ((string=? fence (cadr f)) #f) (else fence))
+              (if m (cons (+ at (u8vector-length (string->utf8 (substring s 0 (string-index s #\[))))) out) out))))))
+(def (with-positions s text)
+  (if (not (text-at s box)) s
+    (let ((parts (let loop ((s s) (out [])) (let (i (text-at s box)) (if i (loop (substring s (+ i (string-length box)) (string-length s)) (cons (substring s 0 i) out)) (reverse (cons s out)))))) (places (box-places text)))
+      (if (not (= (length parts) (+ 1 (length places)))) s
+        (apply string-append (car parts) (append-map* (lambda (part at) [box " data-source-position=\"" (number->string at) "\"" (let (end (string-index part #\>)) (if (and end (not (string-prefix? "/" (substring part (max 0 (- end 1)) end)))) (string-append (substring part 0 end) "/" (substring part end (string-length part))) part))]) (cdr parts) places))))))
+(def (append-map* f a b) (apply append (map f a b)))
 
 ;; the notes above a page: words of the locale, with names in them
 (define-helper! "SanitizeHTML" (lambda (s) (html (sanitize (go-text s)))))
 (define-helper! "RenderMarkdownToHtml" (lambda (ctx s) (or (markdown->html (go-text s) (make-links "" "" "" #f)) (html (escape-text (go-text s))))))
+
+;;; What a text points at: #12, !12, owner/repo#12, @name and a commit's id (modules/references). user? and commit?
+;;; say whether there is one; base: the address of the repository, site: that of the server, with a / at the end.
+
+(defstruct names (site base user? commit?) final: #t)
+(def current-names (make-parameter #f))
+(def link-patterns
+  (list (cons 'issue "(?:\\s|^|\\(|\\[|'|\")([#!][0-9]+)(?=\\s|$|\\)|\\]|'|\"|[:;,.?!]\\s|[:;,.?!]$)")
+        (cons 'other "(?:\\s|^|\\(|\\[)([0-9a-zA-Z_.-]+/[0-9a-zA-Z_.-]+[#!][0-9]+)(?=\\s|$|\\)|\\]|[:;,.?!]\\s|[:;,.?!]$)")
+        (cons 'user "(?:\\s|^|\\(|\\[)(@[0-9a-zA-Z_](?:[0-9a-zA-Z_.-]*[0-9a-zA-Z_-])?)(?='|\\s|[:,;.?!]\\s|[:,;.?!]?$|\\)|\\])")
+        (cons 'commit "(?:^|\\s)[^0-9A-Za-z_]*([0-9a-f]{7,64})(?=[^0-9A-Za-z_]*(?:\\s|$))")))
+(def (link-to address class nodes) (element "a" [(cons "href" address) (cons "class" class)] nodes))
+(def (short-id s) (if (> (string-length s) 10) (substring s 0 10) s))
+(def url-pattern (cons 'url "(https?://[^\\s\"'<>`]*[^\\s\"'<>`.,;:!?)\\]])"))
+(def (with-references s names (patterns link-patterns))
+  (if (or (not names) (> (string-length s) 100000)) (with-emoji s)
+    (let next ((from 0) (out []))
+      (def (link kind a b)                  ; => a node, or #f: it is only text
+        (let* ((word (substring s a b)) (i (and (eq? kind 'other) (or (string-index word #\#) (string-index word #\!)))) (number (lambda (i) (string-append (if (char=? (string-ref word i) #\!) "/pulls/" "/issues/") (substring word (+ i 1) (string-length word))))))
+          (case kind
+            ((url) (link-to word "link" [(XMLText word)]))
+            ((issue) (link-to (string-append (names-base names) (number 0)) "ref-issue" [(XMLText word)]))
+            ((other) (link-to (string-append (names-site names) (substring word 0 i) (number i)) "ref-issue" [(XMLText word)]))
+            ((user) (let (n (substring word 1 (string-length word))) (and ((names-user? names) n) (link-to (string-append (names-site names) n) "mention" [(XMLText word)]))))
+            (else (and (pregexp-match "[0-9]" word) ((names-commit? names) word) (link-to (string-append (names-base names) "/commit/" word) "commit" [(element "code" [] [(XMLText (short-id word))])]))))))
+      (def (first-of from)                  ; the first thing that is a link => (start end node)
+        (foldl (lambda (p best)
+                 (let look ((at from))
+                   (let (m (and (<= at (string-length s)) (pregexp-match-positions (cdr p) s at)))
+                     (if (or (not m) (and best (>= (caadr m) (car best)))) best
+                       (let (node (link (car p) (caadr m) (cdadr m))) (if node [(caadr m) (cdadr m) node] (look (cdadr m))))))))
+               #f patterns))
+      (let (f (and (< from (string-length s)) (first-of from)))
+        (if (not f) (append-reverse* out (with-emoji (substring s from (string-length s))))
+          (let* ((before (substring s from (car f))) (word (and (equal? (attribute (caddr f) "class") "ref-issue") (pregexp-match-positions "(?:^|\\s|\\()(?i:(close[sd]?|fix(?:e[sd])?|resolve[sd]?|reopen(?:s|ed)?)):? $" before)))
+                 (nodes (if word (append (with-emoji (substring before 0 (caadr word))) [(element "span" [["class" . "issue-keyword"]] [(XMLText (substring before (caadr word) (cdadr word)))])] (with-emoji (substring before (cdadr word) (string-length before)))) (with-emoji before))))
+            (next (cadr f) (cons (caddr f) (append-reverse* nodes out)))))))))
+
+;;; A commit's message: its links, and the rest as a link to the commit (modules/templates/util_render.go)
+
+(def (metas-names metas) (and (hash-table? metas) (hash-get metas 'names)))
+(def (message-html s names link)
+  (let (nodes (with-references s names (cons url-pattern link-patterns)))
+    (html->string (if link (map (lambda (n) (if (XMLText? n) (link-to link "default-link muted" [n]) n)) nodes) nodes))))
+(def (with-code s) (html (pregexp-replace* "`([^`]+)`" s "<code class=\"inline-code-block\">\\1</code>")))
+(def (head-of s) (let (i (string-index s #\newline)) (if i (substring s 0 i) s)))
+(define-helper! "RenderCommitMessage" (lambda (ctx message (metas #f)) (with-code (message-html (head-of (string-trim (go-text message))) (metas-names metas) #f))))
+(define-helper! "RenderCommitMessageLinkSubject" (lambda (ctx message link (metas #f)) (with-code (message-html (string-trim (head-of (string-trim (go-text message)))) (metas-names metas) (go-text link)))))
+(define-helper! "RenderCommitBody"
+  (lambda (ctx message (metas #f))
+    (let* ((s (string-trim (go-text message))) (i (string-index s #\newline))) (html (if i (message-html (string-trim-left* (substring s i (string-length s))) (metas-names metas) #f) "")))))
+(def (string-trim-left* s) (pregexp-replace "^\\s+" s ""))
+
+;;; Titles and names: text with emoji, and `code`
+
+(def (emoji-html s) (html (html->string (with-emoji s))))
+(def (title-html s names)
+  (let loop ((s s) (out []))
+    (let (m (pregexp-match-positions "`([^`]+)`" s))
+      (if (not m) (html (html->string (append-reverse* out (with-references s names))))
+        (loop (substring s (cdar m) (string-length s))
+              (cons (element "code" [["class" . "inline-code-block"]] [(XMLText (substring s (caadr m) (cdadr m)))]) (append (reverse (with-references (substring s 0 (caar m)) names)) out)))))))
+(def (append-reverse* a b) (if (null? a) b (append-reverse* (cdr a) (cons (car a) b))))
+;; :name: => the character itself
+(def (with-aliases s)
+  (let (names (cdr (force emoji)))
+    (let loop ((s s) (out ""))
+      (let (m (pregexp-match-positions ":([A-Za-z0-9_+-]+):" s))
+        (if (not m) (string-append out s)
+          (let (e (hash-get names (substring s (caadr m) (cdadr m))))
+            (if e (loop (substring s (cdar m) (string-length s)) (string-append out (substring s 0 (caar m)) (car e)))
+              (loop (substring s (- (cdar m) 1) (string-length s)) (string-append out (substring s 0 (- (cdar m) 1)))))))))))
+(def (emoji-of name) (let (e (hash-get (cdr (force emoji)) name)) (if e (car e) (string-append "<img alt=\":" (escape-text name) ":\" src=\"/assets/img/emoji/" (path-escape name) ".png\"></img>"))))

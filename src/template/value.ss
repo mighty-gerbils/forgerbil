@@ -43,7 +43,11 @@
             ((procedure? x) (apply x args))
             (else x))))
    ((void? v) v)
+   ((assq name number-methods) => (lambda (p) (apply (cdr p) v args)))
    (else (error "no field in this value" name v))))
+;; Go gives methods to its number and time types too (FormatDate, Format): name => a procedure of the value
+(def number-methods [])
+(def (define-number-method! name f) (set! number-methods (cons (cons name f) number-methods)))
 (def none (list 'none))
 
 (def (true? v)
@@ -61,7 +65,7 @@
 
 (def (go-length v)
   (cond ((list? v) (length v)) ((string? v) (u8vector-length (string->utf8 v))) ((safe? v) (go-length (safe-text v)))
-        ((hash-table? v) (hash-length v)) ((void? v) 0) (else (error "len of this value" v))))
+        ((hash-table? v) (hash-length v)) ((void? v) 0) ((and (object? v) (hash-get (object-fields v) 'Len)) => identity) (else (error "len of this value" v))))
 
 (def (go-index v . keys)
   (if (null? keys) v
@@ -195,7 +199,8 @@
                          ((>= arg (vector-length given)) (display (string-append "%!" (string verb) "(MISSING)") out) (loop (+ i 1) arg))
                          (else
                           (let (v (vector-ref given arg))
-                            (case verb
+                            (case (if (and (void? v) (not (char=? verb #\v))) 'nothing verb)
+                              ((nothing) (put (string-append "%!" (string verb) "(<nil>)")))
                               ((#\d) (put (string-append (if (and plus? (number? v) (>= v 0)) "+" "") (go-text v))))
                               ((#\f) (put (fixed v (or places 6))))
                               ((#\q) (put (go-quote (go-text v))))

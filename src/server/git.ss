@@ -124,7 +124,7 @@
              (let* ((below (substring line (string-length folder) (string-length line))) (slash (string-index below #\/)) (name (if slash (substring below 0 slash) below)))
                (when (and (hash-get wanted name) (not (hash-get table name))) (hash-put! table name id) (set! left (- left 1)))))))
     (let/cc done
-      (run-git directory (append ["--literal-pathspecs" "log" "--format=commit %H" "--name-only" "-z" "-m" "--first-parent" commit "--"] (if (string=? folder "") [] [folder])) #f
+      (run-git directory (append ["--literal-pathspecs" "log" "--format=commit %H" "--name-only" "--no-renames" "-z" "-c" commit "--"] (if (string=? folder "") [] [folder])) #f
                (lambda (out)
                  (drain out
                    (lambda (b n)

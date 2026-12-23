@@ -1,7 +1,7 @@
 ;;; repo.ss: a repository's code pages, and git over HTTP.
 (import :std/error :std/io :std/net/http/server :std/string/misc :std/encoding/zlib :std/crypto/digest :std/text/pregexp
         "../template/value" "settings" "locale" "helpers" "db" "model" "git" "web" "language" "markup" "odd")
-(export no-such-page repo-page git-request define-repo-page! assign-ref! resolve ref-commit known-commit commit-object author first-line take lines-of raw-file)
+(export reference-names no-such-page repo-page git-request define-repo-page! assign-ref! resolve ref-commit known-commit commit-object author first-line take lines-of raw-file)
 
 ;; the pages other modules serve below a repository: the first name after it => (rq repo o mode directory refs home rest)
 (def repo-pages (make-hash-table-string))
@@ -18,8 +18,16 @@
   (let* ((owner (user-by-name owner-name)) (repo (and owner (repo-by-name owner repo-name))) (mode (if repo (access-mode (rq-user rq) owner repo) 0)))
     (if (> mode 0) (found owner repo mode) (not-found rq))))
 
+;; what a text of this repository may point at
+(def (reference-names repo doer directory)
+  (let (link (repo-link repo))
+    (make-names "/" link
+      (lambda (name) (let (u (user-by-name name)) (and u (memv (hash-ref u 'type) '(0 1 #f)) (or (eqv? (hash-ref u 'visibility) 0) (and doer (eqv? (hash-ref u 'visibility) 1)) (and doer (or (on? (hash-ref doer 'is_admin)) (eqv? (hash-ref doer 'id) (hash-ref u 'id))))))))
+      (lambda (id) (and (commit-id directory id) #t)))))
+
 (def (assign-repo! rq owner repo mode)
   (let* ((units (repo-units repo)) (o (repo-object repo owner units)) (link (repo-link repo)) (id (hash-ref repo 'id)) (u (rq-user rq)) (can (lambda (unit) (and (>= mode 2) (memv unit units) #t))) (full (field o 'FullName [])) (about (field o 'Description [])))
+    (hash-put! (object-fields o) 'ComposeMetas (lambda _ (go-map 'names (reference-names repo u (repo-path repo)))))
     (for-each (lambda (t) (put! rq (string->symbol (string-append "UnitType" (symbol->string (car t)))) (cdr t))) unit-types)
     (put! rq 'ContextUser (field o 'Owner []) 'Username (hash-ref owner 'name) 'HasAccess #t 'Permission (permission-object mode units) 'RepoName (hash-ref repo 'name) 'IsEmptyRepo (on? (hash-ref repo 'is_empty))
       'RepoLink link 'RepoRelPath full 'EnableFeed #t 'FeedURL link 'NumTags (value "SELECT count(*) FROM release WHERE repo_id = ? AND sha1 <> ''" id)

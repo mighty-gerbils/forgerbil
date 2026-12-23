@@ -2,7 +2,7 @@
 ;;; line, with limits, and made into the objects of the templates. Colours (Chroma) aren't ported: code is plain text.
 (import :std/error :std/io :std/string/misc :std/text/diff :std/text/pregexp :std/encoding/hex :std/crypto/digest
         "../template/value" "settings" "helpers" "db" "git" "odd")
-(export read-diff file-object changed-files name-hash section-object make-dline make-expander excerpt-head opens? dfile-name dfile-old-name dfile-binary? blob-lines lines-in sniff-image empty-tree make-budget)
+(export read-diff read-patch dfile-sections file-object changed-files name-hash section-object make-dline make-expander excerpt-head opens? dfile-name dfile-old-name dfile-binary? blob-lines lines-in sniff-image empty-tree make-budget)
 
 ;; type: 1 the same, 2 added, 3 removed, 4 the head of a section; info: an expander, for a head
 (defstruct dline (type left right match text info) final: #t)
@@ -47,14 +47,21 @@
               (loop (+ i 2) names (cons (case (integer->char d) ((#\a) 7) ((#\b) 8) ((#\t) 9) ((#\n) 10) ((#\v) 11) ((#\f) 12) ((#\r) 13) (else d)) out)))))
          (else (loop (+ i 1) names (cons c out))))))))
 
+;; a diff someone stored has them without quotes when they are plain: a/name b/name
+(def (header-names b)
+  (let (quoted (quoted-names b 11))
+    (if (pair? quoted) quoted
+      (let (m (pregexp-match "^diff --git (?:a|\\\\a)/(.*) (?:b|\\\\b)/(.*)$" (text-of b))) (if m (cdr m) [])))))
+
 (def (hunk-numbers text)                    ; "@@ -1,8 +1,9 @@ …" => 1 8 1 9; a size of one isn't written, and is 0 here as in Forgejo
   (let (m (pregexp-match "^@@ -([0-9]+)(?:,([0-9]+))? \\+([0-9]+)(?:,([0-9]+))? @@" text)) (if m (apply values (map (lambda (s) (if s (string->number s) 0)) (cdr m))) (values 0 0 0 0))))
 
 ;; the files of git diff with these arguments; of each at most so many lines (#f: 20,000)
-(def (read-diff directory arguments most)
+(def (read-patch text) (read-diff #f text 20000))
+(def (read-diff directory arguments most) ; directory #f: arguments is the diff itself
   (let ((files []) (file #f) (in-hunks? #f) (count 0) (left 1) (right 1) (lfs? #f) (limit (or most 20000)))
     (def (begin-file! b)
-      (let* ((names (quoted-names b 11)) (old (if (pair? names) (car names) "")) (new (if (and (pair? names) (pair? (cdr names))) (cadr names) old)))
+      (let* ((names (header-names b)) (old (if (pair? names) (car names) "")) (new (if (and (pair? names) (pair? (cdr names))) (cadr names) old)))
         (set! file (make-dfile (+ 1 (length files)) new old 2 #f #f #f #f (not (string=? new old)) #f [] 0 0 #f #f "" "")) (set! files (cons file files))
         (set! in-hunks? #f) (set! count 0) (set! left 1) (set! right 1) (set! lfs? #f)))
     (def (head! b)
@@ -101,9 +108,11 @@
                         (set! left l) (set! right r)))))
             ((92) (full?))
             ((43 45 32) (hunk-line! c b long?)))))))
-    (let-values (((code errors)
+    (def (from-git)
+     (let-values (((code errors)
                   (run-git directory (append ["--literal-pathspecs" "diff" "--no-color" "--no-ext-diff" "--no-textconv" "--src-prefix=\\a/" "--dst-prefix=\\b/" "-M"] arguments) #f (cut each-line <> line!))))
-      (unless (eqv? code 0) (error "git diff failed" errors)))
+      (unless (eqv? code 0) (error "git diff failed" errors))))
+    (if directory (from-git) (for-each (lambda (l) (line! (string->utf8 l) #f)) (string-split arguments #\newline)))
     (for-each (lambda (f) (set! (dfile-sections f) (map (lambda (s) (paired (list->vector (reverse s)))) (reverse (dfile-sections f))))) files)
     (reverse files)))
 
