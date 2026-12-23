@@ -3,6 +3,7 @@
 # The reference's own files are never opened by it.
 set -e
 GERBIL_TREE="${GERBIL_TREE-$HOME/.cache/forgerbil-scratch/staging-diff/out/gerbil}"
+[ -d "$GERBIL_TREE" ] || { GERBIL_TREE=; GERBIL_IMAGE="${GERBIL_IMAGE:-localhost/forgerbil-gerbil}"; }  # no tree of one's own: Containerfile.gerbil's
 cd "$(dirname "$0")/.."
 scratch="$HOME/.cache/forgerbil-scratch"
 podman rm -f -t 2 forgerbil-dev >/dev/null 2>&1 || true

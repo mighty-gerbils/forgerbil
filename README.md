@@ -1,0 +1,145 @@
+# Forgerbil
+
+[Forgejo](https://forgejo.org) in [Gerbil Scheme](https://git.cons.io/mighty-gerbils/gerbil): a port of Forgejo 17.0.4's server, for one container on Alpine with SQLite.
+
+- **The same pages.** Forgejo's own templates, styles and scripts, unchanged. Gerbil runs Go's templates, with html/template's escaping by context.
+- **The same data.** Forgejo 17's own tables, repository folders and `app.ini`. Stop one server, start the other on the same volume.
+- **Made to be swapped in.** Its first job is to replace the Forgejo at [git.cons.io](https://git.cons.io): see [Replacing a Forgejo](#replacing-a-forgejo).
+- **Checked against the original.** The tests do the same things to Forgejo and to Forgerbil and compare pages, API answers and database rows.
+
+> **Early days.** Swapping it in is easy, and so is going back, but parts that a busy forge needs are missing, git over SSH first of all. Good for trying out and hacking on; not yet for a forge people depend on.
+
+## What works
+
+| | |
+|---|---|
+| Accounts | signing in with a password, the dashboard, access tokens |
+| Code | browsing, raw files, history, commits and diffs, archives |
+| Git | clone, fetch and push over HTTP |
+| Issues | reading, writing, labels, milestones, assignees, reactions, pins, locks |
+| Pull requests | opening, comparing, reviews with remarks on lines, merging, updating, retargeting |
+| Releases | releases, tags, their files and feeds |
+| REST API | `/api/v1` for users, repositories, code, issues, pull requests, reviews and releases, to read and to change |
+
+**Not there yet:** git over SSH, making accounts or repositories, settings and administration pages, organisation pages and team rights, two-factor sign-in, protected branches (pushes and merges there are refused), webhooks, Actions, packages, LFS, wikis, projects, code colours, languages other than English. An address it doesn't know is a 404, though Forgejo's pages link to it. [AGENTS.md](AGENTS.md) has the whole list, and every known difference from Forgejo.
+
+## Try it
+
+You need Linux, `podman` and `git`; everything is built in containers.
+
+**1. Build.** Gerbil from source first (needed once; half an hour with `--build-arg JOBS=16`, longer with the usual 8), then the program and its image. The pages are taken out of Forgejo's own image.
+
+```sh
+git clone https://git.cons.io/mighty-gerbils/forgerbil.git && cd forgerbil
+podman build -t localhost/forgerbil-gerbil -f Containerfile.gerbil .
+tools/image.sh
+```
+
+**2. Make some data with Forgejo.** Forgerbil can't create a database yet, so Forgejo does that, once:
+
+```sh
+podman volume create forge
+podman run -d --name forgejo -p 127.0.0.1:3000:3000 -v forge:/var/lib/gitea \
+  -e FORGEJO__security__INSTALL_LOCK=true -e FORGEJO__database__DB_TYPE=sqlite3 \
+  -e FORGEJO__server__ROOT_URL=http://localhost:3000/ codeberg.org/forgejo/forgejo:17.0.4-rootless
+sleep 5
+podman exec forgejo forgejo admin user create --admin --username me --password 'change-Me-1' \
+  --email me@example.test --must-change-password=false
+```
+
+Sign in at <http://localhost:3000>, make a repository or two, then stop it. Never run both on one volume at the same time.
+
+```sh
+podman stop forgejo
+```
+
+**3. Start Forgerbil on it.**
+
+```sh
+podman run -d --name forgerbil -p 127.0.0.1:3000:3000 -v forge:/var/lib/gitea \
+  --read-only --tmpfs /tmp --cap-drop all --security-opt no-new-privileges localhost/forgerbil:latest
+```
+
+Same address, same account, same repositories. `podman logs forgerbil` shows what it does.
+
+TLS, rate limits and a firewall aren't its work: before it faces the internet, put a reverse proxy in front.
+
+## Replacing a Forgejo
+
+There is nothing to convert: Forgerbil opens the database, repositories and `app.ini` that are there. Stop Forgejo, start Forgerbil in its place; to go back, do the reverse. Forgejo carries on with what was written in between.
+
+### Before
+
+1. **The version has to be 17.0.** If yours is older, upgrade Forgejo itself to 17.0.4 first, by Forgejo's own instructions, and let it start once: that changes the tables. It can't be undone without a backup. (In December 2026 git.cons.io runs 16.0.7, so this step comes first there.)
+2. **The database has to be SQLite** (`DB_TYPE = sqlite3` in `app.ini`). There is no conversion from PostgreSQL or MySQL here. On another version or database Forgerbil stops at once and changes nothing.
+3. **See what would be missed.** This only reads, and lists what your forge uses and Forgerbil doesn't serve yet: SSH keys, second factors, protected branches, webhooks, Actions, packages and so on.
+
+   ```sh
+   tools/swap-check.sh /path/to/forgejo.db     # the PATH under [database] in app.ini
+   ```
+
+   Go on when the list is empty, or when you can live without what is on it.
+4. **Rehearse on a copy.** Stop Forgejo, copy its data (`cp -a`), start Forgejo again, and do the steps below with the copy on another port. That copy is your backup too.
+
+### The swap
+
+`FORGEJO` and `DATA` stand for the name of your container and its volume or folder. For Forgejo's **rootless** image:
+
+```sh
+podman stop FORGEJO
+podman run -d --name forgerbil --restart unless-stopped -p 127.0.0.1:3000:3000 -v DATA:/var/lib/gitea \
+  --read-only --tmpfs /tmp --cap-drop all --security-opt no-new-privileges localhost/forgerbil:latest
+```
+
+For Forgejo's **usual** image, which keeps everything in `/data`:
+
+```sh
+podman stop FORGEJO
+podman run -d --name forgerbil --restart unless-stopped -p 127.0.0.1:3000:3000 -v DATA:/data \
+  -e FORGERBIL_CONFIG=/data/gitea/conf/app.ini \
+  --read-only --tmpfs /tmp --cap-drop all --security-opt no-new-privileges localhost/forgerbil:latest
+```
+
+For a Forgejo **installed without a container**, the same rules apply, though this one hasn't been tried yet:
+
+- every folder that `app.ini` names is mounted at the same path as outside, `-v /var/lib/forgejo:/var/lib/forgejo` for example, and `app.ini` itself with `:ro`;
+- `FORGERBIL_CONFIG` says where `app.ini` is;
+- the server runs as the user who owns the files: `--user UID:GID`, and with rootless podman `--userns keep-id:uid=UID,gid=GID`.
+
+Use the port Forgejo had, and the proxy in front needs no change: addresses, links and access tokens stay the same. People sign in once more. Settings given to Forgejo as `FORGEJO__section__KEY` are in `app.ini` already; Forgerbil reads only that file.
+
+Then look: `podman logs forgerbil` says `listening on`, `/api/healthz` answers 200, and signing in, a repository's page, `git clone` and `git push` over HTTP work.
+
+### Going back
+
+```sh
+podman stop forgerbil
+podman start FORGEJO
+```
+
+**Never run both on the same data at once.** Take care that no service manager starts the other one again.
+
+### What git.cons.io still needs
+
+Before that swap makes sense: git over SSH, protected branches, two-factor sign-in, organisation pages and team rights, making accounts and repositories, settings pages, e-mail and webhooks. Whether anything else is missing, `tools/swap-check.sh` on a copy of its database will tell.
+
+## Speed
+
+`tools/measure.py`, both servers on one desktop computer:
+
+| | Forgejo | Forgerbil |
+|---|---|---|
+| a repository's home page | 266 a second | 483 a second |
+| the sign-in page | 6400 a second | 2646 a second |
+| memory after that | 286 MB | 89 MB |
+
+## Working on it
+
+- `src/template/`: Go's text/template and html/template. `src/server/`: the server.
+- [AGENTS.md](AGENTS.md) says what each module does, how the tests work, and the rules and traps. Despite the name it is for people too.
+- The comparison tests need a reference Forgejo at `localhost:3017` with test data (`test/data/`). How to set that one up isn't scripted yet.
+- What any Gerbil program could use goes into Gerbil's standard library instead, as `:std/text/diff` did.
+
+## License
+
+GPL-3.0-or-later, like Forgejo, whose templates, styles and scripts it shows and whose behaviour it ports. [LICENSES](LICENSES/README.md) lists what comes from elsewhere. Forgerbil is not made or endorsed by the Forgejo project.

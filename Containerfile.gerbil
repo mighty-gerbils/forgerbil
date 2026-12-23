@@ -1,0 +1,15 @@
+# The Gerbil that builds Forgerbil: v0.19-staging, from source, on Alpine (musl).
+# podman build -t localhost/forgerbil-gerbil -f Containerfile.gerbil .
+FROM docker.io/library/alpine:3.24 AS build
+RUN apk add --no-cache bash g++ gcc git linux-headers make musl-dev openssl-dev openssl-libs-static sqlite-dev sqlite-static zlib-dev zlib-static coreutils
+ARG GERBIL_REPO=https://git.cons.io/mighty-gerbils/gerbil.git
+ARG GERBIL_COMMIT=bcb9d38fe
+RUN git clone --filter=blob:none "$GERBIL_REPO" /src && cd /src && git checkout -q "$GERBIL_COMMIT" && git submodule update --init
+# each job takes up to 1 GB of memory: --build-arg JOBS=4 for a small computer
+ARG JOBS=8
+RUN cd /src && ./configure --prefix=/opt/gerbil --disable-shared --enable-march= && make -j"$JOBS" && make install
+
+FROM docker.io/library/alpine:3.24
+RUN apk add --no-cache gcc git make musl-dev openssl-dev openssl-libs-static sqlite-dev sqlite-static zlib-dev zlib-static
+COPY --from=build /opt/gerbil /opt/gerbil
+ENV PATH=/opt/gerbil/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
