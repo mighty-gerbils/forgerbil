@@ -21,11 +21,7 @@
   (cond ((or (safe? v) (number? v) (boolean? v) (void? v)) v)
         (else (html-text (go-text v)))))
 (def (html-text s)                          ; template.HTMLEscapeString: + stays
-  (call-with-output-string
-   (lambda (out)
-     (string-for-each
-      (lambda (c) (case c ((#\&) (display "&amp;" out)) ((#\<) (display "&lt;" out)) ((#\>) (display "&gt;" out)) ((#\") (display "&#34;" out)) ((#\') (display "&#39;" out)) ((#\nul) (display "\xFFFD;" out)) (else (write-char c out))))
-      s))))
+  (replaced s (lambda (c) (case c ((#\&) "&amp;") ((#\<) "&lt;") ((#\>) "&gt;") ((#\") "&#34;") ((#\') "&#39;") ((#\nul) "\xFFFD;") (else #f)))))
 
 (def (tr key . args) (html (apply formatted (message key) key (map for-html args))))
 (def (tr-text key . args) (apply formatted (message key) key args))

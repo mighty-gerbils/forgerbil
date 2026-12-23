@@ -6,7 +6,7 @@
 (export #t)
 
 (defstruct safe (kind text) final: #t transparent: #t)   ; kind: html url js jsstr css attr srcset
-(defstruct object (type fields) final: #t)
+(defstruct object (type (fields : HashTable)) final: #t)
 (defstruct func (procedure) final: #t)                   ; a function as a value, for {{call}}
 
 (def (html s) (make-safe 'html s))
@@ -114,9 +114,19 @@
             ((and (char=? (string-ref s 0) #\-) (char=? (string-ref s 1) #\.)) (string-append "-0" (substring s 1 (string-length s))))
             (else s)))))
 
-(def (joined strings between)
-  (if (null? strings) ""
-    (apply string-append (car strings) (map (lambda (s) (string-append between s)) (cdr strings)))))
+(def (joined strings between) (string-join strings between))
+
+;; s with some characters written another way. table: char => its replacement or #f. The text itself when there is none
+(def (replaced (s : :string) (table : :procedure))
+  => :string
+  (let (n (string-length s))
+    (let loop ((i 0) (start 0) (out []))
+      (if (< i n)
+        (let (r (table (string-ref s i)))
+          (if r (loop (+ i 1) (+ i 1) (cons r (if (< start i) (cons (substring s start i) out) out)))
+            (loop (+ i 1) start out)))
+        (if (null? out) s
+          (string-join (reverse (if (< start n) (cons (substring s start n) out) out)) ""))))))
 
 ;; fmt.Sprint: a space between two that are no strings
 (def (go-print . vs)
@@ -248,15 +258,11 @@
       (loop (cdr items) #f))))
 
 (def (write-json-string s out)
-  (write-char #\" out)
-  (string-for-each
-   (lambda (c)
-     (let (n (char->integer c))
-       (cond ((char=? c #\") (display "\\\"" out)) ((char=? c #\\) (display "\\\\" out))
-             ((char=? c #\newline) (display "\\n" out)) ((char=? c #\return) (display "\\r" out)) ((char=? c #\tab) (display "\\t" out))
-             ((= n 8) (display "\\b" out)) ((= n 12) (display "\\f" out))
-             ((or (< n 32) (memv n '(38 60 62 #x2028 #x2029)))
-              (display "\\u" out) (display (pad (number->string n 16) 4 #f #t) out))
-             (else (write-char c out)))))
-   s)
-  (write-char #\" out))
+  (write-string (string-append "\"" (replaced s json-special) "\"") out))
+(def (json-special (c : :char))
+  (let (n (char->integer c))
+    (cond ((char=? c #\") "\\\"") ((char=? c #\\) "\\\\")
+          ((and (>= n 32) (not (memv n '(38 60 62 #x2028 #x2029)))) #f)
+          ((char=? c #\newline) "\\n") ((char=? c #\return) "\\r") ((char=? c #\tab) "\\t")
+          ((= n 8) "\\b") ((= n 12) "\\f")
+          (else (string-append "\\u" (pad (number->string n 16) 4 #f #t))))))

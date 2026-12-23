@@ -493,22 +493,7 @@
 (def (text-of v) (cond ((string? v) v) ((void? v) "") (else (go-text v))))
 (def (kind-of v) (and (safe? v) (safe-kind v)))
 
-(def (replaced s table)                     ; table: char => its replacement or #f
-  (let (n (string-length s))
-    (let find ((i 0))
-      (cond ((= i n) s)
-            ((table (string-ref s i))
-             (call-with-output-string
-              (lambda (out)
-                (write-substring s 0 i out)
-                (let loop ((i i))
-                  (when (< i n)
-                    (let* ((c (string-ref s i)) (r (table c)))
-                      (if r (display r out) (write-char c out))
-                      (loop (+ i 1))))))))
-            (else (find (+ i 1)))))))
-
-(def (html-special c)
+(def (html-special (c : :char))
   (case c ((#\") "&#34;") ((#\') "&#39;") ((#\+) "&#43;") ((#\<) "&lt;") ((#\>) "&gt;") ((#\nul) "\xFFFD;") ((#\&) "&amp;") (else #f)))
 (def (html-special-but-amp c) (and (not (char=? c #\&)) (html-special c)))
 (def (nospace-special c)
@@ -570,7 +555,12 @@
 
 (def (url-process v norm?) (process-url (text-of v) (or norm? (eq? (kind-of v) 'url))))
 (def (hex? b) (or (<= 48 b 57) (<= 65 b 70) (<= 97 b 102)))
-(def (process-url s norm?)
+(def (process-url s norm?) (if (plain-url? s) s (process-url* s norm?)))
+;; only characters both ways of writing an address leave as they are
+(def (plain-url? (s : :string))
+  (let (n (string-length s))
+    (let loop ((i 0)) (or (= i n) (let (c (string-ref s i)) (and (or (alpha? c) (digit? c) (memv c '(#\- #\. #\_ #\~))) (loop (+ i 1))))))))
+(def (process-url* s norm?)
   (let* ((bytes (string->utf8 s)) (n (u8vector-length bytes)))
     (call-with-output-string
      (lambda (out)

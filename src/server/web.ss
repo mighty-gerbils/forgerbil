@@ -8,7 +8,7 @@
 
 (defstatus-code (429 "Too Many Requests"))
 (def (header rq name) (let (h (find (lambda (h) (string-ci=? (car h) name)) (rq-headers rq))) (and h (cdr h))))
-(def (string-ci=? a b) (string=? (string-downcase a) (string-downcase b)))
+(def (string-ci=? a b) (and (= (string-length a) (string-length b)) (string=? (string-downcase a) (string-downcase b))))
 (def (cookie rq name)
   (let (h (header rq "Cookie"))
     (and h (ormap (lambda (part) (let* ((part (string-trim part)) (i (string-index part #\=))) (and i (string=? (substring part 0 i) name) (substring part (+ i 1) (string-length part))))) (string-split h #\;)))))
@@ -82,13 +82,17 @@
 (def (put! rq . pairs) (let loop ((p pairs)) (unless (null? p) (hash-put! (rq-data rq) (car p) (cadr p)) (loop (cddr p)))))
 
 (def (current-url rq) (using (req (rq-raw rq) : Request) (string-append req.url.path (if req.url.query (string-append "?" req.url.query) ""))))
-(def (prepare! rq)
-  (let ((u (rq-user rq)) (page (go-map 'PLURAL_RULE_LANG 0 'PLURAL_RULE_FALLBACK 0 'PLURALSTRINGS_FALLBACK (go-map) 'DATETIMESTRINGS (go-map 'FUTURE (tr-text "relativetime.future") 'NOW (tr-text "relativetime.now")))) (plurals (go-map)))
+;; the words the pages' scripts say times with: the same on every page
+(def time-words
+  (delay
+   (let ((dates (go-map 'FUTURE (tr-text "relativetime.future") 'NOW (tr-text "relativetime.now"))) (plurals (go-map)))
     (for-each (lambda (k) (hash-put! plurals (string->symbol k) (field locale 'TrPluralStringAllForms [k])))
               '("relativetime.mins" "relativetime.hours" "relativetime.days" "relativetime.weeks" "relativetime.months" "relativetime.years" "relativetime.duration.secs" "relativetime.duration.mins"
                 "relativetime.duration.hours" "relativetime.duration.days" "relativetime.duration.weeks" "relativetime.duration.months" "relativetime.duration.years"))
-    (hash-put! page 'PLURALSTRINGS_LANG plurals)
-    (for-each (lambda (k) (when (field locale 'HasKey [k]) (hash-put! (hash-ref page 'DATETIMESTRINGS) (string->symbol k) (tr-text k)))) '("relativetime.1day" "relativetime.1week" "relativetime.1month" "relativetime.1year"))
+    (for-each (lambda (k) (when (field locale 'HasKey [k]) (hash-put! dates (string->symbol k) (tr-text k)))) '("relativetime.1day" "relativetime.1week" "relativetime.1month" "relativetime.1year"))
+    (cons plurals dates))))
+(def (prepare! rq)
+  (let* ((u (rq-user rq)) (words (force time-words)) (page (go-map 'PLURAL_RULE_LANG 0 'PLURAL_RULE_FALLBACK 0 'PLURALSTRINGS_FALLBACK (go-map) 'PLURALSTRINGS_LANG (car words) 'DATETIMESTRINGS (cdr words))))
     (set! (rq-page-data rq) page)
     (put! rq 'IsLandingPageOrganizations #f 'ShowRegistrationButton (setting-on? "service.SHOW_REGISTRATION_BUTTON" (not (setting-on? "service.DISABLE_REGISTRATION" #f))) 'ShowMilestonesDashboardPage #t
       'ShowFooterVersion (setting-on? "other.SHOW_FOOTER_VERSION" #t) 'DisableDownloadSourceArchives #f 'EnableSwagger (setting-on? "api.ENABLE_SWAGGER" #t) 'EnableOpenIDSignIn #f 'RunModeIsProd #t
@@ -101,15 +105,15 @@
 
 (def show-missing? (getenv "FORGERBIL_MISSING" #f))
 (def log-lock (make-mutex 'log))
-(def (log-line . parts) (with-lock log-lock (lambda () (for-each display parts) (newline) (force-output))))
+(def (log-line . parts) (let (line (call-with-output-string (lambda (out) (for-each (cut display <> out) parts) (newline out)))) (with-lock log-lock (lambda () (display line) (force-output)))))
 
 (def (page rq status name)
   (let ((missing (make-hash-table)) (start (milliseconds)))
     (put! rq 'TemplateLoadTimes (make-func (lambda () (since start))))
-    (let (text (parameterize ((current-missing (if show-missing? (lambda (type name) (hash-put! missing (cons type name) #t)) void)))
-                 (render templates name (rq-data rq) (new-object 'TemplateContext 'Locale locale 'AvatarUtils avatar-utils 'Data (rq-data rq)))))
+    (let (bytes (parameterize ((current-missing (if show-missing? (lambda (type name) (hash-put! missing (cons type name) #t)) void)))
+                 (render-bytes templates name (rq-data rq) (new-object 'TemplateContext 'Locale locale 'AvatarUtils avatar-utils 'Data (rq-data rq)))))
       (when show-missing? (hash-for-each (lambda (k _) (log-line "missing: " name " " (or (car k) "") "." (cdr k))) missing))
-      (make-answer status '(("Content-Type" . "text/html; charset=utf-8") ("Cache-Control" . "max-age=0, private, must-revalidate") ("X-Frame-Options" . "SAMEORIGIN")) (string->utf8 text)))))
+      (make-answer status '(("Content-Type" . "text/html; charset=utf-8") ("Cache-Control" . "max-age=0, private, must-revalidate") ("X-Frame-Options" . "SAMEORIGIN")) bytes))))
 (def (plain status text) (make-answer status '(("Content-Type" . "text/plain;charset=utf-8") ("X-Content-Type-Options" . "nosniff")) (string->utf8 text)))
 (def (redirect to) (make-answer 303 (list (cons "Location" to) '("Cache-Control" . "max-age=0, private, must-revalidate") '("X-Frame-Options" . "SAMEORIGIN")) (u8vector)))
 (def (not-found rq)

@@ -1,5 +1,5 @@
 ;;; compare.ss cases.json expected.json: our answers against real Go's.
-(import :std/encoding/json "../../src/template/value" "../../src/template/render")
+(import :std/encoding/json :forgerbil/src/template/value :forgerbil/src/template/render)
 (export main)
 (def (go-value v)
   (cond ((hash-table? v) (let (t (make-hash-table)) (hash-for-each (lambda (k x) (hash-put! t (string->symbol k) (go-value x))) v) t))

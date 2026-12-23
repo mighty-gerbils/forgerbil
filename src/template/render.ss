@@ -1,14 +1,14 @@
 ;;; render.ss: templates made into procedures, each when it is first asked for, once for every context it is used in.
 ;;;   (def set (make-template-set (lambda (name) text-or-#f) functions))
-;;;   (render set "repo/home" data ctx) => the page
+;;;   (render set "repo/home" data ctx) => the page; render-bytes: in UTF-8
 (import :std/error "parse" "value" "escape")
-(export make-template-set render check-template define-function!)
+(export make-template-set render render-bytes check-template define-function!)
 
 ;; find: a template's name => its text; functions: name => procedure; ctx is what {{ctx}} gives
-(defstruct template-set (find functions trees outs compiled lock) final: #t constructor: :init!)
+(defstruct template-set (find functions trees outs compiled ready lock) final: #t constructor: :init!)
 (defmethod {:init! template-set}
   (lambda (self find functions)
-    (struct-instance-init! self find functions (make-hash-table-string) (make-hash-table) (make-hash-table) (make-mutex 'templates))))
+    (struct-instance-init! self find functions (make-hash-table-string) (make-hash-table) (make-hash-table) (make-hash-table-string) (make-mutex 'templates))))
 
 (def (define-function! set name procedure) (hash-put! (template-set-functions set) name procedure))
 
@@ -45,6 +45,35 @@
   (context-after set name c)
   (cadr (hash-ref (template-set-outs set) (key name c))))
 
+;;; Where a page is written: bytes, and how many of them are used
+
+(defstruct sink ((bytes : :u8vector) (used : :fixnum)) final: #t)
+(def (new-sink) (make-sink (make-u8vector 65536) 0))
+(def (room! (out : sink) (more : :fixnum))
+  => :void
+  (let (size (u8vector-length out.bytes))
+    (when (> (+ out.used more) size)
+      (let (bigger (make-u8vector (max (* 2 size) (+ out.used more))))
+        (subu8vector-move! out.bytes 0 out.used bigger 0)
+        (set! out.bytes bigger)))))
+(def (put-bytes! (out : sink) (b : :u8vector))
+  => :void
+  (let (n (u8vector-length b))
+    (room! out n)
+    (subu8vector-move! b 0 n out.bytes out.used)
+    (set! out.used (: (+ out.used n) :fixnum))))
+(def (put-string! (out : sink) (s : :string))
+  => :void
+  (let (n (string-length s))
+    (room! out n)
+    (let ((bytes out.bytes) (start out.used))
+      (let loop ((i 0))
+        (let (code (if (< i n) (char->integer (string-ref s i)) 128))
+          (cond ((< code 128) (u8vector-set! bytes (+ start i) code) (loop (+ i 1)))
+                (else (set! out.used (: (+ start i) :fixnum))
+                      (when (< i n) (put-bytes! out (string->utf8 (if (zero? i) s (substring s i n)))))))))))) 
+(def (sink-content (out : sink)) (subu8vector out.bytes 0 out.used))
+
 ;;; Compiling. A node becomes (lambda (run dot vars out) …); vars holds the template's variables, by number.
 ;;; run: (set . ctx)
 
@@ -72,21 +101,23 @@
   (case (length steps)
     ((0) (lambda (run dot vars out) (void)))
     ((1) (car steps))
-    (else (let ((first (car steps)) (rest (in-order (cdr steps))))
-            (lambda (run dot vars out) (first run dot vars out) (rest run dot vars out))))))
+    ((2) (with ([a b] steps) (lambda (run dot vars out) (a run dot vars out) (b run dot vars out))))
+    ((3) (with ([a b c] steps) (lambda (run dot vars out) (a run dot vars out) (b run dot vars out) (c run dot vars out))))
+    (else (let ((a (car steps)) (b (cadr steps)) (c (caddr steps)) (rest (in-order (cdddr steps))))
+            (lambda (run dot vars out) (a run dot vars out) (b run dot vars out) (c run dot vars out) (rest run dot vars out))))))
 
 (def (compile-node set node scope new-variable!)
   (case (car node)
-    ((text) (let (s (cadr node)) (values (and (> (string-length s) 0) (lambda (run dot vars out) (write-string s out))) scope)))
+    ((text) (let (b (string->utf8 (cadr node))) (values (and (> (u8vector-length b) 0) (lambda (run dot vars out) (put-bytes! out b))) scope)))
     ((action)
      (let-values (((value scope) (compile-pipe set (cadr node) scope new-variable!)))
        (if (caddr (cadr node)) (values (lambda (run dot vars out) (value run dot vars)) scope)
          (let (escapers (map escaper-named (caddr node)))
            (values
             (match escapers
-              ([] (lambda (run dot vars out) (write-string (printed (value run dot vars)) out)))
-              ([one] (lambda (run dot vars out) (write-string (one (value run dot vars)) out)))
-              (else (lambda (run dot vars out) (write-string (printed (foldl (lambda (e v) (e v)) (value run dot vars) escapers)) out))))
+              ([] (lambda (run dot vars out) (put-string! out (printed (value run dot vars)))))
+              ([one] (lambda (run dot vars out) (put-string! out (one (value run dot vars)))))
+              (else (lambda (run dot vars out) (put-string! out (printed (foldl (lambda (e v) (e v)) (value run dot vars) escapers))))))
             scope)))))
     ((if with)
      (let*-values (((value inner) (compile-pipe set (cadr node) scope new-variable!))
@@ -222,15 +253,17 @@
 (def (whole set name)
   (with-lock (template-set-lock set)
     (lambda ()
-      (let (end (context-state (context-after set name start-context)))
-        (unless (eq? end 'text) (error (string-append name " ends in a " (symbol->string end) ", not in the text"))))
-      (compiled set name start-context))))
+      (or (hash-get (template-set-ready set) name) (let (p (make-whole set name)) (hash-put! (template-set-ready set) name p) p)))))
+(def (make-whole set name)
+  (let (end (context-state (context-after set name start-context)))
+    (unless (eq? end 'text) (error (string-append name " ends in a " (symbol->string end) ", not in the text"))))
+  (compiled set name start-context))
 
-(def (render set name data ctx)
-  (let ((body (whole set name))
-        (out (open-output-string)))
+(def (render-bytes set name data ctx)
+  (let ((body (whole set name)) (out (new-sink)))
     (body (cons set ctx) data out)
-    (get-output-string out)))
+    (sink-content out)))
+(def (render set name data ctx) (utf8->string (render-bytes set name data ctx)))
 
 ;; parses, escapes and compiles a template without running it: raises what is wrong
 (def (check-template set name) (whole set name) (void))

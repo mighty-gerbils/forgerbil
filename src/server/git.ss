@@ -4,6 +4,10 @@
 (export #t)
 
 (def git-program (getenv "FORGERBIL_GIT" "/usr/bin/git"))
+;; gxexec starts git for us: a fork of the server itself costs 15 ms and more, this under one; and git goes when the server does
+(def starter (getenv "FORGERBIL_GXEXEC" (path-expand "~~bin/gxexec")))
+(def starter? (file-exists? starter))
+(unless starter? (displayln "forgerbil: no " starter ", so every git command takes 15 ms longer"))
 (def (environment more)
   (append more ["PATH=/usr/local/bin:/usr/bin:/bin" "LANG=C.UTF-8" (string-append "HOME=" (getenv "FORGERBIL_GIT_HOME" "/tmp")) "GIT_CONFIG_NOSYSTEM=1" "GIT_TERMINAL_PROMPT=0"
                  "GIT_CONFIG_COUNT=3" "GIT_CONFIG_KEY_0=safe.directory" "GIT_CONFIG_VALUE_0=*" "GIT_CONFIG_KEY_1=core.quotePath" "GIT_CONFIG_VALUE_1=false"
@@ -22,7 +26,7 @@
 
 ;; give: (lambda (stdin) …) writes what git reads, or #f; take: (lambda (stdout) …). => git's exit code and its errors.
 (def (run-git directory args give take env: (env []))
-  (using (p (start-process! git-program (cons "git" args) directory: directory environment: (environment env)) : Process)
+  (using (p (start-process! git-program (cons "git" args) directory: directory environment: (environment env) gxexec: starter? helper: starter) : Process)
     (unwind-protect
      (let ((errors (spawn (lambda () (with-catch (lambda (_) (u8vector)) (lambda () (all-of (p.stderr)))))))
            (feeder (spawn (lambda ()

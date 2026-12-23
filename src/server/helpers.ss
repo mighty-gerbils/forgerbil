@@ -5,8 +5,7 @@
 
 (def (html-text s) (safe-text ((lambda (v) (tr-html v)) s)))
 (def (tr-html s)
-  (html (call-with-output-string
-         (lambda (out) (string-for-each (lambda (c) (case c ((#\&) (display "&amp;" out)) ((#\<) (display "&lt;" out)) ((#\>) (display "&gt;" out)) ((#\") (display "&#34;" out)) ((#\') (display "&#39;" out)) (else (write-char c out)))) s)))))
+  (html (replaced s (lambda (c) (case c ((#\&) "&amp;") ((#\<) "&lt;") ((#\>) "&gt;") ((#\") "&#34;") ((#\') "&#39;") (else #f))))))
 
 (def (current-seconds) (inexact->exact (floor (time->seconds (current-time)))))
 
@@ -39,7 +38,12 @@
 (def (size-and-class size class others)
   (values (if (and (pair? others) (number? (car others)) (not (zero? (car others)))) (car others) size)
           (if (and (pair? others) (pair? (cdr others)) (not (string=? (go-text (cadr others)) ""))) (string-append (go-text (cadr others)) " " class) class)))
+(def drawn (make-hash-table))                ; (name size class) => its HTML; the newest thousand or so
 (def (svg name . others)
+  (let (key (cons name others))
+    (or (hash-get drawn key)
+        (let (s (apply svg* name others)) (when (> (hash-length drawn) 1000) (set! drawn (make-hash-table))) (hash-put! drawn key s) s))))
+(def (svg* name . others)
   (let-values (((size class) (size-and-class 16 "" others)))
     (let* ((s (icon (go-text name))) (n (number->string size)) (class (string-trim class))
            (s (if (= size 16) s (replace-first (replace-first s "width=\"16\"" (string-append "width=\"" n "\"")) "height=\"16\"" (string-append "height=\"" n "\"")))))

@@ -46,6 +46,7 @@ Known differences in Markdown: `compare.py -m` shows them; ids of footnotes are 
 - A page asks for something we don't have yet: say so (`unported`, or a refusal), never pretend. Pushing to a repository with protected branches is refused, since the rules aren't checked yet.
 - An account with a second factor can't sign in here yet: a password alone is never enough for it.
 - A query to SQLite blocks the whole server: keep them short.
+- Speed: measure first (`tools/profile.sh <path>` says where the time goes). What helped, in order: git started by `gxexec` instead of a fork of the server (15 ms → 1 ms each), a page written as bytes into one typed buffer, prepared statements kept. Types (`(s : :string)`, `=> T`) belong on the loops over characters and bytes, where they remove the checks. `(:- x T)` and `(declare (not safe))` are promises nobody checks: never on anything that came from a request.
 
 ## Traps in Gerbil
 

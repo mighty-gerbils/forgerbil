@@ -1,5 +1,5 @@
 ;;; check-all.ss <templates folder> <helper.go>: every template of Forgejo's parsed, escaped and compiled.
-(import "../../src/template/render")
+(import :forgerbil/src/template/render)
 (export main)
 (def (read-text path) (call-with-input-file [path: path char-encoding: 'UTF-8] (lambda (p) (let (s (read-line p #f)) (if (eof-object? s) "" s)))))
 (def (files dir prefix)

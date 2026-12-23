@@ -1,5 +1,5 @@
 #!/bin/sh
-# serve.sh [modules | image]: starts the built server on a copy of the reference Forgejo's data, at http://localhost:3018 (container forgerbil-dev).
+# serve.sh [modules | image | profile]: starts the built server on a copy of the reference Forgejo's data, at http://localhost:3018 (container forgerbil-dev).
 # The reference's own files are never opened by it.
 set -e
 GERBIL_TREE="${GERBIL_TREE-$HOME/.cache/forgerbil-scratch/staging/out/gerbil}"
@@ -14,6 +14,7 @@ case "$1" in
     exec podman run -d --name forgerbil-dev --userns keep-id:uid=1000,gid=1000 --read-only --tmpfs /tmp --cap-drop all --security-opt no-new-privileges --security-opt label=disable \
       -p 127.0.0.1:3018:3000 -v "$scratch/copy:/var/lib/gitea" localhost/forgerbil:latest ;;
   modules) set -- sh -c "export PATH=/opt/gerbil/bin:\$PATH GERBIL_PATH=$PWD/.gerbil; exec gxi -e '(import :forgerbil/src/server/main)' -e '(main)'" ;;
+  profile) FORGERBIL_MISSING= ; set -- sh -c "export PATH=/opt/gerbil/bin:\$PATH GERBIL_PATH=$PWD/.gerbil; exec gxprof --eager -o /var/lib/gitea/profile.out $PWD/tools/profile.ss $FORGERBIL_PROFILE" ;;
   *) set -- /app/forgerbil ;;
 esac
 exec podman run -d --name forgerbil-dev --network host --security-opt label=disable -v "$PWD/.gerbil/bin:/app:ro" -v "$PWD:$PWD:ro" -v "$scratch/embedded:/assets:ro" -v "$PWD/data:/assets/data:ro" \
