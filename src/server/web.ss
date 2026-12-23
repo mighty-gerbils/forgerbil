@@ -71,6 +71,9 @@
         (hash-put! sessions token (cons id (current-seconds)))))
     token))
 (def (end-session! token) (when token (with-lock session-lock (lambda () (hash-remove! sessions token)))))
+;; every session of someone's, but not this one
+(def (end-other-sessions! id token)
+  (with-lock session-lock (lambda () (for-each (lambda (p) (when (and (eqv? (cadr p) id) (not (equal? (car p) token))) (hash-remove! sessions (car p)))) (hash->list sessions)))))
 (def (session-cookie) (setting "session.COOKIE_NAME" "session"))
 (def (set-cookie! rq name value age)
   (set! (rq-cookies rq)
@@ -139,16 +142,18 @@
 (def log-lock (make-mutex 'log))
 (def (log-line . parts) (let (line (call-with-output-string (lambda (out) (for-each (cut display <> out) parts) (newline out)))) (with-lock log-lock (lambda () (display line) (force-output)))))
 
-(def (flash kind message) (new-object 'Flash 'ErrorMsg (if (eq? kind 'ErrorMsg) message "") 'SuccessMsg (if (eq? kind 'SuccessMsg) message "") 'InfoMsg "" 'WarningMsg ""))
-;; a note for the next page someone sees, in a cookie; the page cleans it (SanitizeHTML). kind: "error" or "success"
-(def (flash! rq kind message) (set-cookie! rq "flash" (string-append kind "=" (query-escape message)) #f))
+(def flash-kinds '(("error" . ErrorMsg) ("success" . SuccessMsg) ("info" . InfoMsg) ("warning" . WarningMsg)))
+(def (flash . kinds+messages)               ; 'ErrorMsg "…" …
+  (let (o (new-object 'Flash 'ErrorMsg "" 'SuccessMsg "" 'InfoMsg "" 'WarningMsg "")) (let loop ((l kinds+messages)) (when (pair? l) (hash-put! (object-fields o) (car l) (cadr l)) (loop (cddr l)))) o))
+;; notes for the next page someone sees, in a cookie; the page cleans them (SanitizeHTML). kind: "error", "success", "info" or "warning"
+(def (flash! rq . kinds+messages)
+  (set-cookie! rq "flash" (let loop ((l kinds+messages) (out [])) (if (pair? l) (loop (cddr l) (cons (string-append (car l) "=" (query-escape (cadr l))) out)) (joined (reverse out) "&"))) #f))
 (def (take-flash! rq)
   (let (s (cookie rq "flash"))
     (when (and s (not (string=? s "")))
       (set-cookie! rq "flash" "" 0)
       (unless (hash-get (rq-data rq) 'Flash)
-        (for-each (lambda (p) (cond ((equal? (car p) "error") (put! rq 'Flash (flash 'ErrorMsg (or (cdr p) "")))) ((equal? (car p) "success") (put! rq 'Flash (flash 'SuccessMsg (or (cdr p) ""))))))
-                  (decoded-query s))))))
+        (let (l (filter-map (lambda (p) (let (kind (assoc (car p) flash-kinds)) (and kind [(cdr kind) (or (cdr p) "")]))) (decoded-query s))) (when (pair? l) (put! rq 'Flash (apply flash (apply append l)))))))))
 (def (page rq status name)
   (take-flash! rq)
   (let ((missing (make-hash-table)) (start (milliseconds)))

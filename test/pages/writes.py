@@ -77,7 +77,10 @@ norm = lambda b: re.sub(r"localhost:301[789]", "HOST", re.sub(r'datetime=\\?"[^"
 def answers(base, o, steps):                # what one server says to each; a step may also be a function of its address
     cs = {}; out = []
     for step in steps:
-        if callable(step): out.append(step(base)); continue
+        if callable(step):
+            try: out.append(step(base))
+            except OSError as e: out.append((0, None, None, f"no answer from {base}: {e!r} at {time.time():.2f}"))   # says which one, and goes on
+            continue
         who, method, path, fields, kind = step; fields = {k: v(base) if callable(v) else v for k, v in fields.items()} if fields else fields
         st, ct, loc, body = send(o[base, who], base, method, path.replace("{c}", cs.get("c", "0")), fields, kind); body = norm(body); m = re.search(r"issuecomment-(\d+)", body)
         if m: cs.setdefault("c", m[1])

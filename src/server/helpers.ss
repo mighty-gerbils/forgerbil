@@ -149,6 +149,7 @@
    ("AppName" app-name) ("AppSlogan" (lambda () (setting "APP_SLOGAN" ""))) ("AppDisplayName" app-display-name) ("AppSubUrl" (constant "")) ("AssetUrlPrefix" (constant "/assets")) ("AppUrl" app-url)
    ("AppVer" (constant version)) ("AppVerNoMetadata" (constant "17.0.4")) ("AssetVersion" (constant asset-version)) ("AppDomain" (lambda () (setting "server.DOMAIN" "localhost")))
    ("AppDocsURL" (lambda (path) (string-append "https://forgejo.org/docs/v17.0" (if (string-prefix? "/" path) "" "/") path)))
+   ("AppNextDocsURL" (lambda (path) (string-append "https://forgejo.org/docs/next" (if (string-prefix? "/" path) "" "/") path)))
    ("RepoFlagsEnabled" (lambda () (setting-on? "repository.ENABLE_FLAGS" #f))) ("DefaultShowFullName" (lambda () (setting-on? "ui.DEFAULT_SHOW_FULL_NAME" #f)))
    ("ShowFooterTemplateLoadTime" (lambda () (setting-on? "other.SHOW_FOOTER_TEMPLATE_LOAD_TIME" #t))) ("LoadTimes" since) ("ShowFooterPoweredBy" (lambda () (setting-on? "other.SHOW_FOOTER_POWERED_BY" #t)))
    ("AllowedReactions" (constant '("+1" "-1" "laugh" "hooray" "confused" "heart" "rocket" "eyes"))) ("CustomEmojis" (constant '("git" "gitea" "codeberg" "gitlab" "github" "gogs" "forgejo")))
@@ -167,7 +168,7 @@
 (def (commit-body ctx message . _) (let (i (string-index message #\newline)) (html (if i (html-text (string-trim (substring message i (string-length message)))) ""))))
 
 (def unported
-  '("ExecuteTemplate" "DumpVar" "JSEscape" "SanitizeHTML" "SanitizeHTMLStrict" "MigrationIcon" "ActionIcon" "SortArrow" "ContrastColor" "Sec2Time" "TimeSince" "TimeSinceUnix" "DateTime" "AppNextDocsURL"
+  '("ExecuteTemplate" "DumpVar" "JSEscape" "SanitizeHTML" "SanitizeHTMLStrict" "MigrationIcon" "ActionIcon" "SortArrow" "ContrastColor" "Sec2Time" "TimeSince" "TimeSinceUnix" "DateTime"
     "RenderIssueTitle" "RenderRefIssueTitle" "ReactionToEmoji" "RenderMarkdownToHtml" "RenderLabel" "RenderLabels" "RenderUser" "RenderReviewRequest" "ActionContent2Commits" "CommentMustAsDiff" "MirrorRemoteAddress" "FilenameIsImage"))
 (for-each (lambda (name) (hash-put! functions name (lambda _ (error (string-append name " is not ported yet"))))) unported)
 

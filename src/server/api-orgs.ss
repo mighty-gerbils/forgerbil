@@ -236,12 +236,14 @@
 
 ;;; Who the organisation doesn't want to hear from
 
-(define-org! "GET" "/list_blocked"
-  (lambda (c org)
-    (owner! c org)
-    (let-values (((l total) (page-or-all c "forgejo_blocked_user" "user_id = ?" [(row-id org)] "id"))) (paged! c total #f) (ok (map (lambda (b) (vector "block_id" (hash-ref b 'block_id) "created_at" (time-of (hash-ref b 'created_unix)))) l)))))
-(def (blocking c org name how)
-  (owner! c org)
-  (let (u (person c org name)) (when (organization? u) (stop 422 (string-append (hash-ref u 'name) " is an organization not a user"))) (change (lambda () (how org (row-id u)))) (nothing 204)))
-(define-org! "PUT" "/block/:" (lambda (c org name) (blocking c org name block!)))
-(define-org! "PUT" "/unblock/:" (lambda (c org name) (blocking c org name unblock!)))
+(def (blocked-by c who)
+  (let-values (((l total) (page-or-all c "forgejo_blocked_user" "user_id = ?" [(row-id who)] "id"))) (paged! c total #f) (ok (map (lambda (b) (vector "block_id" (hash-ref b 'block_id) "created_at" (time-of (hash-ref b 'created_unix)))) l))))
+(def (blocking c who name how)
+  (let (u (person c who name)) (when (organization? u) (stop 422 (string-append (hash-ref u 'name) " is an organization not a user"))) (change (lambda () (how who (row-id u)))) (nothing 204)))
+(define-org! "GET" "/list_blocked" (lambda (c org) (owner! c org) (blocked-by c org)))
+(define-org! "PUT" "/block/:" (lambda (c org name) (owner! c org) (blocking c org name block!)))
+(define-org! "PUT" "/unblock/:" (lambda (c org name) (owner! c org) (blocking c org name unblock!)))
+;; the same for oneself
+(define-api! "GET" "user/list_blocked" ["user"] (lambda (c) (signed! c) (blocked-by c (call-user c))))
+(define-api! "PUT" "user/block/:" ["user"] (lambda (c name) (signed! c) (blocking c (call-user c) name block!)))
+(define-api! "PUT" "user/unblock/:" ["user"] (lambda (c name) (signed! c) (blocking c (call-user c) name unblock!)))

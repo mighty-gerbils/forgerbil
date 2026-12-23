@@ -7,13 +7,13 @@
 - **Made to be swapped in.** Its first job is to replace the Forgejo at [git.cons.io](https://git.cons.io): see [Replacing a Forgejo](#replacing-a-forgejo).
 - **Checked against the original.** The tests do the same things to Forgejo and to Forgerbil and compare pages, API answers and database rows.
 
-> **Early days.** Swapping it in is easy, and so is going back, but parts that a busy forge needs are missing, settings pages first of all. Good for trying out and hacking on; not yet for a forge people depend on.
+> **Early days.** Swapping it in is easy, and so is going back, but parts that a busy forge needs are missing, protected branches first of all. Good for trying out and hacking on; not yet for a forge people depend on.
 
 ## What works
 
 | | |
 |---|---|
-| Accounts | signing in with a password, the dashboard, access tokens, rights by an organisation's teams |
+| Accounts | signing in with a password, the dashboard, settings (profile, password, addresses, SSH keys, access tokens), rights by an organisation's teams |
 | Code | browsing, raw files, history, commits and diffs, archives |
 | Git | clone, fetch and push over HTTP and SSH, deploy keys |
 | Issues | reading, writing, labels, milestones, assignees, reactions, pins, locks |
@@ -21,7 +21,7 @@
 | Releases | releases, tags, their files and feeds |
 | REST API | `/api/v1` for users, repositories, code, issues, pull requests, reviews, releases, notifications, organisations and teams, to read and to change |
 
-**Not there yet:** making accounts or repositories, settings and administration pages (so no way to add an SSH key), organisation pages, two-factor sign-in, protected branches (pushes and merges there are refused), webhooks, Actions, packages, LFS, wikis, projects, code colours, languages other than English. An address it doesn't know is a 404, though Forgejo's pages link to it. [AGENTS.md](AGENTS.md) has the whole list, and every known difference from Forgejo.
+**Not there yet:** making accounts or repositories, administration pages and the settings of a repository, organisation pages, two-factor sign-in, protected branches (pushes and merges there are refused), webhooks, Actions, packages, LFS, wikis, projects, code colours, languages other than English. An address it doesn't know is a 404, though Forgejo's pages link to it. [AGENTS.md](AGENTS.md) has the whole list, and every known difference from Forgejo.
 
 ## Try it
 
@@ -123,11 +123,13 @@ podman stop forgerbil
 podman start FORGEJO
 ```
 
+If SSH keys were added or removed in between and Forgejo uses OpenSSH (its usual image does, the rootless one doesn't), run `forgejo admin regenerate keys` once as its user: it keeps a list of keys in a file, which Forgerbil doesn't write.
+
 **Never run both on the same data at once.** Take care that no service manager starts the other one again.
 
 ### What git.cons.io still needs
 
-Its SSH server (Forgejo's built-in one, as user `gitea`) is the case that swaps without a change. Before the swap makes sense: protected branches, two-factor sign-in, organisation pages, making accounts and repositories, settings pages (SSH keys among them), e-mail and webhooks. Whether anything else is missing, `tools/swap-check.sh` on a copy of its database will tell.
+Its SSH server (Forgejo's built-in one, as user `gitea`) is the case that swaps without a change. Before the swap makes sense: protected branches, two-factor sign-in, organisation pages, making accounts and repositories, e-mail and webhooks. Whether anything else is missing, `tools/swap-check.sh` on a copy of its database will tell.
 
 ## Speed
 

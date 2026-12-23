@@ -65,15 +65,28 @@ def release_pages():   # drew/shelf, made by test/data/make-releases.py
 def org_pages():       # guild, hall and cellar, made by test/data/make-orgs.py: what each person may see of their repositories
     return ["/"] + [f"/{r}{p}" for r in ("guild/open", "guild/closed", "hall/table", "cellar/vault", "cellar/safe") for p in ("", "/src/branch/main/README.md", "/raw/branch/main/README.md", "/commits/branch/main", "/issues", "/issues/1", "/pulls", "/pulls/2", "/pulls/2/files", "/labels", "/milestones", "/releases", "/tags", "/tags/list", "/archive/main.zip", "/issues/new", "/releases/new", "/compare/main...side")]
 
+def settings_pages():  # one's own account; keys come from make-keys.py, tokens from make-tokens.py
+    s = "/user/settings"; new = s + "/applications/tokens/new"
+    return [s + p for p in ("", "/account", "/appearance", "/applications", "/keys", "/organization", "/organization?page=2", "/repos", "/repos?page=2", "/blocked_users", "/nothing")] + [new + q for q in ("", "?name=a&resource=all&scope=read:issue&scope=write:user", "?set_page=2&scope=&resource=public-only", "?set_page=1&repo_search=a", "?repo_search=drew/s&scope=read:misc", "?repo_search=%25", "?resource=repo-specific&add_selected_repo=drew/sample&scope=read:issue",
+      "?selected_repo=drew/talk&selected_repo=drew/sample&remove_selected_repo=drew/talk&page=1", "?selected_repo=nobody/nothing", "?selected_repo=x", "?selected_repo=drew/secret")]
+# what the port leaves out on purpose there: GPG keys, OAuth2 applications, deleting an account
+LEFT_OUT = [r'<h4 class="ui top attached header">\s*Manage GPG keys.*?(?=(?:</div>\s*){5}<footer)', r'<h4 class="ui top attached header">\s*Authorized OAuth2 applications.*?(?=</div>\s*<div class="ui g-modal-confirm delete modal" id="regenerate-token")', r'<h4 class="ui top attached error header">\s*Delete your account.*?(?=</div>\s*<div class="ui g-modal-confirm delete modal" id="delete-email")']
+def without_left_out(b):
+    t = b.decode("utf8", "replace")
+    for x in LEFT_OUT: t = re.sub("(?s)" + x, "", t)
+    return re.sub(r'value="[0-9a-f]{64}"', 'value="TEXT TO SIGN"', t).encode()
+
 def main():
-    quiet = "-q" in sys.argv; paths = [a for a in sys.argv[1:] if a.startswith("/")] or (MARKDOWN if "-m" in sys.argv else diff_pages() if "-d" in sys.argv else issue_pages() if "-i" in sys.argv else release_pages() if "-r" in sys.argv else org_pages() if "-o" in sys.argv else PAGES)
+    quiet = "-q" in sys.argv; paths = [a for a in sys.argv[1:] if a.startswith("/")] or (MARKDOWN if "-m" in sys.argv else diff_pages() if "-d" in sys.argv else issue_pages() if "-i" in sys.argv else release_pages() if "-r" in sys.argv else org_pages() if "-o" in sys.argv else settings_pages() if "-s" in sys.argv else PAGES)
     jobs = []
-    for who, user in (("visitor", None), ("drew", ("drew", "reference-Pass1"))) + ((("robin", ("robin", "reference-Pass1")), ("kim", ("kim", "reference-Pass1"))) if "-o" in sys.argv else ()):
+    for who, user in (("visitor", None), ("drew", ("drew", "reference-Pass1"))) + ((("robin", ("robin", "reference-Pass1")), ("kim", ("kim", "reference-Pass1"))) if "-o" in sys.argv or "-s" in sys.argv else ()):
         if "-v" in sys.argv and user and "-u" not in sys.argv: continue
         a, b = opener(REF, user), opener(OURS, user)
         jobs += [(who, p, a, b) for p in paths]
     def one(job):
         who, p, a, b = job; x, y = fetch(a, REF, p), fetch(b, OURS, p)
+        if "-r" in sys.argv: x, y = ((*r[:2], re.sub(rb"\b\d+ downloads?\b", b"N downloads", r[2])) for r in (x, y))   # this very test downloads; release-writes.py compares the counts
+        if "-s" in sys.argv: x, y = ((*r[:2], without_left_out(r[2])) for r in (x, y))
         d = [l for l in difflib.unified_diff(pieces(x[1], x[2]), pieces(y[1], y[2]), "forgejo", "port", lineterm="", n=1)][2:]
         return who, p, x, y, d
     bad = 0

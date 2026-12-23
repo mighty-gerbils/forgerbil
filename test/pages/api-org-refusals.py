@@ -37,7 +37,7 @@ def writes(o, t, r):  # every address that changes an organisation or a team of 
 own = [("POST", "orgs", {"username": "fresh"}), ("PUT", "orgs/guild/public_members/drew", None), ("DELETE", "orgs/guild/public_members/drew", None)]
 G = writes("guild", team("guild", "coders"), "open"); C = writes("cellar", team("cellar", "keepers"), "vault")
 root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))); src = open(root + "/src/server/api-orgs.ss").read()
-made = {(m, {"org": "orgs/:", "team": "teams/:", "api": ""}[k] + p) for k, m, p in re.findall(r'\(define-(org|team|api)! "(POST|PUT|PATCH|DELETE)" "([^"]*)"', src)}
+made = {(m, {"org": "orgs/:", "team": "teams/:", "api": ""}[k] + p) for k, m, p in re.findall(r'\(define-(org|team|api)! "(POST|PUT|PATCH|DELETE)" "([^"]*)"', src) if not p.startswith("user/")}   # one's own account: settings-refusals.py
 plain = lambda p: re.sub(r"/repos/.+", "/repos/:/:", re.sub(r"^(orgs|teams)/[^/]+", r"\1/:", re.sub(r"/(members|public_members|labels|block|unblock)/[^/]+", r"/\1/:", p)))
 ok("every address that changes something is tried", {(m, plain(p)) for m, p, _ in G + own} == made, {(m, plain(p)) for m, p, _ in G + own} ^ made)
 

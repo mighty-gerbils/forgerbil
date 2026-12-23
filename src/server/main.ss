@@ -1,6 +1,6 @@
 ;;; main.ss: Forgerbil's server. FORGERBIL_LISTEN (inet4:127.0.0.1:3018), FORGERBIL_CONFIG (Forgejo's app.ini), FORGERBIL_ASSETS.
 (import :std/error :std/interface :std/io :std/log :std/net/http/server :std/net/uri :std/string/misc :std/text/pregexp :std/time/timeout
-        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "repo" "commits" "issues" "issue-view" "pulls" "issue-forms" "issue-sets" "pushes" "merges" "reviews" "activity" (only-in "api" api as-caller!) (only-in "ssh" start-ssh! ssh-call) (only-in "release-pages" archive-page) (prefix-in "api-read" read/) (prefix-in "api-write" write/) (prefix-in "api-pulls" pulls/) (prefix-in "api-code" code/) (prefix-in "api-releases" releases/) (prefix-in "api-notify" notify/) (prefix-in "api-orgs" orgs/) (only-in "releases" attachment-page))
+        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "repo" "commits" "issues" "issue-view" "pulls" "issue-forms" "issue-sets" "pushes" "merges" "reviews" "activity" (only-in "api" api as-caller!) (only-in "ssh" start-ssh! ssh-call) (only-in "release-pages" archive-page) (prefix-in "api-read" read/) (prefix-in "api-write" write/) (prefix-in "api-pulls" pulls/) (prefix-in "api-code" code/) (prefix-in "api-releases" releases/) (prefix-in "api-notify" notify/) (prefix-in "api-orgs" orgs/) (prefix-in "api-keys" keys/) (only-in "settings-pages" settings-page leave-page) (only-in "releases" attachment-page))
 (export main)
 
 (def (home rq)
@@ -57,6 +57,8 @@
       ([] (if get? (home rq) (not-found rq)))
       (["user" "login"] (cond (get? (login rq)) (post? (login! rq)) (else (not-found rq))))
       (["user" "logout"] (if post? (logout! rq) (not-found rq)))
+      (["user" "settings" . rest] (if (or get? post?) (settings-page rq rest) (not-found rq)))
+      (["org" name "members" "action" "leave"] (if post? (leave-page rq name) (not-found rq)))
       (["api" "healthz"] (plain 200 "ok\n"))
       (["assets" . rest] (asset rq rest))
       (["avatars" name] (avatar rq name))

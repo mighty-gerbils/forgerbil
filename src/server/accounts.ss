@@ -1,0 +1,206 @@
+;;; accounts.ss: what somebody can change about their own account, as rows: SSH keys, access tokens, the password, e-mail addresses,
+;;; preferences (models/asymkey, models/auth/access_token.go, services/user). Callers know who asks and hold the transaction.
+;;; What can't be done is raised as a `refusal`; its words are HTML, ready to be shown.
+(import :std/error :std/io :std/os/process :std/string/misc :std/text/pregexp :std/encoding/hex :std/encoding/base64 (only-in :std/crypto/random random-bytes) (only-in :std/crypto/digest sha256)
+        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "password" (only-in "web" good-key log-line) (only-in "orgs" refusal refusal? refusal-words make-refusal) (only-in "issue-write" insert! id-of))
+(export #t)
+
+(def (words key . args) (safe-text (apply tr key args)))
+(def (deny! key . args) (raise (make-refusal (apply words key args))))
+(def (listed name default) (map (lambda (s) (string-downcase (string-trim s))) (string-split (setting name default) #\,)))
+;; what app.ini takes from everybody, or from those who sign in another way: "manage_ssh_keys", "manage_password" …
+(def (feature-off? u feature)
+  (or (and (> (or (hash-ref u 'login_type) 0) 1) (member feature (listed "admin.EXTERNAL_USER_DISABLE_FEATURES" ""))) (and (member feature (listed "admin.USER_DISABLED_FEATURES" "")) #t)))
+
+;;; SSH keys
+
+;; the fields of a key's data (RFC 4253): each has its length in four bytes before it. => u8vectors, or #f
+(def (key-fields bytes)
+  (let (end (u8vector-length bytes))
+    (let loop ((i 0) (out []))
+      (cond ((= i end) (reverse out)) ((> (+ i 4) end) #f)
+            (else (let* ((n (+ (* 16777216 (u8vector-ref bytes i)) (* 65536 (u8vector-ref bytes (+ i 1))) (* 256 (u8vector-ref bytes (+ i 2))) (u8vector-ref bytes (+ i 3)))) (to (+ i 4 n))) (and (<= to end) (loop to (cons (subu8vector bytes (+ i 4) to) out)))))))))
+(def (bit-length bytes)                     ; of a positive number
+  (let loop ((i 0)) (cond ((= i (u8vector-length bytes)) 0) ((zero? (u8vector-ref bytes i)) (loop (+ i 1))) (else (+ (* 8 (- (u8vector-length bytes) i 1)) (integer-length (u8vector-ref bytes i)))))))
+(def (number-of bytes) (foldl (lambda (b n) (+ (* 256 n) b)) 0 (u8vector->list bytes)))
+(def curves '(("ecdsa-sha2-nistp256" "nistp256" 65 256) ("ecdsa-sha2-nistp384" "nistp384" 97 384) ("ecdsa-sha2-nistp521" "nistp521" 133 521)))
+(def (utf8 b) (with-catch (lambda (_) "") (lambda () (utf8->string b))))
+(def (point? b size) (and (= (u8vector-length b) size) (= (u8vector-ref b 0) 4)))
+;; => (kind . bits), as ssh-keygen says them, or #f: not a key of a type we know, or not a whole one
+(def (key-kind type fields)
+  (let ((is? (lambda (n) (= (length fields) n))) (curve (assoc type curves)) (at (cut list-ref fields <>)))
+    (cond
+     ((string=? type "ssh-ed25519") (and (is? 2) (= (u8vector-length (at 1)) 32) '("ed25519" . 256)))
+     ((string=? type "ssh-rsa")
+      (and (is? 3) (<= 1 (u8vector-length (at 1)) 4) (<= 1 (u8vector-length (at 2)) 2049) (< (u8vector-ref (at 1) 0) 128) (< (u8vector-ref (at 2) 0) 128) (let (e (number-of (at 1))) (and (>= e 3) (odd? e))) (cons "rsa" (bit-length (at 2)))))
+     (curve (and (is? 3) (string=? (utf8 (at 1)) (cadr curve)) (point? (at 2) (caddr curve)) (cons "ecdsa" (cadddr curve))))
+     ((string=? type "sk-ssh-ed25519@openssh.com") (and (is? 3) (= (u8vector-length (at 1)) 32) '("ed25519-sk" . 256)))
+     ((string=? type "sk-ecdsa-sha2-nistp256@openssh.com") (and (is? 4) (string=? (utf8 (at 1)) "nistp256") (point? (at 2) 65) '("ecdsa-sk" . 256)))
+     (else #f))))
+(def least-bits '(("ed25519" . 256) ("ed25519-sk" . 256) ("ecdsa" . 256) ("ecdsa-sk" . 256) ("rsa" . 3071)))
+(def (bits-needed kind) (or (string->number (setting (string-append "ssh.minimum_key_sizes." kind) (setting (string-append "ssh.minimum_key_sizes." (string-upcase kind)) ""))) (cdr (assoc kind least-bits))))
+
+(def (key-data s)                           ; base64 => bytes, or #f
+  (and (pregexp-match "^[A-Za-z0-9+/]{16,12000}={0,2}$" s) (zero? (modulo (string-length s) 4)) (with-catch (lambda (_) #f) (lambda () (base64-decode s)))))
+;; what somebody pasted => "type data comment", one line, or a refusal (CheckPublicKeyString)
+(def (key-line-of pasted)
+  (let* ((s (string-trim pasted)) (wrong (lambda (why) (deny! "form.invalid_ssh_key" why))))
+    (when (or (text-at s "PRIVATE KEY") (string-prefix? "PuTTY-User-Key-File" s)) (deny! "form.must_use_public_key"))
+    (when (text-at s "-----BEGIN") (wrong "this server takes a key as one line, as in ~/.ssh/id_ed25519.pub, not in PEM form"))
+    (let*-values (((lines) (map (lambda (l) (if (string-suffix? "\r" l) (substring l 0 (- (string-length l) 1)) l)) (string-split s #\newline)))
+                  ((type data comment)
+                   (if (string-prefix? "---- BEGIN SSH2 PUBLIC KEY ----" s) (values "" (ssh2-data lines) "")
+                     (let* ((line (apply string-append lines)) (i (string-index line #\space)) (rest (if i (substring line (+ i 1) (string-length line)) "")) (j (string-index rest #\space)))
+                       (cond ((not i) (values "" line "")) (j (values (substring line 0 i) (substring rest 0 j) (string-trim (substring rest (+ j 1) (string-length rest))))) (else (values (substring line 0 i) rest "")))))))
+      (let* ((bytes (or (key-data data) (wrong "this isn't the data of a key"))) (fields (or (key-fields bytes) (wrong "the data of the key isn't whole"))) (own (if (pair? fields) (utf8 (car fields)) "")) (type (if (string=? type "") own type)))
+        (unless (string=? type own) (wrong (string-append "key type and content does not match: " type " - " own)))
+        (when (ormap (lambda (c) (or (char<? c #\space) (char=? c #\delete))) (string->list comment)) (wrong "only a single line with a single key please"))
+        (let (kind (or (key-kind type fields) (wrong (string-append "key type is not allowed, or the key isn't whole: " type))))
+          (when (and (setting-on? "server.MINIMUM_KEY_SIZE_CHECK" #t) (< (cdr kind) (bits-needed (car kind)))) (wrong (string-append "key length is not enough: got " (number->string (cdr kind)) ", needs " (number->string (bits-needed (car kind))))))
+          (string-trim (string-append type " " data " " comment)))))))
+(def (ssh2-data lines)                      ; without the first and the last line, and what is said about the key
+  (let loop ((l lines) (goes-on? #f) (out ""))
+    (cond ((null? l) out) ((or goes-on? (string-index (car l) #\:) (string-index (car l) #\-)) (loop (cdr l) (string-suffix? "\\" (car l)) out)) (else (loop (cdr l) #f (string-append out (string-trim (car l))))))))
+(def (fingerprint-of data) (string-append "SHA256:" (pregexp-replace "=+$" (base64-encode (sha256 (base64-decode data))) "")))
+
+(def (keys-of u) (rows "SELECT * FROM public_key WHERE owner_id = ? AND type <> 3 ORDER BY id" (id-of u)))
+(def (add-key! u title pasted)              ; => its row
+  (let* ((line (key-line-of pasted)) (mark (fingerprint-of (cadr (string-split line #\space)))))
+    (when (value "SELECT id FROM public_key WHERE fingerprint = ?" mark) (raise (make-refusal 'used)))
+    (when (value "SELECT id FROM public_key WHERE owner_id = ? AND name = ?" (id-of u) title) (raise (make-refusal 'named)))
+    (let (at (current-seconds))
+      (row "SELECT * FROM public_key WHERE id = ?" (insert! "public_key" 'owner_id (id-of u) 'name title 'fingerprint mark 'content line 'mode 2 'type 1 'login_source_id 0 'created_unix at 'updated_unix at 'verified 0)))))
+;; one's own only (Forgejo lets an administrator take away anybody's here, by its number). => #f: there is none
+(def (own-key u id) (row "SELECT * FROM public_key WHERE id = ? AND owner_id = ? AND type = 1" id (id-of u)))
+(def (kept-elsewhere? key) (let (id (or (hash-ref key 'login_source_id) 0)) (and (> id 0) (value "SELECT id FROM login_source WHERE id = ?" id) #t))) ; LDAP, say, gives it back anyway
+(def (delete-key! key) (run! "DELETE FROM public_key WHERE id = ?" (id-of key)))
+
+;; Showing that one has the private half: a text to sign, which counts for five to six minutes and for this person only
+(def (text-to-sign u (ago 0)) (hex-encode (sha256 (u8vector-append good-key (string->utf8 (string-append "verify " (number->string (id-of u)) " " (number->string (- (quotient (current-seconds) 60) ago))))))))
+(def keygen (getenv "FORGERBIL_SSH_KEYGEN" "/usr/bin/ssh-keygen"))
+(def (signed? key text signature)           ; ssh-keygen says so
+  (let* ((at (string-append "/tmp/forgerbil-signed-" (hex-encode (random-bytes 12)))) (signers (string-append at ".key")) (sig (string-append at ".sig")) (l (string-split (hash-ref key 'content) #\space))
+         (write-new (lambda (path s) (call-with-output-file [path: path create: #t permissions: #o600] (lambda (out) (write-subu8vector s 0 (u8vector-length s) out))))))
+    (unwind-protect
+     (begin
+       (write-new signers (string->utf8 (string-append "somebody " (car l) " " (cadr l) "\n"))) (write-new sig (string->utf8 signature))
+       (using (p (start-process! keygen ["ssh-keygen" "-Y" "verify" "-f" signers "-I" "somebody" "-n" (setting "server.DOMAIN" "localhost") "-s" sig] directory: "/tmp" environment: ["PATH=/usr/bin:/bin" "LANG=C.UTF-8"] gxexec: starter? helper: starter) : Process)
+         (unwind-protect
+          (let (errors (spawn (lambda () (with-catch void (lambda () (all-of (p.stderr)))))))
+            (with-catch void (lambda () (using (in (p.stdin) : Writer) (let (b (string->utf8 text)) (in.write b 0 (u8vector-length b))))))
+            (with-catch void (lambda () (Closer-close (p.stdin))))
+            (all-of (p.stdout)) (thread-join! errors)
+            (using (end (p.wait) : ProcessExit) (eqv? end.code 0)))
+          (p.close))))
+     (for-each (lambda (f) (when (file-exists? f) (delete-file f))) [signers sig]))))
+;; also as Windows' shells send it, with a line's end behind it
+(def (verified? u key signature)
+  (and (< (string-length signature) 20000)
+       (ormap (lambda (ago) (let (t (text-to-sign u ago)) (or (signed? key t signature) (and (< ago 2) (signed? key (string-append t "\r\n") signature))))) '(0 1 2 3 4 5))))
+
+;;; Access tokens
+
+(def letters "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
+(def (random-text n) (list->string (map (lambda (b) (string-ref letters (modulo b 64))) (u8vector->list (random-bytes n)))))
+(def (new-secret)                           ; => the token, its salt and its hash
+  (let ((token (hex-encode (random-bytes 20))) (salt (random-text 22))) (values token salt (password-hash token "pbkdf2$10000$50" (string->utf8 salt)))))
+(def categories* '("activitypub" "admin" "misc" "notification" "organization" "package" "issue" "repository" "user"))
+;; as Forgejo keeps them: each once, in its order, without what another one says already; "all" for all. #f: one we don't know
+(def (normal-scopes l)
+  (let* ((l (filter (lambda (s) (not (member s '("" "sudo")))) l)) (all? (member "all" l)) (has? (lambda (s) (member s l))))
+    (and (andmap (lambda (s) (or (member s '("all" "public-only")) (ormap (lambda (c) (member s [(string-append "read:" c) (string-append "write:" c)])) categories*))) l)
+         (let* ((of (map (lambda (c) (cond ((or all? (has? (string-append "write:" c))) (string-append "write:" c)) ((has? (string-append "read:" c)) (string-append "read:" c)) (else #f))) categories*))
+                (rest (if (andmap (lambda (s) (and s (string-prefix? "write:" s))) of) ["all"] (filter values of))))
+           (if (has? "public-only") (cons "public-only" rest) rest)))))
+(def (tokens-of u) (rows "SELECT * FROM access_token WHERE uid = ? ORDER BY created_unix DESC" (id-of u)))
+(def (token-named? u name) (and (value "SELECT id FROM access_token WHERE uid = ? AND name = ?" (id-of u) name) #t))
+;; repos: their ids, or #f: every one. => the token, which nobody can be told again
+(def (new-token! u name scopes repos)
+  (let-values (((token salt hash) (new-secret)))
+    (let* ((at (current-seconds)) (id (insert! "access_token" 'uid (id-of u) 'name name 'token_hash hash 'token_salt salt 'token_last_eight (substring token 32 40) 'scope (joined scopes ",") 'created_unix at 'updated_unix at 'resource_all_repos (if repos 0 1))))
+      (when repos (for-each (lambda (r) (insert! "access_token_resource_repo" 'token_id id 'repo_id r 'created_unix at)) repos))
+      token)))
+(def (renew-token! u id)                    ; => the new one, or #f: they have none by this number
+  (and (value "SELECT id FROM access_token WHERE id = ? AND uid = ?" id (id-of u))
+       (let-values (((token salt hash) (new-secret)))
+         (run! "UPDATE access_token SET token_hash = ?, token_salt = ?, token_last_eight = ?, updated_unix = ? WHERE id = ?" hash salt (substring token 32 40) (current-seconds) id) token)))
+(def (delete-token! u id)                   ; => #f: they have none by this number
+  (and (value "SELECT id FROM access_token WHERE id = ? AND uid = ?" id (id-of u))
+       (begin (run! "DELETE FROM access_token_resource_repo WHERE token_id = ?" id) (run! "DELETE FROM access_token WHERE id = ?" id) #t)))
+
+;;; The password
+
+(def kinds-of-letters
+  '(("lower" "abcdefghijklmnopqrstuvwxyz" "form.password_lowercase_one") ("upper" "ABCDEFGHIJKLMNOPQRSTUVWXYZ" "form.password_uppercase_one") ("digit" "0123456789" "form.password_digit_one")
+    ("spec" " !\"#$%&'()*+,-./:;<=>?@[\\]^_{|}~`" "form.password_special_one")))
+(def (letters-needed)
+  (let (l (filter (lambda (s) (not (string=? s ""))) (listed "security.PASSWORD_COMPLEXITY" "off")))
+    (if (member l '(() ("off"))) [] (let (found (filter (lambda (k) (member (car k) l)) kinds-of-letters)) (if (null? found) kinds-of-letters found)))))
+(def (check-new-password! s)
+  (let ((least (or (string->number (setting "security.MIN_PASSWORD_LENGTH" "8")) 8)) (needed (letters-needed)))
+    (when (< (u8vector-length (string->utf8 s)) least) (deny! "auth.password_too_short" least))
+    (unless (andmap (lambda (k) (ormap (lambda (c) (string-index (cadr k) c)) (string->list s))) needed)
+      (raise (make-refusal (string-append (words "form.password_complexity") "<ul>" (apply string-append (map (lambda (k) (string-append "<li>" (words (caddr k)) "</li>")) needed)) "</ul>"))))
+    ;; that asks haveibeenpwned.com, which isn't ported: it is said as when that can't be reached
+    (when (setting-on? "security.PASSWORD_CHECK_PWN" #f) (deny! "auth.password_pwned_err"))))
+;; the algorithm of app.ini when it is a pbkdf2, else Forgejo's usual one: it is kept with each password, so Forgejo reads it either way
+(def (new-algorithm)
+  (let (s (setting "security.PASSWORD_HASH_ALGO" "pbkdf2_hi"))
+    (cond ((member s '("pbkdf2" "pbkdf2_v2")) "pbkdf2$50000$50") ((and (pregexp-match "^pbkdf2\\$[0-9]{5,8}\\$[0-9]{2,3}$" s) (>= (string->number (cadr (string-split s #\$))) 50000)) s) (else "pbkdf2$320000$50"))))
+(def (set-password! u s)                    ; "remember me" ends everywhere
+  (let* ((salt (hex-encode (random-bytes 16))) (algorithm (new-algorithm)) (hash (password-hash s algorithm salt)))
+    (run! "DELETE FROM forgejo_auth_token WHERE uid = ?" (id-of u))
+    (run! "UPDATE user SET passwd = ?, passwd_hash_algo = ?, salt = ?, must_change_password = 0, updated_unix = ? WHERE id = ?" hash algorithm salt (current-seconds) (id-of u))))
+
+;;; E-mail addresses
+
+(def (emails-of u) (rows "SELECT * FROM email_address WHERE uid = ? ORDER BY id" (id-of u)))
+(def (own-email u id) (row "SELECT * FROM email_address WHERE id = ? AND uid = ?" id (id-of u)))
+(def (glob->regexp g) (string-append "^" (apply string-append (map (lambda (c) (case c ((#\*) ".*") ((#\?) ".") (else (if (or (char-alphabetic? c) (char-numeric? c) (char=? c #\-)) (string c) (string #\\ c))))) (string->list g))) "$"))
+(def (address? s)                           ; plainer than what mail allows: no quotes, comments or names
+  (let (m (pregexp-match "^([a-zA-Z0-9!#$%&'*+/=?^_`{|}~][a-zA-Z0-9!#$%&'*+/=?^_`{|}~-]*(?:\\.[a-zA-Z0-9!#$%&'*+/=?^_`{|}~-]+)*)@([a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?)$" s))
+    (and m (not (text-at (caddr m) "..")) (caddr m))))
+(def (allowed-domain? domain)
+  (let* ((among (lambda (names) (filter (lambda (g) (not (string=? g ""))) (apply append (map (cut listed <> "") names))))) (yes (among '("service.EMAIL_DOMAIN_ALLOWLIST" "service.EMAIL_DOMAIN_WHITELIST"))) (no (among '("service.EMAIL_DOMAIN_BLOCKLIST"))) (domain (string-downcase domain))
+         (in? (lambda (l) (ormap (lambda (g) (and (pregexp-match (glob->regexp g) domain) #t)) l))))
+    (if (pair? yes) (in? yes) (not (in? no)))))
+(def (add-email! u s)
+  (let (domain (address? s))
+    (unless (and domain (allowed-domain? domain)) (deny! "form.email_invalid"))
+    (when (value "SELECT id FROM email_address WHERE lower_email = ?" (string-downcase s)) (deny! "form.email_been_used"))
+    (insert! "email_address" 'uid (id-of u) 'email s 'lower_email (string-downcase s) 'is_activated 1 'is_primary 0)))
+(def (delete-email! e) (run! "DELETE FROM email_address WHERE id = ? AND is_primary = 0" (id-of e)))
+(def (make-primary! u e)
+  (keep-for-reports! u)
+  (run! "UPDATE user SET email = ?, updated_unix = ? WHERE id = ?" (hash-ref e 'email) (current-seconds) (id-of u))
+  (run! "UPDATE email_address SET is_primary = (id = ?) WHERE uid = ?" (id-of e) (id-of u)))
+
+;;; The profile
+
+;; Whoever was reported can't change what the report is about: how it was then is kept with it (moderation's shadow copy)
+(def (keep-for-reports! u)
+  (when (value "SELECT id FROM abuse_report WHERE content_type = 1 AND content_id = ? AND shadow_copy_id IS NULL LIMIT 1" (id-of u))
+    (let* ((u (user-by-id (id-of u))) (of (lambda (k) (text (hash-ref u k)))) (n (lambda (k) (or (hash-ref u k) 0)))
+           (id (insert! "abuse_report_shadow_copy" 'created_unix (current-seconds) 'raw_value
+                 (go-json (vector "Name" (of 'name) "FullName" (of 'full_name) "Email" (of 'email) "LoginName" (of 'login_name) "Location" (of 'location) "Website" (of 'website) "Pronouns" (of 'pronouns) "Description" (of 'description)
+                                  "CreatedUnix" (n 'created_unix) "UpdatedUnix" (n 'updated_unix) "LastLoginUnix" (n 'last_login_unix) "Avatar" (of 'avatar) "AvatarEmail" (of 'avatar_email))))))
+      (run! "UPDATE abuse_report SET shadow_copy_id = ? WHERE content_type = 1 AND content_id = ? AND shadow_copy_id IS NULL" id (id-of u)))))
+(def profile-columns '("full_name" "website" "location" "description" "pronouns"))
+(def (change-user! u . columns+values)      ; the names of columns are ours, never of a form
+  (when (let loop ((l columns+values)) (and (pair? l) (or (member (car l) profile-columns) (loop (cddr l))))) (keep-for-reports! u))
+  (let loop ((l columns+values) (names []) (values* []))
+    (if (pair? l) (loop (cddr l) (cons (car l) names) (cons (cadr l) values*))
+      (apply run! (string-append "UPDATE user SET " (joined (map (cut string-append <> " = ?") (reverse names)) ", ") ", updated_unix = ? WHERE id = ?") (append (reverse values*) [(current-seconds) (id-of u)])))))
+(def (site-schemes) (filter (lambda (s) (not (string=? s ""))) (listed "service.VALID_SITE_URL_SCHEMES" "http,https")))
+(def (site? s)                              ; an address a profile may link to
+  (let (m (pregexp-match "^([A-Za-z][A-Za-z0-9+.-]*)://([^\\s/?#\"<>\\\\]+)([^\\s\"<>\\\\]*)$" s))
+    (and m (member (string-downcase (cadr m)) (site-schemes)) (pregexp-match "^[^:]*(?::[0-9]*)?$|^\\[[0-9a-fA-F:.]+\\](?::[0-9]*)?$" (pregexp-replace "^.*@" (caddr m) "")) #t)))
+(def (visibilities)                         ; those app.ini lets people choose: 0 public, 1 limited, 2 private
+  (let* ((l (listed "service.ALLOWED_USER_VISIBILITY_MODES" "public,limited,private")) (found (filter (lambda (n) (member (list-ref '("public" "limited" "private") n) l)) '(0 1 2)))) (if (null? found) '(0 1 2) found)))
+
+(def (put-user-setting! u key s)
+  (if (value "SELECT id FROM user_setting WHERE user_id = ? AND setting_key = ?" (id-of u) key) (run! "UPDATE user_setting SET setting_value = ? WHERE user_id = ? AND setting_key = ?" s (id-of u) key)
+    (insert! "user_setting" 'user_id (id-of u) 'setting_key key 'setting_value s)))
+;; the kinds of remarks in an issue's history that somebody doesn't want to see, by the names of the form
+(def remark-groups '(("reference" 3 4 5 6) ("label" 7) ("milestone" 8) ("assignee" 9) ("title" 10) ("branch" 11 25) ("time_tracking" 12 13 14 15 26) ("deadline" 16 17 18) ("dependency" 19 20) ("lock" 23 24) ("review_request" 27) ("pull_request_push" 29) ("project" 30 31) ("issue_ref" 33)))
+(def (hidden-remarks u) (let (s (value "SELECT setting_value FROM user_setting WHERE user_id = ? AND setting_key = 'issue.hidden_comment_types'" (id-of u))) (or (and s (pregexp-match "^[0-9]{1,30}$" s) (string->number s)) 0)))
