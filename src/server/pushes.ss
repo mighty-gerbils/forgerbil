@@ -83,7 +83,8 @@
    (else
     (let* ((c (read-commit directory new)) (l (string-split (or (if old (git-text directory "rev-list" (string-append old ".." new) "--") (git-text directory "rev-list" "--max-count=10" new "--")) "") #\newline)) (ids (let (l (filter object-id? l)) (if old l (only-here directory l)))))
       (load-commits! directory ids)
-      (let* ((commits (map (cut read-commit directory <>) ids)) (before (or old (let (p (and (pair? commits) (commit-parents (last-of commits)))) (cond ((and (pair? p) (object-id? (car p))) (car p)) ((not (string=? branch (text (hash-ref repo 'default_branch)))) (hash-ref repo 'default_branch)) (else #f))))))
+      (let* ((commits (map (cut read-commit directory <>) ids)) ; before: read anew, since a repository's first branch has just become its home
+             (before (or old (let (p (and (pair? commits) (commit-parents (last-of commits)))) (cond ((and (pair? p) (object-id? (car p))) (car p)) (else (let (home (text (value "SELECT default_branch FROM repository WHERE id = ?" (id-of repo)))) (and (not (string=? branch home)) home))))))))
         (in-transaction
          (lambda ()
            (unless old (feed! u repo 'code 5 "" 0 ref))

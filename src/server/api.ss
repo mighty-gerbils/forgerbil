@@ -146,11 +146,13 @@
           ((string=? (car p) "*") (reverse (cons (joined n "/") out)))
           ((string=? (car p) ":") (and (not (string=? (car n) "")) (loop (cdr p) (cdr n) (cons (car n) out))))
           (else (and (string=? (car p) (car n)) (loop (cdr p) (cdr n) out))))))
+(def (no-nul? s) (not (string-index s #\nul)))   ; neither the database nor git takes one in a text
 (def (api rq names)
   (let* ((names (if (and (pair? names) (string=? (last names) "")) (reverse (cdr (reverse names))) names)) (method (if (equal? (rq-method rq) "HEAD") "GET" (rq-method rq)))
          (found (ormap (lambda (r) (let (m (fits (cadr r) names)) (and m (cons r m)))) (filter (lambda (r) (string=? (car r) method)) routes))) (c (who-asks rq)))
     (check-account! c) (sudo! c)
     (cond
+     ((not (andmap no-nul? (append names (map (lambda (p) (or (cdr p) "")) (rq-query rq))))) (api-error 404 "There is nothing by such a name."))
      (found (check-scopes! c (caddr (car found)))
             (let (a (apply (cadddr (car found)) c (cdr found))) (make-answer (answer-status a) (append (call-headers c) (answer-headers a)) (answer-body a))))
      (else (api-error 404 "There is nothing at this address of the API, or it is not ported yet.")))))
@@ -158,10 +160,10 @@
 ;;; What a change is asked with: JSON. Names in any case, as Go reads them; null is the same as nothing.
 
 ;; fields: (name type [#t: needed]). type: text, number, yes, time, texts, numbers, any (a list of either), or a list of fields for
-;; a list of such objects. => a procedure: (given "name" [otherwise]), the value or, when it wasn't sent, #f or what is given
-(def (body c fields)
-  (let* ((rq (call-rq c)) (bytes (read-body rq 4194304)) (type (string-downcase (or (header rq "Content-Type") "")))
-         (t (cond ((zero? (u8vector-length bytes)) (hash))
+;; a list of such objects, or 'one and such a list for a single object. => a procedure: (given "name" [otherwise]), the value or, when it wasn't sent, #f or what is given
+(def (body c fields limit: (limit 4194304))
+  (let* ((rq (call-rq c)) (bytes (read-body rq limit)) (type (string-downcase (or (header rq "Content-Type") "")))
+         (t (cond ((zero? (u8vector-length bytes)) (unless (or (string-prefix? "application/json" type) (string=? (rq-method rq) "DELETE")) (stop 422 "The request's Content-Type has to be application/json.")) (hash))
                   ((not (string-prefix? "application/json" type)) (stop 422 "The request's Content-Type has to be application/json."))
                   (else (with-catch (lambda (_) (stop 422 "This is not JSON.")) (lambda () (string->json (utf8->string bytes) (JSONReadOptions object-as-hash: #t))))))))
     (unless (hash-table? t) (stop 422 "This has to be a JSON object."))
@@ -181,10 +183,10 @@
   (def (all? right?) (and (list? v) (andmap right? v)))
   (def (wrong words) (stop 422 (string-append "[" name "]: this has to be " words)))
   (case type
-    ((text) (if (string? v) v (wrong "a text"))) ((number) (if (whole? v) v (wrong "a whole number"))) ((yes) (if (boolean? v) v (wrong "true or false")))
+    ((text) (if (and (string? v) (no-nul? v)) v (wrong "a text"))) ((number) (if (whole? v) v (wrong "a whole number"))) ((yes) (if (boolean? v) v (wrong "true or false")))
     ((time) (or (and (string? v) (time-from v)) (wrong "a time like 2026-01-02T03:04:05Z")))
-    ((texts) (if (all? string?) v (wrong "a list of texts"))) ((numbers) (if (all? whole?) v (wrong "a list of whole numbers"))) ((any) (if (list? v) v (wrong "a list")))
-    (else (if (all? hash-table?) (map (cut body-fields <> type) v) (wrong "a list of objects")))))
+    ((texts) (if (all? (lambda (s) (and (string? s) (no-nul? s)))) v (wrong "a list of texts"))) ((numbers) (if (all? whole?) v (wrong "a list of whole numbers"))) ((any) (if (list? v) v (wrong "a list")))
+    (else (if (eq? (car type) 'one) (if (hash-table? v) (body-fields v (cdr type)) (wrong "an object")) (if (all? hash-table?) (map (cut body-fields <> type) v) (wrong "a list of objects"))))))
 (def never-at -62135596800)                 ; Go's empty time, 0001-01-01T00:00:00Z
 (def (end-of-that-day at)                   ; at: a time as sent. => its day's last second there; the empty time: 0
   (if (= (car at) never-at) 0 (let (there (+ (car at) (cdr at))) (- (+ there 86399) (modulo there 86400) (cdr at)))))

@@ -15,7 +15,7 @@ rm -rf $S/lane-out; mkdir -p $S/lane-out
 for l in 1 2 3 4 5; do rm -rf $S/lane-$l; mkdir -p $S/lane-$l; cp -r $R/test $R/tools $R/src $S/lane-$l/
   find $S/lane-$l -type f \( -name '*.sh' -o -name '*.py' \) -print0 | xargs -0 sed -i -E "s/\b3018\b/31${l}8/g; s/\b3019\b/31${l}9/g; s/forgerbil-dev/&-$l/g; s/forgerbil-ref-copy/&-$l/g; s#scratch/ref/data#scratch/snap/data#g; s#/ref-copy\b([^.])#/ref-copy$l\1#g; s#/copy\b#/copy$l#g; s#\"(ref-)?copy\"#\"\1copy$l\"#g"; done
 P="python3 -I test/pages"
-(t 1 both review-writes $P/review-writes.py; t 1 port refusals bash test/pages/refusals.sh) > $S/lane-out/L1 & 
+(t 1 both review-writes $P/review-writes.py; t 1 both api-code-writes $P/api-code-writes.py; t 1 port refusals bash test/pages/refusals.sh) > $S/lane-out/L1 & 
 (t 2 both pull-writes $P/pull-writes.py; t 2 port tokens sh test/git/tokens.sh) > $S/lane-out/L2 &
 (t 3 both writes $P/writes.py; t 3 port api-write-refusals $P/api-write-refusals.py) > $S/lane-out/L3 &
 (t 4 both api-writes $P/api-writes.py; t 4 both api-pull-writes $P/api-pull-writes.py) > $S/lane-out/L4 &

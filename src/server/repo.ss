@@ -1,7 +1,7 @@
 ;;; repo.ss: a repository's code pages, and git over HTTP.
 (import :std/error :std/io :std/net/http/server :std/string/misc :std/encoding/zlib :std/crypto/digest :std/text/pregexp
         "../template/value" "settings" "locale" "helpers" "db" "model" "git" "web" "language" "markup" "odd" (only-in "api" git-caller git-allowed? call-user mode-by))
-(export after-push follower with-repo assign-repo! reference-names no-such-page repo-page git-request define-repo-page! assign-ref! resolve ref-commit known-commit commit-object author first-line take lines-of raw-file without-git)
+(export raw-headers named-inline after-push follower with-repo assign-repo! reference-names no-such-page repo-page git-request define-repo-page! assign-ref! resolve ref-commit known-commit commit-object author first-line take lines-of raw-file without-git)
 
 ;; the pages other modules serve below a repository: the first name after it => (rq repo o mode directory refs home rest)
 (def repo-pages (make-hash-table-string))
@@ -81,10 +81,10 @@
          (else (no-such-page rq)))))))
 
 ;; a file as it is: never as a type a browser would run
-(def (raw-file directory e)
-  (let* ((bytes (blob directory e)) (image (image-type (entry-name e))))
-    (make-answer 200 (list (cons "Content-Type" (cond ((text? bytes) "text/plain; charset=utf-8") (image image) (else "application/octet-stream"))) '("X-Content-Type-Options" . "nosniff")
-                           '("Content-Security-Policy" . "default-src 'none'; style-src 'unsafe-inline'; sandbox")) bytes)))
+(def (raw-file directory e) (let (bytes (blob directory e)) (make-answer 200 (raw-headers (entry-name e) bytes) bytes)))
+(def (raw-headers name bytes)               ; bytes: how it begins is enough. Never a type a browser would run
+  (list (cons "Content-Type" (cond ((text? bytes) "text/plain; charset=utf-8") ((image-type name)) (else "application/octet-stream"))) '("X-Content-Type-Options" . "nosniff") '("Content-Security-Policy" . "default-src 'none'; style-src 'unsafe-inline'; sandbox")))
+(def (named-inline name) (string-append "inline; filename=\"" (pregexp-replace* "[\"\\\\]" (pregexp-replace* "[[:cntrl:]]" name "_") "\\\\\\0") "\"; filename*=UTF-8''" (path-escape name)))
 (def (image-type name)
   (let (m (pregexp-match "\\.(?i:(png|jpe?g|gif|webp))$" name)) (and m (cdr (assoc (string-downcase (cadr m)) '(("png" . "image/png") ("jpg" . "image/jpeg") ("jpeg" . "image/jpeg") ("gif" . "image/gif") ("webp" . "image/webp")))))))
 (def (text? bytes) (let (n (min 8000 (u8vector-length bytes))) (let loop ((i 0)) (or (= i n) (and (not (zero? (u8vector-ref bytes i))) (loop (+ i 1)))))))
@@ -224,7 +224,7 @@
 
 (def follower (make-parameter void))       ; (doer repo the-refs-before): pushes.ss
 (def (serve rq (req : Request) (res : ResponseHandler) repo doer service push? (before (if push? (all-refs (repo-path repo)) [])))
-  (using (writer (res.begin! (status-code->status 200) (append [(cons "Content-Type" (string-append "application/x-" service "-result")) '("Transfer-Encoding" . "chunked")] no-cache)) : BufferedWriter)
+  (using (writer (res.begin! (status-code->status 200) (cons (cons "Content-Type" (string-append "application/x-" service "-result")) no-cache)) : BufferedWriter)
     (let-values (((code errors)
                   (run-git (repo-path repo) [(substring service 4 (string-length service)) "--stateless-rpc" "."]
                            (lambda ((stdin : Writer))
@@ -239,7 +239,10 @@
 
 ;; what Forgejo's hook records of the branches: which there are, and where they point
 (def (after-push repo doer)
-  (let* ((id (hash-ref repo 'id)) (directory (repo-path repo)) (now (current-seconds)) (refs (all-refs directory)) (names (ref-names refs "refs/heads/")))
+  (let* ((id (hash-ref repo 'id)) (directory (repo-path repo)) (now (current-seconds)) (refs (all-refs directory)) (names (ref-names refs "refs/heads/"))
+         ;; the first branch of an empty repository becomes its home
+         (home (and (pair? names) (on? (value "SELECT is_empty FROM repository WHERE id = ?" id)) (cond ((member "master" names) "master") ((member "main" names) "main") (else (car names))))))
+    (when home (git-text directory "symbolic-ref" "HEAD" (string-append "refs/heads/" home)))
     (let (commits (map (lambda (n) (let (c (ref-commit refs (string-append "refs/heads/" n))) (list n c (read-commit directory c)))) names))
       (in-transaction
        (lambda ()
@@ -254,4 +257,5 @@
           commits)
          (for-each (lambda (r) (unless (member (hash-ref r 'name) names) (run! "UPDATE branch SET is_deleted = 1, deleted_by_id = ?, deleted_unix = ?, updated_unix = ? WHERE id = ?" (hash-ref doer 'id) now now (hash-ref r 'id))))
                    (rows "SELECT id, name FROM branch WHERE repo_id = ? AND is_deleted = 0" id))
+         (when home (run! "UPDATE repository SET default_branch = ? WHERE id = ?" home id))
          (run! "UPDATE repository SET is_empty = ?, updated_unix = ? WHERE id = ?" (if (null? names) 1 0) now id))))))

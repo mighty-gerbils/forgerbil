@@ -4,7 +4,7 @@
 ;;; Protected branches: their rules aren't ported, so nothing here changes a repository that has some.
 (import :std/io :std/net/http/server :std/string/misc :std/text/pregexp
         "../template/value" "settings" "locale" "helpers" "db" "git" "model" "web" "repo" "markup" "commits" "issues" "issue-view" "issue-write" "issue-forms" "pulls" "pushes")
-(export merging merge! delete-merged-branch! update! set-target! compared-between pull-between open-pull! compared-same? compared-base-kind compared-head-kind compared-head-repo)
+(export merging git-fed identity new-commit! move-branch! delete-branch! merge! delete-merged-branch! update! set-target! compared-between pull-between open-pull! compared-same? compared-base-kind compared-head-kind compared-head-repo)
 
 (def merging (make-mutex 'merging))         ; one at a time
 
@@ -18,9 +18,10 @@
 ;; (name . address) as a commit has them
 (def (identity u) (let (m (pregexp-match "^(.*) <([^<>]*)>$" (signature u))) (cons (cadr m) (caddr m))))
 (def (commit! directory tree parents message author committer) ; => the new commit's id
-  (let* ((at (string-append (number->string (now)) " +0000")) (clean (git-fed directory ["stripspace"] message []))
-         (id (git-fed directory (append ["commit-tree" tree] (append-map* (lambda (p) ["-p" p]) parents) ["-F" "-"]) (or clean message)
-                      [(string-append "GIT_AUTHOR_NAME=" (car author)) (string-append "GIT_AUTHOR_EMAIL=" (cdr author)) (string-append "GIT_AUTHOR_DATE=" at) (string-append "GIT_COMMITTER_NAME=" (car committer)) (string-append "GIT_COMMITTER_EMAIL=" (cdr committer)) (string-append "GIT_COMMITTER_DATE=" at)])))
+  (let (at (string-append (number->string (now)) " +0000")) (new-commit! directory tree parents (or (git-fed directory ["stripspace"] message []) message) author committer at at)))
+(def (new-commit! directory tree parents message author committer author-at committer-at) ; the message as it is; times: "seconds +0100"
+  (let* ((id (git-fed directory (append ["commit-tree" tree] (append-map* (lambda (p) ["-p" p]) parents) ["-F" "-"]) message
+                      [(string-append "GIT_AUTHOR_NAME=" (car author)) (string-append "GIT_AUTHOR_EMAIL=" (cdr author)) (string-append "GIT_AUTHOR_DATE=" author-at) (string-append "GIT_COMMITTER_NAME=" (car committer)) (string-append "GIT_COMMITTER_EMAIL=" (cdr committer)) (string-append "GIT_COMMITTER_DATE=" committer-at)])))
     (let (id (and id (string-trim id))) (if (object-id? id) id (error "git could not make a commit")))))
 (def (tree-of directory id) (commit-tree (read-commit directory id)))
 (def (append-map* f l) (apply append (map f l)))
@@ -66,9 +67,9 @@
     (let (c (and poster (ormap (lambda (id) (let* ((c (read-commit directory id)) (a (user-of-email (commit-author-email c)))) (and a (eqv? (id-of a) (id-of poster)) c))) ids)))
       (cond (c (cons (commit-author-name c) (commit-author-email c))) (else (identity (or poster u)))))))
 
-(def (move-branch! u repo branch old new)   ; new #f: gone. => did it
+(def (move-branch! u repo branch old new)   ; old #f: it must not be there; new #f: gone. => did it
   (let* ((directory (repo-path repo)) (ref (string-append "refs/heads/" branch)))
-    (and (if new (git-text directory "update-ref" ref new old) (git-text directory "update-ref" "-d" ref old))
+    (and (if new (git-text directory "update-ref" ref new (or old "")) (git-text directory "update-ref" "-d" ref old))
          (begin (after-push repo u) (later (lambda () (pushed! u repo [[ref old new]]))) #t))))
 
 ;;; Merging

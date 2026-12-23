@@ -163,7 +163,7 @@
       (unless (and e (equal? (entry-type e) "blob")) (missing))
       (let ((kind (if (equal? (entry-mode e) "120000") "symlink" "file")) (a (raw-file directory e)))
         (header! c "X-Gitea-Object-Type" kind) (header! c "X-Forgejo-Object-Type" kind) (header! c "Cache-Control" "private, max-age=300") (header! c "Access-Control-Expose-Headers" "Content-Disposition")
-        (header! c "Content-Disposition" (string-append "inline; filename=\"" (pregexp-replace* "[\"\\\\]" (pregexp-replace* "[[:cntrl:]]" (entry-name e) "_") "\\\\\\0") "\"; filename*=UTF-8''" (path-escape (entry-name e)))) a))))
+        (header! c "Content-Disposition" (named-inline (entry-name e))) a))))
 (define-repo-api! "languages" code 1
   (lambda (c) (ok (list->vector (apply append (map (lambda (r) [(hash-ref r 'language) (hash-ref r 'size)]) (rows "SELECT language, size FROM language_stat WHERE repo_id = ? ORDER BY size DESC" (row-id (call-repo c)))))))))
 

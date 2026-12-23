@@ -22,9 +22,7 @@
     (let loop ((chunks []) (size 0))
       (let* ((chunk (make-u8vector 65536)) (n (req.body.read chunk 0 65536 0)))
         (cond ((zero? n) (apply u8vector-append (reverse chunks)))
-              ((> (+ size n) limit)          ; closing on who still sends loses the answer: up to 32 MB more is read and dropped
-               (let drop ((left 33554432)) (let (n (req.body.read chunk 0 65536 0)) (when (< 0 n left) (drop (- left n)))))
-               (raise (plain 413 "The request is too large.\n")))
+              ((> (+ size n) limit) (raise (plain 413 "The request is too large.\n")))
               (else (loop (cons (subu8vector chunk 0 n) chunks) (+ size n))))))))
 ;; the fields of a form, however it was sent: name=value&…, in parts, or a JSON object. Files are left out.
 ;; What can't be read is answered with 400 (raised: main.ss gives a raised answer as it is).

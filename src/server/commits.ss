@@ -98,7 +98,7 @@
       (lambda (req (res : ResponseHandler))
         (let (headers '(("Content-Type" . "text/plain; charset=utf-8") ("X-Content-Type-Options" . "nosniff") ("Cache-Control" . "max-age=0, private, must-revalidate")))
           (if (equal? (rq-method rq) "HEAD") (res.write! (status-code->status 200) headers (u8vector))
-            (using (writer (res.begin! (status-code->status 200) (cons '("Transfer-Encoding" . "chunked") headers)) : BufferedWriter)
+            (using (writer (res.begin! (status-code->status 200) headers) : BufferedWriter)
               (run-git directory arguments #f (lambda (out) (drain out (lambda (b n) (writer.write b 0 n)))))
               (writer.close)))))))
 (def (raw-diff rq directory id c kind)

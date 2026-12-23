@@ -1,0 +1,145 @@
+;;; code-write.ss: what changes a repository's code from here: files, branches, tags (services/repository/files/update.go,
+;;; branch.go, services/release/release.go). Commits are made of git's objects in the bare repository, with an index of
+;;; their own in /tmp; then the branch moves, if it is still where it was. Callers check who may.
+;;; Protected branches and tags: their rules aren't ported, so nothing here changes a repository that has some.
+(import :std/string/misc :std/text/pregexp :std/encoding/hex (only-in :std/crypto/random random-bytes)
+        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "web" "repo" "issues" "issue-write" "pulls" "pushes" "merges")
+(export #t)
+
+(def (guarded? repo) (or (protected? (id-of repo)) (and (value "SELECT id FROM protected_tag WHERE repo_id = ? LIMIT 1" (id-of repo)) #t)))
+;; a name git takes for a branch ("heads") or a tag ("tags")
+(def (good-ref? directory kind name)
+  (and (ref-name? name) (not (string-prefix? "-" name)) (not (string-index name #\nul)) (git-text directory "check-ref-format" (string-append "refs/" kind "/" name)) #t))
+
+;;; Files
+
+;; operation: create, update or delete; from: where it was, or #f; sha: what it was, or #f; bytes: what it is to hold
+(defstruct file-change (operation path from sha bytes) final: #t)
+
+;; "/a/./b/../c" => "a/c"; #f: nothing left, or git's own folder
+(def (clean-file-name s)
+  (let loop ((l (string-split s #\/)) (out []))
+    (cond ((null? l) (and (pair? out) (not (ormap (lambda (n) (string-ci=? n ".git")) out)) (not (string-index s #\nul)) (joined (reverse out) "/")))
+          ((member (car l) '("" ".")) (loop (cdr l) out)) ((string=? (car l) "..") #f) (else (loop (cdr l) (cons (car l) out))))))
+
+;; (name . address) for a commit: who asks for it unless they name someone (GetAuthorAndCommitterUsers). asked: (name . address)
+(def (named-identity u asked)
+  (let ((name (string-trim (pregexp-replace* "[<>[:cntrl:]]" (car asked) ""))) (address (pregexp-replace* "[<>[:cntrl:]]" (cdr asked) "")))
+    (cond ((string=? address "") #f) ((string-ci=? address (text (hash-ref u 'email))) (cons (if (string=? name "") (car (identity u)) name) (hash-ref u 'email)))
+          (else (cons (if (string=? name "") (string-append "user-" (number->string (id-of u))) name) address)))))
+
+(def (with-index directory proc)            ; proc: (lambda (git) …), git: a command and its input, with an index of its own
+  (let (path (string-append "/tmp/forgerbil-index-" (hex-encode (random-bytes 12))))
+    (unwind-protect (proc (lambda (arguments input) (git-fed directory arguments input [(string-append "GIT_INDEX_FILE=" path)])))
+      (for-each (lambda (p) (when (file-exists? p) (delete-file p))) [path (string-append path ".lock")]))))
+
+;; Makes one commit of all changes, on branch, or on new-branch from there. author, committer: identities; the times: "seconds +0100".
+;; => (values its id, the files' clean names), or (values #f [why words]), why: gone branch-there path missing there sha no-sha protected lfs moved
+(def (write-files! u repo changes branch new-branch message author committer author-at committer-at signoff? force?)
+  (let/cc return
+    (def (fail why . words) (return #f [why (apply string-append words)]))
+    (let* ((directory (repo-path repo)) (branch (if (string=? branch "") (text (hash-ref repo 'default_branch)) branch)) (new-branch (if (string=? new-branch "") branch new-branch)) (same? (string=? branch new-branch)) (empty? (on? (hash-ref repo 'is_empty)))
+           (old (branch-commit directory branch)) (there (if same? old (branch-commit directory new-branch))) (root (and old (commit-tree (read-commit directory old)))) (names-of (lambda (path) (string-split path #\/))) (at (lambda (path) (and root (entry-at directory root (names-of path)))))
+           (changes (map (lambda (c)
+                           (let* ((clean (lambda (s) (or (clean-file-name s) (fail 'path "path contains a malformed path component [path: " s "]")))) (path (clean (file-change-path c))))
+                             (make-file-change (file-change-operation c) path (if (file-change-from c) (clean (file-change-from c)) path) (file-change-sha c) (file-change-bytes c))))
+                         changes)))
+      (unless (or old empty?) (fail 'gone "branch does not exist [name: " branch "]"))
+      (when (guarded? repo) (fail 'protected "This repository has protected branches or tags, whose rules this server can't check yet."))
+      (unless same?
+        (unless (good-ref? directory "heads" new-branch) (fail 'path "not a name for a branch: " new-branch))
+        (when (and there (not force?)) (fail 'branch-there "branch already exists [name: " new-branch "]")))
+      (when (and (not old) (ormap (lambda (c) (string=? (file-change-operation c) "delete")) changes)) (fail 'gone "branch does not exist [name: " branch "]"))
+      (when (lfs? directory root changes) (fail 'lfs "This file belongs into LFS, which isn't ported yet."))
+      (when old (for-each (cut check-change at names-of same? fail <>) changes))
+      (let* ((nothing (make-string (if old (string-length old) (if (equal? (hash-ref repo 'object_format_name) "sha256") 64 40)) #\0))
+             (entries
+              (let loop ((l changes) (made []) (out []))
+                (if (null? l) (reverse out)
+                  (let* ((c (car l)) (path (file-change-path c)) (from (file-change-from c)) (was (at from)) (drop (lambda (p) (string-append "0 " nothing "\t" p "\x0;"))))
+                    (if (string=? (file-change-operation c) "delete") (loop (cdr l) (filter (lambda (p) (not (string=? p path))) made) (cons (drop path) out))
+                      (let* ((create? (string=? (file-change-operation c) "create")) (id (string-trim (or (git-fed directory ["hash-object" "-w" "--stdin"] (file-change-bytes c) []) (error "git could not keep a file"))))
+                             (line (string-append (if (and was (not create?)) (entry-mode was) "100644") " " id "\t" path "\x0;")) (moved? (and was (not (string=? from path)) (not (equal? (entry-type was) "tree")))))
+                        (when (and create? (member path made)) (fail 'there "repository file already exists [path: " path "]"))
+                        (loop (cdr l) (cons path made) (cons line (if moved? (cons (drop from) out) out)))))))))
+             (tree (with-index directory
+                     (lambda (git)
+                       (unless (or (not root) (git ["read-tree" root] "")) (error "git could not read a tree"))
+                       (unless (git ["update-index" "--add" "-z" "--index-info"] (apply string-append entries)) (fail 'path "git can't keep files by these names."))
+                       (string-trim (or (git ["write-tree"] "") (error "git could not write a tree"))))))
+             (id (new-commit! directory tree (if old [old] []) (string-append (string-trim message) "\n" (if signoff? (string-append "\nSigned-off-by: " (car committer) " <" (cdr committer) ">") "")) author committer author-at committer-at)))
+        (unless (move-branch! u repo new-branch there id) (fail 'moved "The branch " new-branch " can't be moved: it changed meanwhile, or another has a name in its way."))
+        (values id (map file-change-path changes))))))
+;; may it be done to what is there? (handleCheckErrors)
+(def (check-change at names-of same? fail c)
+  (let* ((operation (file-change-operation c)) (path (file-change-path c)) (from (file-change-from c)) (sha (file-change-sha c)))
+    (unless (string=? operation "create")
+      (let (was (at from))
+        (unless (and was (not (equal? (entry-type was) "tree"))) (fail 'missing "repository file does not exist [path: " from "]"))
+        (cond (sha (unless (string=? sha (entry-id was)) (fail 'sha "sha does not match [given: " sha ", expected: " (entry-id was) "]")))
+              (same? (fail 'no-sha "a SHA or commit ID must be proved when updating a file")))))
+    (unless (string=? operation "delete")
+      (let loop ((l (names-of path)) (before ""))
+        (let* ((here (string-append before (car l))) (e (at here)))
+          (when e
+            (cond
+             ((pair? (cdr l)) (unless (equal? (entry-type e) "tree") (fail 'path "a file exists where you’re trying to create a subdirectory [path: " here "]")) (loop (cdr l) (string-append here "/")))
+             ((equal? (entry-mode e) "120000") (fail 'path "a symbolic link exists where you’re trying to create a subdirectory [path: " here "]"))
+             ((equal? (entry-type e) "tree") (fail 'path "a directory exists where you’re trying to create a file [path: " here "]"))
+             ((or (string=? operation "create") (not (string=? from path))) (fail 'there "repository file already exists [path: " path "]")))))))))
+(def (lfs? directory root changes)          ; does .gitattributes there want one of them in LFS
+  (and root (setting-on? "server.LFS_START_SERVER" #f)
+       (ormap (lambda (c) (and (not (string=? (file-change-operation c) "delete")) (let (s (git-text directory "check-attr" (string-append "--source=" root) "filter" "--" (file-change-path c))) (or (not s) (string-suffix? ": lfs\n" s))))) changes)))
+
+;;; Branches
+
+;; what keeps a new branch from this name: branch, tag, near (one is a folder of the other) or name; or #f
+(def (branch-in-the-way directory name)
+  (let (refs (all-refs directory))
+    (cond ((not (good-ref? directory "heads" name)) 'name)
+          ((assoc (string-append "refs/heads/" name) refs) 'branch)
+          ((ormap (lambda (b) (or (string-prefix? (string-append name "/") b) (string-prefix? (string-append b "/") name))) (ref-names refs "refs/heads/")) 'near)
+          ((assoc (string-append "refs/tags/" name) refs) 'tag) (else #f))))
+;; => #t, or why not: those, protected, moved
+(def (create-branch! u repo name id)
+  (cond ((guarded? repo) 'protected) ((branch-in-the-way (repo-path repo) name)) ((move-branch! u repo name #f id) #t) (else 'moved)))
+;; => #t, or why not: there, gone, protected, name, failed
+(def (rename-branch! u repo from to)
+  (let* ((directory (repo-path repo)) (id (id-of repo)) (here (branch-commit directory from)) (home? (string=? from (text (hash-ref repo 'default_branch)))))
+    (cond
+     ((or (string=? from to) (branch-commit directory to)) 'there) ((not here) 'gone) ((guarded? repo) 'protected) ((not (good-ref? directory "heads" to)) 'name)
+     (else
+      (with-lock merging
+        (lambda ()
+          (with-catch
+           (lambda (e) (if (eq? e 'failed) 'failed (raise e)))
+           (lambda ()
+             (in-transaction
+              (lambda ()
+                (run! "DELETE FROM branch WHERE repo_id = ? AND name = ? AND is_deleted = 1" id to)
+                (run! "UPDATE branch SET name = ?, updated_unix = ? WHERE repo_id = ? AND name = ?" to (now) id from)
+                (when home? (run! "UPDATE repository SET default_branch = ?, updated_unix = ? WHERE id = ?" to (now) id))
+                (run! "UPDATE pull_request SET base_branch = ? WHERE base_repo_id = ? AND base_branch = ? AND has_merged = 0" to id from) (run! "UPDATE pull_request SET head_branch = ? WHERE head_repo_id = ? AND head_branch = ? AND has_merged = 0" to id from)
+                (insert! "renamed_branch" 'repo_id id 'from from 'to to 'created_unix (now))
+                (feed! u repo 'code 17 "" 0 (string-append "refs/heads/" from)) (feed! u repo 'code 5 "" 0 (string-append "refs/heads/" to))
+                (unless (git-text directory "branch" "-m" "--" from to) (raise 'failed))   ; last: what is above is undone when git refuses
+                (when home? (git-text directory "symbolic-ref" "HEAD" (string-append "refs/heads/" to)))
+                #t))))))))))
+
+;;; Tags
+
+(def (tag-commit directory name) (and (ref-name? name) (commit-id directory (string-append "refs/tags/" name))))
+;; a tag at a commit; with words it is an object of its own, by this server as in Forgejo. => did it
+(def (create-tag! u repo name id words)
+  (let (directory (repo-path repo))
+    (and (good-ref? directory "tags" name)
+         (if (string=? words "") (git-text directory "update-ref" (string-append "refs/tags/" name) id "")
+           (git-fed directory ["tag" "-a" "-F" "-" "--" name id] words ["GIT_COMMITTER_NAME=Forgejo" "GIT_COMMITTER_EMAIL=forgejo@fake.local"]))
+         (begin (feed! u repo 'code 9 (push-data repo [] (read-commit directory id) no-commit) 0 (string-append "refs/tags/" name)) #t))))
+(def (delete-tag! u repo release)
+  (let ((directory (repo-path repo)) (name (hash-ref release 'tag_name)))
+    (when (tag-commit directory name) (git-text directory "tag" "-d" "--" name))
+    (in-transaction
+     (lambda ()
+       (run! "DELETE FROM repo_archive_download_count WHERE release_id = ?" (id-of release)) (run! "DELETE FROM attachment WHERE release_id = ?" (id-of release)) (run! "DELETE FROM release WHERE id = ?" (id-of release))
+       (feed! u repo 'code 16 (push-data repo [] #f #f) 0 (string-append "refs/tags/" name))))))

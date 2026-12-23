@@ -1,6 +1,6 @@
 ;;; main.ss: Forgerbil's server. FORGERBIL_LISTEN (inet4:127.0.0.1:3018), FORGERBIL_CONFIG (Forgejo's app.ini), FORGERBIL_ASSETS.
-(import :std/error :std/interface :std/io :std/log :std/net/http/server :std/net/uri :std/string/misc :std/text/pregexp
-        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "repo" "commits" "issues" "issue-view" "pulls" "issue-forms" "issue-sets" "pushes" "merges" "reviews" "activity" (only-in "api" api) (prefix-in "api-read" read/) (prefix-in "api-write" write/) (prefix-in "api-pulls" pulls/))
+(import :std/error :std/interface :std/io :std/log :std/net/http/server :std/net/uri :std/string/misc :std/text/pregexp :std/time/timeout
+        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "repo" "commits" "issues" "issue-view" "pulls" "issue-forms" "issue-sets" "pushes" "merges" "reviews" "activity" (only-in "api" api) (prefix-in "api-read" read/) (prefix-in "api-write" write/) (prefix-in "api-pulls" pulls/) (prefix-in "api-code" code/) (prefix-in "api-releases" releases/) (only-in "releases" attachment-page))
 (export main)
 
 (def (home rq)
@@ -58,6 +58,7 @@
       (["api" "healthz"] (plain 200 "ok\n"))
       (["assets" . rest] (asset rq rest))
       (["avatars" name] (avatar rq name))
+      (["attachments" id] (if get? (attachment-page rq id) (not-found rq)))
       ([owner repo "info" "refs"] (git-request rq owner repo "info/refs"))
       ([owner repo (? (cut member <> '("git-upload-pack" "git-receive-pack")) action)] (git-request rq owner repo action))
       ([owner repo . rest] (if get? (repo-page rq owner repo (if (and (pair? rest) (equal? (last rest) "")) (take-off-last rest) rest)) (if (or post? (equal? (rq-method rq) "DELETE")) (repo-form rq owner repo rest) (not-found rq))))
@@ -69,6 +70,12 @@
     (cond ((>= i (string-length path)) (let (names (reverse (if (< start (string-length path)) (cons (substring path start (string-length path)) out) out))) (map (lambda (n) (with-catch (lambda (_) n) (lambda () (uri-decode n)))) names)))
           ((char=? (string-ref path i) #\/) (loop (+ i 1) (+ i 1) (cons (substring path start i) out)))
           (else (loop (+ i 1) start out)))))
+
+;; Closing on who still sends loses the answer: what nobody read of a request is read and dropped first, up to 32 MB or for half a minute.
+(def (drop-rest (req : Request))
+  (let ((chunk (make-u8vector 65536)) (end (+ (milliseconds) 30000)))
+    (with-catch void
+      (lambda () (let loop ((left 33554432)) (let (n (req.body.read chunk 0 65536 0)) (when (and (< 0 n left) (< (milliseconds) end)) (loop (- left n)))))))))
 
 (def (handle (req : Request) (res : ResponseHandler))
   (let* ((start (milliseconds)) (token #f) (rq (make-rq req req.method (path-names req.url.path) (decoded-query req.url.query) req.headers #f #f (make-hash-table) #f []))
@@ -83,18 +90,23 @@
                     (if (from-elsewhere? rq) (plain 403 "This request came from another site.\n") (route rq)))))))))
     (log-line req.method " " req.url.path " " (answer-status a) " " (- (milliseconds) start) "ms")
     (if (procedure? (answer-body a)) ((answer-body a) req res)
-      (res.write! (status-code->status (answer-status a)) (append (rq-cookies rq) (answer-headers a)) (if (equal? req.method "HEAD") (u8vector) (answer-body a))))))
+      (begin
+        (drop-rest req)
+        (res.write! (status-code->status (answer-status a)) (append (rq-cookies rq) (answer-headers a)) (if (equal? req.method "HEAD") (u8vector) (answer-body a)))))))
 
 (defstruct one-handler ((it :- RequestHandler)) final: #t)
 (implement ServerMux one-handler (request-handler (lambda (self req) self.it)))
 
+(def hour (IOTimeout 3600))
 (def (main . args)
   (load-settings! (getenv "FORGERBIL_CONFIG" "/etc/gitea/app.ini"))
   (load-locale!)
   (open-database! (setting "database.PATH" (string-append (data-path) "/forgejo.db")))
   (let ((address (getenv "FORGERBIL_LISTEN" "inet4:127.0.0.1:3018")) (log (console-log-sink)))
     (using (log : LogSink) (log.set-level! WARN))
-    (using (server (new-http-server (ServerConfig listen: [address] log: log max-request-line: 16384 max-headers: 65536 mux: (ServerMux (make-one-handler (new-closure-handler handle))))) : Server)
+    (using (server (new-http-server (ServerConfig listen: [address] log: log max-request-line: 16384 max-headers: 65536
+                                                      request-timeout: hour response-timeout: hour idle-timeout: (IOTimeout 60)  ; for a whole request and a whole answer: a big push or clone over a slow line takes long. Who sends slowly on purpose is the proxy's to stop
+                                                      mux: (ServerMux (make-one-handler (new-closure-handler handle))))) : Server)
       (look-again!)
       (server.start!)
       (log-line "forgerbil: listening on " address)

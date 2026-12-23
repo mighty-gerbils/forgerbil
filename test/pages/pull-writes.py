@@ -37,7 +37,7 @@ def label(folder, text):                     # ids of commits => a digest of wha
     names = known.get(folder)
     if names is None:
         names = known[folder] = {}; root = f"{w.SCRATCH}/{folder}/git/repositories"
-        script = f'for r in {root}/drew/talk.git {root}/robin/talk.git; do git -c safe.directory="*" -C $r cat-file --batch-all-objects --batch-check="%(objectname) %(objecttype)" | grep commit$ | cut -d" " -f1 | git -c safe.directory="*" -C $r log --no-walk=unsorted --stdin --format="%H%x01%T%x01%P%x01%an <%ae>%x01%cn <%ce>%x01%B%x02"; done'
+        script = f'for r in {root}/*/*.git; do git -c safe.directory="*" -C $r cat-file --batch-all-objects --batch-check="%(objectname) %(objecttype)" | grep commit$ | cut -d" " -f1 | git -c safe.directory="*" -C $r log --no-walk=unsorted --stdin --format="%H%x01%T%x01%P%x01%an <%ae>%x01%cn <%ce>%x01%B%x02"; done'
         out = subprocess.run(["podman", "unshare", "sh", "-c", script], capture_output=True, text=True, check=True).stdout
         held = {p[0].strip(): p[1:] for p in (c.split("\x01") for c in out.split("\x02")) if len(p) > 5}
         def name(i):
