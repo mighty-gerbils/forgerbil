@@ -2,7 +2,7 @@
 ;;; Not yet: colours in code, and links for @names, #numbers and commit ids.
 (import :std/text/markup/md :std/text/markup/xml :std/text/markup/html :std/text/pregexp :std/string/misc
         "../template/value" "settings" "locale" "helpers" "sanitize")
-(export markdown->html markup-type (struct-out links) emoji-html title-html with-aliases emoji-of (struct-out names))
+(export markdown->html markup-type (struct-out links) emoji-html title-html with-aliases emoji-of references-in mentions-in (struct-out names))
 
 ;; base: /owner/repo; branch: "branch/main" or ""; folder: where the file is; file?: a file of the repository
 (defstruct links (base branch folder file?) final: #t)
@@ -226,7 +226,7 @@
    (lambda ()
     (parameterize ((ids (make-hash-table-string)) (current-names names))
      (let* ((nodes (let (document (string->md (apart-notes text) dialect: dialect)) (append (front-matter (md-document-front-matter document)) (gather (cut dress <> l #f) (md->html-fragment document))))) (parsed (parse-html (html->string nodes))))
-       (let (safe (sanitize-nodes (gather (cut finish <> l #f #f) parsed))) (html (if names (with-positions safe text) safe))))))))
+       (let (safe (sanitize-nodes (gather (cut finish <> l #f #f) parsed))) (html (with-positions safe text))))))))
 
 ;; where in the text each box to tick is, for the page's script to change it: "[ ]" counted from the text's start, in
 ;; bytes. None when the text has more or fewer of them than the page.
@@ -284,6 +284,29 @@
           (let* ((before (substring s from (car f))) (word (and (equal? (attribute (caddr f) "class") "ref-issue") (pregexp-match-positions "(?:^|\\s|\\()(?i:(close[sd]?|fix(?:e[sd])?|resolve[sd]?|reopen(?:s|ed)?)):? $" before)))
                  (nodes (if word (append (with-emoji (substring before 0 (caadr word))) [(element "span" [["class" . "issue-keyword"]] [(XMLText (substring before (caadr word) (cdadr word)))])] (with-emoji (substring before (cdadr word) (string-length before)))) (with-emoji before))))
             (next (cadr f) (cons (caddr f) (append-reverse* nodes out)))))))))
+
+;; the words of Markdown, without what is code or a link already; (plain . s) is s itself
+(def (words-of s)
+  (if (pair? s) (cdr s)
+    (let (h (markdown->html s (make-links "" "" "" #f)))
+      (if (not h) ""
+        (call-with-output-string
+         (lambda (out)
+           (let walk ((l (parse-html (go-text h))))
+             (for-each (lambda (n) (cond ((XMLText? n) (display (XMLText-data n) out))
+                                         ((XMLElement? n) (unless (ormap (cut element? n <>) '("code" "pre" "a")) (walk (XMLElement-children n))) (unless (ormap (cut element? n <>) '("em" "strong" "del" "span" "sub" "sup")) (newline out)))))
+                       l))))))))
+(def (each-match pattern s take)            ; what take makes of the first group's place, each time the pattern is found
+  (let loop ((at 0) (out []))
+    (let (m (and (<= at (string-length s)) (pregexp-match-positions pattern s at)))
+      (if (not m) (reverse out) (loop (cdadr m) (cons (take (caadr m) (cdadr m)) out))))))
+;; => ("owner/name" or #f, number, 0 | 1 when it closes that one | 2 when it reopens it), of issues that may not exist
+(def (references-in s)
+  (let* ((s (words-of s)) (one (lambda (a b) (let* ((word (substring s a b)) (i (or (string-index word #\#) (string-index word #\!))) (before (substring s 0 a)))
+                                               [(and (> i 0) (substring word 0 i)) (string->number (substring word (+ i 1) (string-length word)))
+                                                (cond ((pregexp-match "(?:\\s|^|\\(|\\[)(?i:close[sd]?|fix(?:e[sd])?|resolve[sd]?):? $" before) 1) ((pregexp-match "(?:\\s|^|\\(|\\[)(?i:reopen(?:s|ed)?):? $" before) 2) (else 0))]))))
+    (append (each-match (cdr (assq 'issue link-patterns)) s one) (each-match (cdr (assq 'other link-patterns)) s one))))
+(def (mentions-in s) (let (s (words-of s)) (each-match (cdr (assq 'user link-patterns)) s (lambda (a b) (substring s (+ a 1) b)))))
 
 ;;; A commit's message: its links, and the rest as a link to the commit (modules/templates/util_render.go)
 

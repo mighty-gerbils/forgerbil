@@ -68,8 +68,13 @@
   (lambda (ctx targets)
     (html (string-append "<span class=\"review-request-list\">"
                          (joined (map (lambda (t) (let (name (string-append "<strong>" (html-text (field t 'Name [])) "</strong>")) (if (> (field t 'ID []) 0) (string-append "<a href='" (html-text (field t 'Link [(void)])) "' rel='nofollow'>" name "</a>") name))) targets) ", ") "</span>"))))
-(define-helper! "Sec2Time" (lambda (n) (let* ((n (if (string? n) (or (string->number n) 0) n)) (h (quotient n 3600)) (m (quotient (remainder n 3600) 60)) (part (lambda (n name) (if (zero? n) [] [(string-append (number->string n) " " name (if (= n 1) "" "s"))]))))
-                                 (joined (append (part h "hour") (part m "minute")) " "))))
+(def (seconds->text n)                      ; "2 hours 1 minute": the two largest units (util.SecToTime)
+  (let* ((days (quotient n 86400)) (years (quotient days 365)) (days (- days (* years 365))) (months (quotient (* days 12) 365)) (days (- days (quotient (* months 365) 12))) (weeks (quotient days 7)) (days (- days (* weeks 7)))
+         (parts (list (cons years "year") (cons months "month") (cons weeks "week") (cons days "day") (cons (modulo (quotient n 3600) 24) "hour") (cons (modulo (quotient n 60) 60) "minute") (cons (modulo n 60) "second"))))
+    (let loop ((l parts))
+      (if (and (pair? (cddr l)) (zero? (caar l))) (loop (cdr l))
+        (joined (map (lambda (p) (string-append (number->string (car p)) " " (cdr p) (if (= (car p) 1) "" "s"))) (filter (lambda (p) (> (car p) 0)) [(car l) (cadr l)])) " ")))))
+(define-helper! "Sec2Time" (lambda (n) (seconds->text (if (string? n) (or (string->number n) 0) n))))
 
 ;;; Milestones
 
@@ -228,7 +233,6 @@
         'MilestoneID milestone 'ProjectID project 'AssigneeID assignee-shown 'PosterID poster 'Keyword keyword 'IsShowClosed (option (cond ((equal? state "closed") #t) ((equal? state "all") 'none) (else #f))) 'State state 'ShowArchivedLabels archived
         'TotalTrackedTime (count-of (apply value (string-append "SELECT sum(time) FROM tracked_time WHERE deleted = 0 AND issue_id IN (SELECT id FROM issue WHERE " (car shown) ")") (cdr shown))) 'Page (pagination total size at 5 (parameters state keyword)))
       (when (null? chosen) (put! rq 'AllLabels #t)) (when (equal? chosen [0]) (put! rq 'NoLabel #t)))))
-(def (flash kind message) (let (f (new-object 'Flash 'ErrorMsg "" 'SuccessMsg "" 'InfoMsg "" 'WarningMsg "")) (set-field! f kind message) f))
 (def (sort-named by way)
   (let (up? (equal? way "asc"))
     (cond ((string=? by "created") (if up? "oldest" "latest")) ((string=? by "comments") (if up? "leastcomment" "mostcomment")) ((string=? by "updated") (if up? "leastupdate" "recentupdate")) ((string=? by "deadline") (if (equal? way "desc") "farduedate" "nearduedate")) (else ""))))

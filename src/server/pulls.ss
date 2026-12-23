@@ -10,7 +10,6 @@
 ;;; Who may do what with it. Rules for protected branches aren't ported: where one could apply, nobody merges here.
 
 (def (protected? repo-id) (and (value "SELECT id FROM protected_branch WHERE repo_id = ? LIMIT 1" repo-id) #t))
-(def (mode-of doer repo-id) (let* ((r (repo-by-id repo-id)) (owner (and r (user-by-id (hash-ref r 'owner_id))))) (if owner (access-mode doer owner r) 0)))
 (def (may-write-code? doer repo-id) (let (r (and doer (repo-by-id repo-id))) (and r (not (on? (hash-ref r 'is_archived))) (can? (mode-of doer repo-id) r 1 2))))
 (def (may-merge? doer pr) (and doer (may-write-code? doer (hash-ref pr 'base_repo_id)) (not (protected? (hash-ref pr 'base_repo_id)))))
 

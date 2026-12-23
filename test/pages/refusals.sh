@@ -59,4 +59,37 @@ is "nor for git" 401 "$(code -u drew:reference-Pass1 "$B/drew/secret.git/info/re
 sql "DELETE FROM two_factor"; sql "UPDATE user SET prohibit_login = 1 WHERE id = 1"
 is "an account that may not sign in" 401 "$(code -u drew:reference-Pass1 "$B/drew/secret.git/info/refs?service=git-upload-pack")"
 sql "UPDATE user SET prohibit_login = 0 WHERE id = 1"
+# Writing. robin may only read drew/talk here, and has nothing in drew/secret.
+sql "UPDATE access SET mode = 1 WHERE user_id = 2 AND repo_id = 5; UPDATE collaboration SET mode = 1 WHERE user_id = 2 AND repo_id = 5; INSERT INTO issue (repo_id, \"index\", poster_id, name, content, is_closed, is_pull) VALUES ((SELECT id FROM repository WHERE lower_name = 'secret'), 1, 1, 'hidden', '', 0, 0); INSERT INTO comment (type, poster_id, issue_id, content) VALUES (0, 1, (SELECT max(id) FROM issue), 'hidden-words')" >/dev/null
+sleep 1; curl -s -o /dev/null -c drew -d 'user_name=drew&password=reference-Pass1' $B/user/login; curl -s -o /dev/null -c robin -d 'user_name=robin&password=reference-Pass1' $B/user/login
+H=$(sql "SELECT max(id) FROM comment"); HI=$(sql "SELECT max(id) FROM issue"); K=$(sql "SELECT id FROM comment WHERE issue_id = (SELECT id FROM issue WHERE repo_id = 5 AND \"index\" = 1) AND type = 0 AND poster_id = 1 LIMIT 1"); L=$B/drew/talk
+state() { for t in issue comment issue_label issue_assignees label milestone reaction action notification; do sql "SELECT * FROM $t" ; done | md5sum; }
+code -b drew $L/issues/4/unlock >/dev/null; code -b drew -d reason=Spam $L/issues/4/lock > /dev/null; before=$(state)
+for p in issues/1/title issues/1/content pulls/31/title "comments/$K" "comments/$K/delete" issues/1/deadline; do is "a reader can't change another's $p" 403 "$(code -b robin -d 'title=x&content=x&content_version=0' $L/$p)"; done
+for p in issues/1/lock issues/1/unlock issues/1/pin issues/1/delete pulls/30/delete issues/labels issues/milestone issues/assignee issues/status issues/move_pin labels/new labels/edit labels/delete labels/initialize milestones/new milestones/1/edit milestones/1/close milestones/delete; do
+  is "a reader can't $p" 404 "$(code -b robin -d 'action=close&id=1&issue_ids=1&title=x&color=%23aaaaaa&reason=Spam&template_name=Default&position=1' $L/$p)"; done
+is "a reader can't unpin" 404 "$(code -b robin -X DELETE $L/issues/unpin/1)"
+is "a reader can't write in a locked issue" 400 "$(code -b robin -d 'content=x' $L/issues/4/comments)"
+for p in issues/new issues/1/comments issues/1/title issues/1/watch issues/1/reactions/react "comments/$H" "comments/$H/delete" "comments/$H/reactions/react" issues/status markup labels/new milestones/new; do is "nothing can be written to a private repository: $p" 404 "$(code -b robin -d 'title=x&content=heart&text=x&action=close&issue_ids=1&watch=true' $B/drew/secret/$p)"; done
+for p in "comments/$H" "comments/$H/delete" "comments/$H/reactions/react"; do is "nor through another repository, not even by its owner: $p" 404 "$(code -b drew -d 'content=heart' $L/$p)"; done
+for p in labels milestone assignee status; do is "nor its issues: $p" 404 "$(code -b drew -d "action=close&id=1&issue_ids=1,$HI" $L/issues/$p)"; done
+for p in issues/new issues/1/comments issues/1/title "comments/$K" labels/new milestones/new; do is "a visitor is sent to sign in: $p" 303 "$(code -d 'title=x&content=x' $L/$p)"; is "nor may another site: $p" 403 "$(code -b drew -H 'Sec-Fetch-Site: cross-site' -d 'title=x&content=x' $L/$p)"; done
+for p in issues/1/delete issues/1/lock "comments/$K/delete" labels/delete milestones/1/close; do is "a link changes nothing: $p" 404 "$(code -b drew $L/$p)"; done
+for p in issues/0/title issues/x/title issues/-1/title issues/99999999999999999999/title issues/1/nosuch comments/0 comments/x/delete comments/$K/nosuch issues/1/reactions issues/1/reactions/x/y milestones/x/close; do is "nothing there: $p" 404 "$(code -b drew -d 'title=x' $L/$p)"; done
+is "nothing of that changed a thing" "$before" "$(state)"
+is "a reader's new issue" 200 "$(code -b robin -d 'title=mine&content=x&label_ids=1&milestone_id=1&assignee_ids=1&ref=refs/heads/main' $L/issues/new)"
+is "has no label, milestone, assignee or branch of its choosing" "0|0|0|" "$(sql "SELECT (SELECT count(*) FROM issue_label WHERE issue_id = i.id), milestone_id, (SELECT count(*) FROM issue_assignees WHERE issue_id = i.id), ref FROM issue i WHERE name = 'mine'")"
+M=$(sql "SELECT \"index\" FROM issue WHERE name = 'mine'")
+is "its writer may change it" 200 "$(code -b robin -d 'title=mine%20still' $L/issues/$M/title)"; is "and close it" 200 "$(code -b robin -d 'content=&status=close' $L/issues/$M/comments)"
+is "a label of another repository isn't put on" 0 "$(sql "INSERT INTO label (repo_id, name, color) VALUES (1, 'elsewhere', '#aaaaaa')" >/dev/null; id=$(sql "SELECT max(id) FROM label"); curl -s -o /dev/null -b drew -d "action=attach&id=$id&issue_ids=1" $L/issues/labels; sql "SELECT count(*) FROM issue_label WHERE label_id = $id")"
+is "nor a milestone of another" 404 "$(sql "INSERT INTO milestone (repo_id, name) VALUES (1, 'elsewhere')" >/dev/null; code -b drew -d "id=$(sql "SELECT max(id) FROM milestone")&issue_ids=1" $L/issues/milestone)"
+is "someone blocked can't write" 400 "$(sql "INSERT INTO forgejo_blocked_user (user_id, block_id, created_unix) VALUES (1, 2, 1)" >/dev/null; code -b robin -d 'content=x' $L/issues/1/comments)"
+is "nor open an issue" 400 "$(code -b robin -d 'title=x' $L/issues/new)"; is "nor react" 403 "$(code -b robin -d 'content=heart' $L/issues/1/reactions/react)"; sql "DELETE FROM forgejo_blocked_user" >/dev/null
+is "a preview is cleaned" 0 "$(curl -s -b drew --data-urlencode 'text=<script>x</script><img src=x onerror=y> [a](javascript:z)' -d mode=comment $L/markup | grep -c '<script\|onerror\|href="javascript:')"
+is "a title is escaped" 0 "$(curl -s -o /dev/null -b drew --data-urlencode 'title=<script>t</script>' $L/issues/2/title; curl -s $L/issues/2 | grep -c '<script>t')"
+is "a note for the next page is cleaned" 0 "$(curl -s -b drew -b 'flash=error=%3Cscript%3Ef%3C%2Fscript%3E%3Cimg%20src%3Dx%20onerror%3Df%3E' $L/labels | grep -c '<script>f\|onerror=f')"
+for b in 'x' '--b' '--b--' "$(printf -- '--b\r\nContent-Disposition: form-data; name="title"')" "$(printf -- '--b\r\n\r\nx\r\n--b--')"; do is "a broken form is no accident" 400 "$(code -b drew -H 'Content-Type: multipart/form-data; boundary=b' --data-binary "$b" $L/issues/new)"; done
+is "nor one without a boundary" 400 "$(code -b drew -H 'Content-Type: multipart/form-data' --data-binary x $L/issues/new)"; is "nor broken JSON" 400 "$(code -b drew -H 'Content-Type: application/json' --data-binary '{"due_date": [' $L/issues/1/deadline)"
+is "a form of 5 MB is refused" 413 "$(head -c 5000000 /dev/zero | tr '\0' a | code -b drew -H 'Content-Type: application/x-www-form-urlencoded' --data-binary @- $L/issues/new)"
+sql "UPDATE repository SET is_archived = 1 WHERE id = 5" >/dev/null; for p in issues/new issues/1/comments labels/new; do is "an archived repository stays as it is: $p" 404 "$(code -b drew -d 'title=x&content=x&color=%23aaaaaa' $L/$p)"; done; sql "UPDATE repository SET is_archived = 0 WHERE id = 5" >/dev/null
 exit $bad

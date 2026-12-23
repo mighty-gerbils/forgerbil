@@ -2,7 +2,7 @@
 # Data, configuration and user are where forgejo:17-rootless has them, so either image can be started on the same volume (not both at once).
 # Build: tools/image.sh
 FROM codeberg.org/forgejo/forgejo:17.0.4-rootless AS forgejo
-RUN mkdir -p /tmp/x && cd /tmp/x && forgejo embedded extract --destination /tmp/x 'templates/**' 'public/assets/**' 'options/locale/**' 'options/locale_next/**' >/dev/null
+RUN mkdir -p /tmp/x && cd /tmp/x && forgejo embedded extract --destination /tmp/x 'templates/**' 'public/assets/**' 'options/label/**' 'options/locale/**' 'options/locale_next/**' >/dev/null
 
 FROM docker.io/library/alpine:3.24
 RUN apk add --no-cache git tini sqlite-libs libcrypto3 zlib && mkdir -p /var/lib/gitea/git && addgroup -g 1000 git && adduser -D -u 1000 -G git -h /var/lib/gitea/git git && mkdir -p /var/lib/gitea && chown git:git /var/lib/gitea /var/lib/gitea/git

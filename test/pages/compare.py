@@ -75,4 +75,4 @@ def main():
             print(f"{'same' if same else 'DIFFERS'} {who} {p} {x[0]}/{y[0]} {lines} pieces" + ("" if x[1] == y[1] else f" type {x[1]} / {y[1]}"))
             if d and not quiet and x[0] == y[0]: print("\n".join("    " + l[:220] for l in d))
     print(f"{len(jobs) - bad} of {len(jobs)} the same"); sys.exit(bad > 0)
-main()
+if __name__ == "__main__": main()

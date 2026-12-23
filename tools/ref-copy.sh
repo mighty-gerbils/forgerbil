@@ -1,0 +1,8 @@
+#!/bin/sh
+# ref-copy.sh: a second real Forgejo, on a copy of the reference's data, at http://localhost:3019 (container forgerbil-ref-copy): tests that write use it.
+set -e
+scratch="$HOME/.cache/forgerbil-scratch"
+podman rm -f -t 2 forgerbil-ref-copy >/dev/null 2>&1 || true
+podman unshare rm -rf "$scratch/ref-copy"; mkdir -p "$scratch/ref-copy"
+podman unshare cp -a "$scratch/ref/data/." "$scratch/ref-copy/"
+exec podman run -d --name forgerbil-ref-copy --userns=keep-id:uid=1000,gid=1000 -p 127.0.0.1:3019:3000 --security-opt label=disable -v "$scratch/ref-copy:/var/lib/gitea" codeberg.org/forgejo/forgejo:17.0.4-rootless

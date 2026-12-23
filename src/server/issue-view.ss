@@ -54,7 +54,6 @@
 
 (def (comment-link link id) (string-append link "#issuecomment-" (number->string id)))
 (def (issue-by-id id) (and id (> id 0) (row "SELECT * FROM issue WHERE id = ?" id)))
-(def (repo-by-id id) (and id (> id 0) (row "SELECT * FROM repository WHERE id = ?" id)))
 (def (may-read? doer repo pull?)
   (let (owner (user-by-id (hash-ref repo 'owner_id))) (and owner (can? (access-mode doer owner repo) repo (if pull? 3 2) 1))))
 
@@ -82,7 +81,7 @@
       'AddedLabels (if (and label (string=? content "1")) [label] []) 'RemovedLabels (if (and label (not (string=? content "1"))) [label] []) 'AddedRequestReview (if (and request (not removed?)) [request] []) 'RemovedRequestReview (if (and request removed?) [request] [])
       'RefRepoID (n 'ref_repo_id) 'RefAction (n 'ref_action) 'RefIsPull (on? (of 'ref_is_pull)) 'RefRepo (if (memv type '(3 5 6)) (let (r (repo-by-id (of 'ref_repo_id))) (if r (new-object 'Repository 'FullName (string-append (hash-ref r 'owner_name) "/" (hash-ref r 'name))) (void))) (void))
       'RefIssueLink (ref (lambda (i) (field i 'Link []))) 'RefIssueTitle (ref (lambda (i) (field i 'Title []))) 'RefIssueIdent (ref (lambda (i) (string-append "#" (number->string (field i 'Index [])))))
-      'RefCommentLink (ref (lambda (i) (if (zero? (n 'ref_comment_id)) (field i 'Link []) (comment-link (field i 'Link []) (n 'ref_comment_id)))))
+      'RefCommentLink (ref (lambda (i) (cond ((zero? (n 'ref_comment_id)) (field i 'Link [])) ((value "SELECT id FROM comment WHERE id = ?" (n 'ref_comment_id)) (comment-link (field i 'Link []) (n 'ref_comment_id))) (else ""))))
       'DependentIssue (if dependent (brief-issue dependent) (void)) 'CommitSHA (text (of 'commit_sha)) 'Line (count-of (of 'line)) 'TreePath (text (of 'tree_path)) 'Patch (text (of 'patch)) 'Invalidated (on? (of 'invalidated)) 'ReviewID (n 'review_id) 'Review (void) 'TimeID (n 'time_id) 'Time (void)
       'CommitsNum 0 'Commits [] 'IsForcePush #f 'OldCommit "" 'NewCommit "" 'ResolveDoerID (n 'resolve_doer_id) 'ResolveDoer (if (> (n 'resolve_doer_id) 0) (user-or-ghost (n 'resolve_doer_id)) (void)) 'IsResolved (not (zero? (n 'resolve_doer_id))))))
 

@@ -1,6 +1,6 @@
 ;;; main.ss: Forgerbil's server. FORGERBIL_LISTEN (inet4:127.0.0.1:3018), FORGERBIL_CONFIG (Forgejo's app.ini), FORGERBIL_ASSETS.
 (import :std/error :std/interface :std/io :std/log :std/net/http/server :std/net/uri :std/string/misc :std/text/pregexp
-        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "repo" "commits" "issues" "issue-view" "pulls" "activity")
+        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "repo" "commits" "issues" "issue-view" "pulls" "issue-forms" "issue-sets" "activity")
 (export main)
 
 (def (home rq)
@@ -60,7 +60,7 @@
       (["avatars" name] (avatar rq name))
       ([owner repo "info" "refs"] (git-request rq owner repo "info/refs"))
       ([owner repo (? (cut member <> '("git-upload-pack" "git-receive-pack")) action)] (git-request rq owner repo action))
-      ([owner repo . rest] (if get? (repo-page rq owner repo (if (and (pair? rest) (equal? (last rest) "")) (take-off-last rest) rest)) (not-found rq)))
+      ([owner repo . rest] (if get? (repo-page rq owner repo (if (and (pair? rest) (equal? (last rest) "")) (take-off-last rest) rest)) (if (or post? (equal? (rq-method rq) "DELETE")) (repo-form rq owner repo rest) (not-found rq))))
       (else (not-found rq)))))
 (def (take-off-last l) (if (null? (cdr l)) [] (cons (car l) (take-off-last (cdr l)))))
 
@@ -73,7 +73,7 @@
 (def (handle (req : Request) (res : ResponseHandler))
   (let* ((start (milliseconds)) (token #f) (rq (make-rq req req.method (path-names req.url.path) (decoded-query req.url.query) req.headers #f #f (make-hash-table) #f []))
          (a (with-catch
-             (lambda (e) (log-line "error: " req.method " " req.url.path ": " (call-with-output-string (cut display-exception e <>))) (plain 500 "Internal server error\n"))
+             (lambda (e) (if (answer? e) e (begin (log-line "error: " req.method " " req.url.path ": " (call-with-output-string (cut display-exception e <>))) (plain 500 "Internal server error\n"))))
              (lambda ()
                (let (token (cookie rq (session-cookie)))
                  (set! (rq-session rq) token) (set! (rq-user rq) (session-user token)) (prepare! rq)

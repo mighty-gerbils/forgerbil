@@ -1,6 +1,6 @@
 ;;; web.ss: a request, its session, and a page as an answer.
-(import :std/error :std/io :std/net/http/server :std/net/uri :std/net/address :std/string/misc :std/encoding/hex :std/encoding/base64 (only-in :std/crypto/random random-bytes)
-        "../template/value" "../template/render" "settings" "locale" "helpers" "db" "model" "password")
+(import :std/error :std/io :std/net/http/server :std/net/uri :std/net/address :std/string/misc :std/encoding/hex :std/encoding/base64 :std/encoding/json (only-in :std/crypto/random random-bytes)
+        "../template/value" "../template/render" "settings" "locale" "helpers" "db" "model" "password" "multipart")
 (export #t)
 
 (defstruct rq (raw method path query headers session user data page-data cookies) final: #t)
@@ -20,9 +20,19 @@
     (let loop ((chunks []) (size 0))
       (let* ((chunk (make-u8vector 65536)) (n (req.body.read chunk 0 65536 0)))
         (cond ((zero? n) (apply u8vector-append (reverse chunks)))
-              ((> (+ size n) limit) (error "the request is too large"))
+              ((> (+ size n) limit) (raise (plain 413 "The request is too large.\n")))
               (else (loop (cons (subu8vector chunk 0 n) chunks) (+ size n))))))))
-(def (form rq) (decoded-query (utf8->string (read-body rq 1048576))))
+;; the fields of a form, however it was sent: name=value&…, in parts, or a JSON object. Files are left out.
+;; What can't be read is answered with 400 (raised: main.ss gives a raised answer as it is).
+(def (form rq)
+  (let (body (read-body rq 4194304)) (with-catch (lambda (e) (raise (if (answer? e) e (plain 400 "This form can't be read.\n")))) (lambda () (form-of (or (header rq "Content-Type") "") body)))))
+(def (form-of type body)
+  (let (boundary (multipart-boundary type))
+    (when (and (not boundary) (string-prefix? "multipart/" (string-downcase type))) (error "a form in parts without its boundary"))
+    (cond (boundary (map (lambda (p) (cons (part-name p) (utf8->string (part-body p)))) (filter (lambda (p) (not (part-file-name p))) (multipart-parts body boundary))))
+          ((string-prefix? "application/json" (string-downcase type))
+           (let (t (string->json (utf8->string body) (JSONReadOptions object-as-hash: #t))) (if (hash-table? t) (map (lambda (p) (cons (if (symbol? (car p)) (symbol->string (car p)) (car p)) (if (void? (cdr p)) "" (go-text (cdr p))))) (hash->list t)) [])))
+          (else (decoded-query (utf8->string body))))))
 (def (form-value form name) (let (p (assoc name form)) (if p (or (cdr p) "") "")))
 
 ;;; Sessions: in memory, as Forgejo's default. token => (user id . when it was last used)
@@ -107,7 +117,18 @@
 (def log-lock (make-mutex 'log))
 (def (log-line . parts) (let (line (call-with-output-string (lambda (out) (for-each (cut display <> out) parts) (newline out)))) (with-lock log-lock (lambda () (display line) (force-output)))))
 
+(def (flash kind message) (new-object 'Flash 'ErrorMsg (if (eq? kind 'ErrorMsg) message "") 'SuccessMsg (if (eq? kind 'SuccessMsg) message "") 'InfoMsg "" 'WarningMsg ""))
+;; a note for the next page someone sees, in a cookie; the page cleans it (SanitizeHTML). kind: "error" or "success"
+(def (flash! rq kind message) (set-cookie! rq "flash" (string-append kind "=" (query-escape message)) #f))
+(def (take-flash! rq)
+  (let (s (cookie rq "flash"))
+    (when (and s (not (string=? s "")))
+      (set-cookie! rq "flash" "" 0)
+      (unless (hash-get (rq-data rq) 'Flash)
+        (for-each (lambda (p) (cond ((equal? (car p) "error") (put! rq 'Flash (flash 'ErrorMsg (or (cdr p) "")))) ((equal? (car p) "success") (put! rq 'Flash (flash 'SuccessMsg (or (cdr p) ""))))))
+                  (decoded-query s))))))
 (def (page rq status name)
+  (take-flash! rq)
   (let ((missing (make-hash-table)) (start (milliseconds)))
     (put! rq 'TemplateLoadTimes (make-func (lambda () (since start))))
     (let (bytes (parameterize ((current-missing (if show-missing? (lambda (type name) (hash-put! missing (cons type name) #t)) void)))

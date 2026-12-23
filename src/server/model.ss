@@ -6,6 +6,7 @@
 (def (on? v) (and v (not (eqv? v 0))))
 (def (user-by-name name) (row "SELECT * FROM user WHERE lower_name = ?" (string-downcase name)))
 (def (user-by-id id) (row "SELECT * FROM user WHERE id = ?" id))
+(def (repo-by-id id) (and id (> id 0) (row "SELECT * FROM repository WHERE id = ?" id)))
 (def (repo-by-name owner name) (row "SELECT * FROM repository WHERE owner_id = ? AND lower_name = ?" (hash-ref owner 'id) (string-downcase name)))
 
 (def (display-name u) (let (full (text (hash-ref u 'full_name))) (if (or (string=? (string-trim full) "") (not (setting-on? "ui.DEFAULT_SHOW_FULL_NAME" #f))) (hash-ref u 'name) full)))
@@ -58,6 +59,7 @@
                 (or (value "SELECT mode FROM access WHERE user_id = ? AND repo_id = ?" (hash-ref doer 'id) (hash-ref repo 'id)) 0))))))
 
 (def unit-types '((Code . 1) (Issues . 2) (PullRequests . 3) (Releases . 4) (Wiki . 5) (ExternalWiki . 6) (ExternalTracker . 7) (Projects . 8) (Packages . 9) (Actions . 10)))
+(def (mode-of doer repo-id) (let* ((r (repo-by-id repo-id)) (owner (and r (user-by-id (hash-ref r 'owner_id))))) (if owner (access-mode doer owner r) 0)))
 (def (repo-units repo) (map (cut hash-ref <> 'type) (rows "SELECT type FROM repo_unit WHERE repo_id = ?" (hash-ref repo 'id))))
 (def (permission-object mode units)
   (let (can (lambda (least) (lambda (unit) (and (>= mode least) (memv unit units) #t))))
