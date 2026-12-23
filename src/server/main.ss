@@ -102,10 +102,16 @@
 (implement ServerMux one-handler (request-handler (lambda (self req) self.it)))
 
 (def hour (IOTimeout 3600))
+(def (check-version!)                       ; another Forgejo's tables aren't touched: these are 17.0's numbers
+  (let ((gitea (value "SELECT version FROM version")) (forgejo (value "SELECT version FROM forgejo_version")))
+    (unless (and (eqv? gitea 305) (eqv? forgejo 44))
+      (error "This database isn't Forgejo 17.0's (its versions have to be 305 and 44): start Forgejo 17.0.4 on it once, then Forgerbil" gitea forgejo))))
 (def (main . args)
   (load-settings! (getenv "FORGERBIL_CONFIG" "/etc/gitea/app.ini"))
   (load-locale!)
+  (unless (member (string-downcase (setting "database.DB_TYPE" "sqlite3")) '("sqlite3" "sqlite")) (error "Forgerbil reads SQLite only; app.ini says DB_TYPE is" (setting "database.DB_TYPE" "")))
   (open-database! (setting "database.PATH" (string-append (data-path) "/forgejo.db")))
+  (check-version!)
   (let ((address (getenv "FORGERBIL_LISTEN" "inet4:127.0.0.1:3018")) (log (console-log-sink)))
     (using (log : LogSink) (log.set-level! WARN))
     (using (server (new-http-server (ServerConfig listen: [address] log: log max-request-line: 16384 max-headers: 65536
