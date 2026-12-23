@@ -76,7 +76,7 @@
 
 (define-action! "deadline"
   (lambda (rq u repo o mode directory i form rest)
-    (let* ((given (assoc "due_date" form)) (s (and given (string? (cdr given)) (cdr given))) (m (and s (pregexp-match "^(\\d{4}-\\d{2}-\\d{2})T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$" s))) (at (if m (value "SELECT CAST(strftime('%s', ?) AS INTEGER) + 86399" (cadr m)) 0)))
+    (let* ((given (assoc "due_date" form)) (s (and given (string? (cdr given)) (cdr given))) (m (and s (pregexp-match "^(\\d{4}-\\d{2}-\\d{2})T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$" s))) (at (if m (let (at (day-seconds (cadr m))) (and at (+ at 86399))) 0)))
       (cond ((not (write? mode repo i)) (forbidden)) ((or (not at) (and s (not (string=? s "")) (not m))) (plain 422 "This is not a date.\n"))
             (else (set-deadline! u repo i at) (json-answer 201 (go-map 'due_date (if m (string-append (cadr m) "T23:59:59Z") "0001-01-01T00:00:00Z"))))))))
 

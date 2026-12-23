@@ -52,7 +52,7 @@
                            (if (on? (hash-ref u 'is_admin)) "" " AND (action.act_user_id = ? OR action.act_user_id IN (SELECT id FROM user WHERE keep_activity_private = 0 AND visibility IN (0, 1)) OR action.act_user_id IN (SELECT org_id FROM team_user WHERE uid = ?))") condition)
             (append [(hash-ref u 'id)] who (if (on? (hash-ref u 'is_admin)) [] [(hash-ref u 'id) (hash-ref u 'id)]) values*))))
 
-(def (day-start s) (and (pregexp-match "^\\d{4}-\\d{2}-\\d{2}$" s) (value "SELECT CAST(strftime('%s', ?) AS INTEGER)" s)))
+(def (day-start s) (day-seconds s))
 (def (dashboard rq)
   (let* ((u (rq-user rq)) (id (hash-ref u 'id)) (me (hash-ref (rq-data rq) 'SignedUser)) (number (max 1 (or (string->number (query rq "page")) 1))) (number (if (exact-integer? number) number 1)) (date (query rq "date")) (day (day-start date)) (size (string->number (setting "ui.FEED_PAGING_NUM" "20")))
          (orgs (map user-object (rows "SELECT * FROM user WHERE type = 1 AND id IN (SELECT org_id FROM org_user WHERE uid = ?) ORDER BY lower_name" id))))

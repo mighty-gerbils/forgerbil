@@ -222,7 +222,7 @@
      ((equal? action "info/refs") (if (equal? (rq-method rq) "GET") (advertise rq repo service) (plain 405 "Method not allowed")))
      ((not (and (equal? (rq-method rq) "POST") (equal? (header rq "Content-Type") (string-append "application/x-" service "-request")))) (plain 401 ""))
      (else (make-answer 200 [] (lambda (req res) (serve rq req res repo doer service push?)))))))
-(def (rules-unchecked? repo) (positive? (value "SELECT (SELECT count(*) FROM protected_branch WHERE repo_id = ?1) + (SELECT count(*) FROM protected_tag WHERE repo_id = ?1)" (hash-ref repo 'id))))
+(def (rules-unchecked? repo) (positive? (value "SELECT (SELECT count(*) FROM protected_branch WHERE repo_id = ?) + (SELECT count(*) FROM protected_tag WHERE repo_id = ?)" (hash-ref repo 'id) (hash-ref repo 'id))))
 (def (without-git s) (if (string-suffix? ".git" s) (substring s 0 (- (string-length s) 4)) s))
 (def (protocol rq) (let (p (header rq "Git-Protocol")) (if (and p (pregexp-match "^[0-9a-zA-Z]+=[0-9a-zA-Z]+(:[0-9a-zA-Z]+=[0-9a-zA-Z]+)*$" p)) [(string-append "GIT_PROTOCOL=" p)] [])))
 (def no-cache '(("Expires" . "Fri, 01 Jan 1980 00:00:00 GMT") ("Pragma" . "no-cache") ("Cache-Control" . "no-cache, max-age=0, must-revalidate")))
@@ -264,7 +264,7 @@
             (with ([name cid c] b)
               (let (old (row "SELECT id, commit_id, is_deleted FROM branch WHERE repo_id = ? AND name = ?" id name))
                 (cond
-                 ((not old) (run! "INSERT INTO branch (repo_id, name, commit_id, commit_message, pusher_id, is_deleted, deleted_by_id, deleted_unix, commit_time, created_unix, updated_unix) VALUES (?, ?, ?, ?, ?, 0, 0, 0, ?, ?, ?)" id name cid (first-line (commit-message c)) (hash-ref doer 'id) (commit-committer-time c) now now))
+                 ((not old) (run! "INSERT INTO branch (repo_id, name, commit_id, commit_message, pusher_id, is_deleted, deleted_by_id, deleted_unix, commit_time, created_unix, updated_unix) VALUES (?, ?, ?, ?, ?, FALSE, 0, 0, ?, ?, ?)" id name cid (first-line (commit-message c)) (hash-ref doer 'id) (commit-committer-time c) now now))
                  ((or (on? (hash-ref old 'is_deleted)) (not (equal? (hash-ref old 'commit_id) cid)))
                   (run! "UPDATE branch SET commit_id = ?, commit_message = ?, pusher_id = ?, is_deleted = 0, deleted_by_id = 0, deleted_unix = 0, commit_time = ?, updated_unix = ? WHERE id = ?" cid (first-line (commit-message c)) (hash-ref doer 'id) (commit-committer-time c) now (hash-ref old 'id)))))))
           commits)

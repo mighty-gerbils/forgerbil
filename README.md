@@ -1,6 +1,6 @@
 # Forgerbil
 
-[Forgejo](https://forgejo.org) in [Gerbil Scheme](https://git.cons.io/mighty-gerbils/gerbil): a port of Forgejo 17.0.4's server, for one container on Alpine with SQLite.
+[Forgejo](https://forgejo.org) in [Gerbil Scheme](https://git.cons.io/mighty-gerbils/gerbil): a port of Forgejo 17.0.4's server, for one container on Alpine, with SQLite or PostgreSQL.
 
 - **The same pages.** Forgejo's own templates, styles and scripts, unchanged. Gerbil runs Go's templates, with html/template's escaping by context.
 - **The same data.** Forgejo 17's own tables, repository folders and `app.ini`. Stop one server, start the other on the same volume.
@@ -71,15 +71,16 @@ There is nothing to convert: Forgerbil opens the database, repositories and `app
 ### Before
 
 1. **The version has to be 17.0.** If yours is older, upgrade Forgejo itself to 17.0.4 first, by Forgejo's own instructions, and let it start once: that changes the tables. It can't be undone without a backup. (In December 2026 git.cons.io runs 16.0.7, so this step comes first there.)
-2. **The database has to be SQLite** (`DB_TYPE = sqlite3` in `app.ini`). There is no conversion from PostgreSQL or MySQL here. On another version or database Forgerbil stops at once and changes nothing.
+2. **The database has to be SQLite or PostgreSQL** (`DB_TYPE` in `app.ini`), not MySQL. PostgreSQL without TLS for now: `SSL_MODE` has to be `disable`, `prefer` or `allow`. On another version or database Forgerbil stops at once and changes nothing.
 3. **See what would be missed.** This only reads, and lists what your forge uses and Forgerbil doesn't serve yet: second factors, protected branches, webhooks, Actions, packages and so on.
 
    ```sh
-   tools/swap-check.sh /path/to/forgejo.db     # the PATH under [database] in app.ini
+   tools/swap-check.sh /path/to/forgejo.db                          # the PATH under [database] in app.ini
+   tools/swap-check.sh "host=localhost dbname=NAME user=USER"       # PostgreSQL; the password in PGPASSWORD
    ```
 
    Go on when the list is empty, or when you can live without what is on it.
-4. **Rehearse on a copy.** Stop Forgejo, copy its data (`cp -a`), start Forgejo again, and do the steps below with the copy on another port. That copy is your backup too.
+4. **Rehearse on a copy.** Stop Forgejo, copy its data (`cp -a`; with PostgreSQL also `pg_dump` into another database, named in the copy's `app.ini`), start Forgejo again, and do the steps below with the copy on another port. That copy is your backup too.
 
 ### The swap
 
@@ -104,10 +105,11 @@ podman run -d --name forgerbil --restart unless-stopped -p 127.0.0.1:3000:3000 -
   --read-only --tmpfs /tmp --cap-drop all --security-opt no-new-privileges localhost/forgerbil:latest
 ```
 
-For a Forgejo **installed without a container**, the same rules apply, though this one hasn't been tried yet:
+For a Forgejo **installed without a container**, the same rules apply (tried there and back with PostgreSQL on `localhost` and Forgejo's built-in SSH server):
 
 - every folder that `app.ini` names is mounted at the same path as outside, `-v /var/lib/forgejo:/var/lib/forgejo` for example, and `app.ini` itself with `:ro`;
 - `FORGERBIL_CONFIG` says where `app.ini` is;
+- a PostgreSQL that `app.ini` looks for at `localhost` is only found with `--network host` instead of `-p`; `-e FORGERBIL_LISTEN=inet4:127.0.0.1:3000` then keeps the pages behind the proxy;
 - the server runs as the user who owns the files: `--user UID:GID`, and with rootless podman `--userns keep-id:uid=UID,gid=GID`.
 
 Use the ports Forgejo had (the first number of each `-p`), and the proxy in front needs no change: addresses, links, access tokens, SSH keys and the host key stay the same, so git asks nobody anything. People sign in once more. Settings given to Forgejo as `FORGEJO__section__KEY` are in `app.ini` already; Forgerbil reads only that file.
@@ -122,6 +124,8 @@ Then look: `podman logs forgerbil` says `listening on` and `git over SSH at port
 podman stop forgerbil
 podman start FORGEJO
 ```
+
+Before `podman start`, delete the folder `indexers/issues.bleve` in Forgejo's data folder (`APP_DATA_PATH`; in the rootless image `/var/lib/gitea/data`): Forgejo makes it anew when it starts. It is the index of its search, which Forgerbil doesn't keep up; with the old one Forgejo doesn't find issues that were written in between. Nothing else is in it.
 
 If SSH keys were added or removed in between and Forgejo uses OpenSSH (its usual image does, the rootless one doesn't), run `forgejo admin regenerate keys` once as its user: it keeps a list of keys in a file, which Forgerbil doesn't write.
 

@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""Stands in for sqlite3 when the tests run on PostgreSQL (tools/lanes.sh pg): …/NAME/data/forgejo.db is the database NAME of the
+container forgerbil-pg; what SQLite says differently is translated, as src/server/postgres.ss does, and 0 and 1 come back for booleans."""
+import json, re, subprocess, sys
+a = sys.argv[1:]; as_json = "-json" in a; l = []
+while a:
+    x = a.pop(0)
+    if x == "-cmd": a.pop(0)
+    elif not x.startswith("-"): l.append(x)
+path = l.pop(0).split("/"); name = path[path.index("data") - 1] if "data" in path else "gitea"; name = "gitea" if name == "ref" else name; sql = " ".join(l) or sys.stdin.read()
+def psql(text): return subprocess.run(["podman", "exec", "-i", "forgerbil-pg", "psql", "-U", "gitea", "-q", "-At", "-v", "ON_ERROR_STOP=1", name], input=text, capture_output=True, text=True)
+def pieces(s): return re.findall(r"""'(?:[^']|'')*'|"[^"]*"|`[^`]*`|\w+|\s+|.""", s, re.S)
+booleans = set(psql("SELECT DISTINCT column_name FROM information_schema.columns WHERE data_type = 'boolean' AND table_schema = 'public'").stdout.split())
+def translated(p):
+    out = []
+    for i, x in enumerate(p):
+        k = x.lower(); rest = "".join(p[i + 1:i + 8]); call = rest.lstrip().startswith("(")
+        if x[0] == "`": x = '"' + x[1:-1] + '"'
+        elif k == "user": x = '"user"'
+        elif k == "like": x = "ILIKE"
+        elif k == "instr": x = "strpos"
+        elif k == "unixepoch": x = "(SELECT extract(epoch FROM now())::bigint) + 0 * length"; p[i + 2] = "'')"
+        elif k == "char" and call: x = "chr"
+        elif x in "01" and x:
+            j = i - 1
+            while j > 0 and p[j].isspace(): j -= 1
+            sign = p[j]; j -= 1
+            if sign in "=>":                  # a = 0, a <> 0
+                if p[j] == "<": j -= 1
+                while j > 0 and p[j].isspace(): j -= 1
+                if p[j].strip('"') in booleans: x = ("false", "true")[int(x)]
+        out.append(x)
+    s = "".join(out); m = re.fullmatch(r"(?s)SELECT \* FROM \S+", s.strip())
+    if m: s += " ORDER BY 1"                  # SQLite gives them as they were made, PostgreSQL as they happen to lie there
+    if re.match(r"INSERT OR REPLACE INTO (collaboration|access)\b", s.strip()): s = s.replace("INSERT OR REPLACE", "INSERT") + " ON CONFLICT (repo_id, user_id) DO UPDATE SET mode = excluded.mode"
+    return s
+code = 0; statement = []; todo = []
+for x in pieces(sql) + [";"]:
+    if x == ";":
+        if "".join(statement).strip(): todo.append(statement)
+        statement = []
+    else: statement.append(x)
+for p in todo:
+    t = translated(p).strip()
+    if t.upper().startswith("PRAGMA"): continue
+    if not t.upper().startswith("SELECT"): r = psql(t)
+    else: r = psql(f"SELECT coalesce(json_agg(row_to_json(t)), '[]') FROM ({t}) t")
+    if r.returncode: sys.stderr.write(r.stderr + t[:300] + "\n"); code = 1; break
+    if t.upper().startswith("SELECT"):
+        plain = lambda v: int(v) if isinstance(v, bool) else v
+        got = json.loads(r.stdout, object_pairs_hook=lambda o: [(k, plain(v)) for k, v in o])
+        if as_json: print(json.dumps([dict(o) for o in got]) if got else "", end="\n" if got else "")
+        else:
+            for o in got: print("|".join("" if v is None else v if isinstance(v, str) else json.dumps(v) for _, v in o))
+sys.exit(code)

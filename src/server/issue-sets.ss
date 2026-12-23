@@ -95,7 +95,7 @@
 (def (shown-milestone rq repo m directory)
   (let (o (milestone-object m (repo-link repo))) (set-field! o 'RenderedContent (marked (hash-ref m 'content) rq (reference-names repo (rq-user rq) directory))) o))
 (def (end-of-day s)                         ; "2027-03-01" => its last second; "" => never; else #f
-  (let* ((s (if (string=? s "") "9999-12-31" s)) (at (and (pregexp-match "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" s) (value "SELECT CAST(strftime('%s', ?) AS INTEGER) + 86399 WHERE date(?) = ?" s s s)))) at))
+  (let* ((s (if (string=? s "") "9999-12-31" s)) (at (day-seconds s))) (and at (+ at 86399))))
 (def (milestone-orders sort)
   (cond ((string=? sort "furthestduedate") "deadline_unix DESC") ((string=? sort "leastcomplete") "completeness") ((string=? sort "mostcomplete") "completeness DESC") ((string=? sort "leastissues") "num_issues") ((string=? sort "mostissues") "num_issues DESC")
         ((string=? sort "id") "id") ((string=? sort "name") "name DESC") (else "deadline_unix, name")))

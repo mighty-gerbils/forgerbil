@@ -1,0 +1,17 @@
+;;; sql.ss: what postgres.ss makes of queries, against what they have to be. tools/gx.sh 'gxi test/db/sql.ss'
+(import :forgerbil/src/server/postgres)
+(def booleans (make-hash-table-string))
+(for-each (cut hash-put! booleans <> #t) '("is_closed" "official"))
+(def failed 0)
+(def (check from to) (let (got (postgres-sql from booleans)) (unless (string=? got to) (set! failed (+ failed 1)) (displayln "FAILED " from "\n   is  " got "\n   not " to))))
+(for-each
+ (lambda (p) (check (car p) (cadr p)))
+ '(("SELECT * FROM user WHERE id = ? AND name = ?" "SELECT * FROM \"user\" WHERE id = $1 AND name = $2")
+   ("SELECT user.name FROM x JOIN user ON user.id = x.user_id" "SELECT \"user\".name FROM x JOIN \"user\" ON \"user\".id = x.user_id")
+   ("SELECT 'user ? is_closed = 0', \"index\", 'it''s ?' WHERE a = ?" "SELECT 'user ? is_closed = 0', \"index\", 'it''s ?' WHERE a = $1")
+   ("UPDATE issue SET is_closed = 1 WHERE is_closed=0 AND official <> 1 AND type = 1" "UPDATE issue SET is_closed = true WHERE is_closed = false AND official <> true AND type = 1")
+   ("WHERE issue.is_closed = ? AND is_closed = 10" "WHERE issue.is_closed = $1 AND is_closed = 10")
+   ("a LIKE ? ESCAPE '\\' AND instr(upper(a), upper(?)) > 0" "a ILIKE $1 ESCAPE '\\' AND strpos(upper(a), upper($2)) > 0")
+   ("SELECT max(id), max(a, b), min(f(x, y)), min(f(x), y), max(\"index\")" "SELECT max(id), greatest(a, b), min(f(x, y)), least(f(x), y), max(\"index\")")
+   ("BEGIN IMMEDIATE" "BEGIN ")))
+(displayln (if (zero? failed) "ok" failed)) (exit (if (zero? failed) 0 1))

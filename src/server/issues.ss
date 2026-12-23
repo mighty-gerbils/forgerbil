@@ -225,7 +225,7 @@
           ((of "sort:") => (lambda (by) (let (m (pregexp-match "^(relevance|created|comments|updated|deadline)(?::(asc|desc))?$" by)) (when m (set! sort (sort-named (cadr m) (caddr m)))))))
           ((of "author:") => (lambda (n) (let (id (user n)) (when id (set! poster id))))) ((of "assignee:") => (lambda (n) (let (id (user n)) (when id (set! assignee id)))))
           ((of "review:") => (lambda (n) (let (id (user n)) (when id (add (reviewed-condition id)))))) ((of "mentions:") => (lambda (n) (let (id (user n)) (when id (add (mention-condition id))))))
-          ((of "modified:") => (lambda (d) (let* ((m (pregexp-match "^([<>]?)([0-9]{4}-[0-9]{2}-[0-9]{2})$" d)) (at (and m (value "SELECT CAST(strftime('%s', ?) AS INTEGER)" (caddr m)))))
+          ((of "modified:") => (lambda (d) (let* ((m (pregexp-match "^([<>]?)([0-9]{4}-[0-9]{2}-[0-9]{2})$" d)) (at (and m (day-seconds (caddr m)))))
                                              (when at (add [(cond ((string=? (cadr m) ">") "issue.updated_unix >= ?") ((string=? (cadr m) "<") "issue.updated_unix <= ?") (else "issue.updated_unix = ?")) at])))))
           (else (set! plain (cons w plain))))))
      words)

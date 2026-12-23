@@ -286,7 +286,7 @@
                        (field file 'Sections []))))))
      files)
     (put! rq 'PageIsPullFiles #t 'IsShowingOnlySingleCommit (eq? one? #t) 'IsShowingAllCommits (not one?) 'BeforeCommitID from 'ShowOutdatedComments outdated? 'CurrentReview (if pending (review-object pending) (void)) 'Assignees (repo-assignees repo u) 'SourceRepoLink "" 'HeadBranchIsEditable #f
-      'PendingCodeCommentNumber (if pending (value "SELECT count(*) FROM comment WHERE type = 21 AND review_id = ?" (hash-ref pending 'id)) 0) 'Participants (participants-of issue (map (lambda (c) (new-object 'Comment 'Type 0 'Poster (user-or-ghost (hash-ref c 'poster_id)))) (rows "SELECT DISTINCT poster_id FROM comment WHERE issue_id = ? AND type IN (0, 21, 22) ORDER BY id" (hash-ref i 'id)))))
+      'PendingCodeCommentNumber (if pending (value "SELECT count(*) FROM comment WHERE type = 21 AND review_id = ?" (hash-ref pending 'id)) 0) 'Participants (participants-of issue (map (lambda (c) (new-object 'Comment 'Type 0 'Poster (user-or-ghost (hash-ref c 'poster_id)))) (rows "SELECT poster_id FROM comment WHERE issue_id = ? AND type IN (0, 21, 22) GROUP BY poster_id ORDER BY min(id)" (hash-ref i 'id)))))
     (put! rq 'NumParticipants (length (data rq 'Participants))) (team-mentions! rq repo)
     (let (head-repo (repo-by-id (hash-ref pr 'head_repo_id)))
       (when (and u head-repo (not (on? (hash-ref pr 'has_merged)))) (put! rq 'HeadBranchIsEditable (may-write-code? u (hash-ref head-repo 'id)) 'SourceRepoLink (repo-link head-repo))))

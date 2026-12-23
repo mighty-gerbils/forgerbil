@@ -1,7 +1,7 @@
 ;;; helpers.ss: the functions Forgejo's templates call (modules/templates/helper.go). One that isn't here yet raises
 ;;; "not ported" when a page calls it.
 (import :std/error :std/string/misc :std/text/pregexp "../template/value" "../template/render" "settings" "locale" "db")
-(export rfc3339 ellipsis unported! define-helper! milliseconds since templates svg html-text path-escape path-escape-segments time-html moment-parts date-of no-time? split-all (struct-out moment) avatar-html current-seconds)
+(export rfc3339 day-seconds ellipsis unported! define-helper! milliseconds since templates svg html-text path-escape path-escape-segments time-html moment-parts date-of no-time? split-all (struct-out moment) avatar-html current-seconds)
 
 (def (html-text s) (safe-text ((lambda (v) (tr-html v)) s)))
 (def (tr-html s)
@@ -55,6 +55,14 @@
 ;;; Times: seconds since 1970, or a moment with its own zone (a commit's)
 
 (defstruct moment (seconds zone) final: #t)
+;; "2027-03-01" => its first second, or #f: there is no such day
+(def (day-seconds s)
+  (let (m (pregexp-match "^([0-9]{4})-([0-9]{2})-([0-9]{2})$" s))
+    (and m
+         (let* ((n (map string->number (cdr m))) (y (car n)) (month (cadr n)) (d (caddr n)))
+           (and (<= 1 month 12) (<= 1 d 31)
+                (let* ((y* (if (<= month 2) (- y 1) y)) (era (floor (/ y* 400))) (yoe (- y* (* era 400))) (doy (+ (quotient (+ (* 153 (+ month (if (> month 2) -3 9))) 2) 5) (- d 1))) (doe (+ (* yoe 365) (quotient yoe 4) (- (quotient yoe 100)) doy)) (day (+ (* era 146097) doe -719468)))
+                  (let-values (((_ mm dd) (days->date day))) (and (= mm month) (= dd d) (* 86400 day)))))))))
 (def (days->date z)                         ; the civil date of a day since 1970
   (let* ((z (+ z 719468)) (era (floor (/ z 146097))) (doe (- z (* era 146097)))
          (yoe (quotient (- doe (quotient doe 1460) (- (quotient doe 36524)) (quotient doe 146096)) 365)) (doy (- doe (- (+ (* 365 yoe) (quotient yoe 4)) (quotient yoe 100))))

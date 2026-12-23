@@ -16,7 +16,7 @@
     (if (pair? l) (loop (cddr l) (cons (symbol->string (car l)) names) (cons (cadr l) values))
       (begin
         (apply run! (string-append "INSERT INTO " table " (\"" (joined (reverse names) "\", \"") "\") VALUES (" (joined (map (lambda (_) "?") names) ", ") ")") (reverse values))
-        (value "SELECT last_insert_rowid()")))))
+        (last-id)))))
 (def (blocked? u . by)                      ; has one of these users blocked u
   (and (apply value (string-append "SELECT id FROM forgejo_blocked_user WHERE block_id = ? AND user_id IN (" (joined (map (lambda (_) "?") by) ", ") ") LIMIT 1") (id-of u) by) #t))
 (def (blocked-here? u repo i) (blocked? u (hash-ref i 'poster_id) (hash-ref repo 'owner_id)))
