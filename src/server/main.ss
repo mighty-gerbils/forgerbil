@@ -1,6 +1,6 @@
 ;;; main.ss: Forgerbil's server. FORGERBIL_LISTEN (inet4:127.0.0.1:3018), FORGERBIL_CONFIG (Forgejo's app.ini), FORGERBIL_ASSETS.
 (import :std/error :std/interface :std/io :std/log :std/net/http/server :std/net/uri :std/string/misc :std/text/pregexp :std/time/timeout
-        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "repo" "commits" "issues" "issue-view" "pulls" "issue-forms" "issue-sets" "pushes" "merges" "reviews" "activity" (only-in "api" api as-caller!) (only-in "ssh" start-ssh! ssh-call) (only-in "release-pages" archive-page) (prefix-in "api-read" read/) (prefix-in "api-write" write/) (prefix-in "api-pulls" pulls/) (prefix-in "api-code" code/) (prefix-in "api-releases" releases/) (prefix-in "api-notify" notify/) (prefix-in "api-orgs" orgs/) (prefix-in "api-keys" keys/) (only-in "settings-pages" settings-page leave-page) (only-in "releases" attachment-page))
+        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "repo" "commits" "issues" "issue-view" "pulls" "issue-forms" "issue-sets" "pushes" "merges" "reviews" "activity" (only-in "api" api as-caller!) (only-in "ssh" start-ssh! ssh-call) (only-in "protection" start-hooks! push-answer hooks) (only-in "release-pages" archive-page) (prefix-in "api-read" read/) (prefix-in "api-write" write/) (prefix-in "api-pulls" pulls/) (prefix-in "api-code" code/) (prefix-in "api-releases" releases/) (prefix-in "api-notify" notify/) (prefix-in "api-orgs" orgs/) (prefix-in "api-keys" keys/) (prefix-in "api-protection" rules/) (only-in "protection-pages" save-rule!) (only-in "settings-pages" settings-page leave-page) (only-in "releases" attachment-page))
 (export main)
 
 (def (home rq)
@@ -89,6 +89,7 @@
              (lambda ()
                (match (rq-path rq)
                  (["api" "internal" "ssh" what] (ssh-call rq what)) ; tools/forgerbil-ssh, with its secret
+                 (["api" "internal" "push"] (if (equal? (rq-method rq) "POST") (plain 200 (string-append (push-answer (let (b (read-body rq 16777216)) (with-catch (lambda (_) "") (lambda () (utf8->string b))))) "\n")) (not-found rq))) ; tools/hooks/pre-receive
                  (["api" "v1" . names] (api rq names))   ; no session: a page of another site can't use someone's
                  ((? (lambda (names) (not (and (no-nul-in? names) (no-nul-in? (rq-query rq)))))) (plain 404 "Not found.\n"))
                  (else
@@ -130,5 +131,6 @@
       (look-again!)
       (server.start!)
       (log-line "forgerbil: listening on " address)
-      (start-ssh! address)
+      (unless (start-hooks! address) (log-line "error: nobody can push: there is no hook that can be run at " hooks))
+      (start-ssh!)
       (thread-sleep! +inf.0))))

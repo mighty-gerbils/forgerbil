@@ -3,7 +3,7 @@
 ;;; Rights are those of call-mode, which the token has narrowed; the branch a pull request comes from may be in another
 ;;; repository, where writes-code? asks again.
 (import :std/net/http/server :std/string/misc :std/text/pregexp
-        "../template/value" "settings" "helpers" "db" "git" "model" "web" "issues" "issue-view" "issue-write" "pulls" "merges" "reviews" "api" "api-objects" "api-write"
+        "../template/value" "settings" "helpers" "db" "git" "model" "protection" "web" "issues" "issue-view" "issue-write" "pulls" "merges" "reviews" "api" "api-objects" "api-write"
         (only-in "issue-forms" mine? blank-text?)
         (only-in "api-read" ok the-pull row-id open! directory-of page-or-all))
 (export #t)
@@ -73,8 +73,10 @@
       (read-by! (row-id u) i)
       (with-lock merging
         (lambda ()
-          (let (done (merge! u repo i (repo-path repo) style (or (given "mergetitlefield") "") (or (given "mergemessagefield") "") (or (given "head_commit_id") "") (lambda (pr) (and (can? (call-mode c) repo 1 2) (may-merge? u pr)))))
-            (if (pair? done) (conflict style (cdr done))
+          (let (done (merge! u repo i (repo-path repo) style (or (given "mergetitlefield") "") (or (given "mergemessagefield") "") (or (given "head_commit_id") "") (lambda (pr) (and (can? (call-mode c) repo 1 2) (may-merge? u pr))) (given "force_merge")))
+            (cond
+             ((pair? done) (conflict style (cdr done))) ((string? done) (stop 405 (string-append "not allowed to merge [reason: " done "]")))
+             (else
               (case done
                 ((#t)
                  (when (given "delete_branch_after_merge")
@@ -84,13 +86,13 @@
                 ((closed) (missing)) ((not-allowed) (stop 405 "User not allowed to merge PR")) ((merged) (stop 405 "")) ((wip) (stop 405 "Work in progress PRs cannot be merged")) ((not-ready) (stop 405 "Please try again later"))
                 ((dependencies) (stop 405 "There are open dependencies.")) ((blocked) (refuse "You are blocked here.")) ((style) (stop 405 (string-append style " is not an allowed merge style for this repository")))
                 ((by-hand) (stop 501 "Marking a pull request as merged by hand is not ported yet.")) ((template) (stop 501 "A template for the message of rebased commits is not ported yet."))
-                ((head-moved) (stop 409 "head out of date")) (else (stop 409 "merge push out of date"))))))))))
+                ((head-moved) (stop 409 "head out of date")) ((unsigned) (stop 405 (string-append "Protected branch " (text (hash-ref pr 'base_branch)) " requires signed commits but this merge would not be signed"))) (else (stop 409 "merge push out of date")))))))))))
 (define-pull-change! "POST" "/update"
   (lambda (c pr i)
     (when (or (closed? i) (on? (hash-ref pr 'has_merged))) (stop 422 "This pull request is closed or merged."))
     (let* ((rebase? (string=? (asked c "style") "rebase")) (done (with-lock merging (lambda () (update! (call-user c) (call-repo c) i (repo-path (call-repo c)) rebase? (cut writes-code? c <>))))))
-      (if (pair? done) (stop 409 (if rebase? "rebase failed because of conflict" "merge failed because of conflict"))
-        (case done ((#t up-to-date) (nothing 200)) ((not-allowed) (refuse "This branch can't be updated by you.")) ((gone) (missing "one of the branches isn't there")) (else (stop 409 "the branch moved in the meantime")))))))
+      (cond ((string? done) (refuse done)) ((pair? done) (stop 409 (if rebase? "rebase failed because of conflict" "merge failed because of conflict"))) (else
+        (case done ((#t up-to-date) (nothing 200)) ((not-allowed) (refuse "This branch can't be updated by you.")) ((gone) (missing "one of the branches isn't there")) (else (stop 409 "the branch moved in the meantime"))))))))
 
 ;;; Reviews
 

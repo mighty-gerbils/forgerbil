@@ -1,9 +1,8 @@
 ;;; merges.ss: opening pull requests from a comparison of branches, merging them, and what else changes them
 ;;; (routers/web/repo/compare.go, pull.go, services/pull/merge*.go, update*.go). A merge is made of git's objects in the
 ;;; repository itself, without a checkout, and only then the branch moves: when it moved in between, nothing happened.
-;;; Protected branches: their rules aren't ported, so nothing here changes a repository that has some.
 (import :std/io :std/net/http/server :std/string/misc :std/text/pregexp
-        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "web" "repo" "markup" "commits" "issues" "issue-view" "issue-write" "issue-forms" "pulls" "pushes")
+        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "protection" "web" "repo" "markup" "commits" "issues" "issue-view" "issue-write" "issue-forms" "pulls" "pushes")
 (export merging git-fed identity new-commit! move-branch! delete-branch! merge! delete-merged-branch! update! set-target! compared-between pull-between open-pull! compared-same? compared-base-kind compared-head-kind compared-head-repo)
 
 (def merging (make-mutex 'merging))         ; one at a time
@@ -81,14 +80,17 @@
   (flash! rq "error"
           (if (car why) (with-details rq (tr "repo.pulls.rebase_conflict" (car why)) (tr "repo.pulls.rebase_conflict_summary") (cadr why))
             (with-details rq (tr "repo.pulls.merge_conflict") (tr "repo.pulls.merge_conflict_summary") (cadr why)))))
-;; a merge that a form or the API asks for; whoever calls holds `merging`. may?: of the pull request's row, may u merge it. => #t, or why not:
+;; a merge that a form or the API asks for; whoever calls holds `merging`. may?: of the pull request's row, may u merge it. force?: an administrator wants it although a
+;; rule of the branch isn't met. => #t, or why not: a text with what the rule misses, unsigned (it wants signed commits),
 ;; merged closed not-allowed by-hand wip not-ready dependencies blocked style template head-moved base-moved, or [conflict commit words], the commit #f unless one was being rebased
-(def (merge! u repo i directory style given more expected may?)
+(def (merge! u repo i directory style given more expected may? force?)
   (let* ((i (issue-by-id (id-of i))) (pr (row "SELECT * FROM pull_request WHERE issue_id = ?" (id-of i))) (config (unit-config repo 3)) (known (find (lambda (s) (string=? (cdr s) style)) styles))
-         (branch (text (hash-ref pr 'base_branch))) (base (branch-commit directory branch)) (head (commit-id directory (head-ref pr))) (home (branch-commit directory (text (hash-ref repo 'default_branch)))) (status (hash-ref pr 'status)))
+         (branch (text (hash-ref pr 'base_branch))) (base (branch-commit directory branch)) (head (commit-id directory (head-ref pr))) (home (branch-commit directory (text (hash-ref repo 'default_branch)))) (status (hash-ref pr 'status)) (rule (rule-of pr)))
     (cond
      ((on? (hash-ref pr 'has_merged)) 'merged) ((closed? i) 'closed) ((not (may? pr)) 'not-allowed) ((string=? style "manually-merged") 'by-hand)
      ((work-in-progress (text (hash-ref i 'name))) 'wip) ((or (not (memv status '(2 5))) (not base) (not head)) 'not-ready)
+     ((and rule (not (and force? (may-skip-checks? u repo rule))) (merge-refusal directory repo rule pr base head (or (merge-base directory base head) base))) => values)
+     ((and rule (on? (hash-ref rule 'require_signed_commits))) 'unsigned)
      ((open-dependencies? repo i) 'dependencies) ((blocked-here? u repo i) 'blocked) ((or (not known) (not (style-allowed? config (car known)))) 'style)
      ((and (string=? style "rebase") home (ormap (lambda (folder) (entry-at directory home [folder "default_merge_message" "REBASE_TEMPLATE.md"])) '(".forgejo" ".gitea"))) 'template)
      ((and (not (string=? expected "")) (not (string=? expected head))) 'head-moved)
@@ -108,7 +110,8 @@
     (with-lock merging
       (lambda ()
         (let* ((link (link-to-issue repo i)) (noted (lambda (key) (flash! rq "error" (tr-text key)) (go-to link)))
-               (done (merge! u repo i directory (form-value form "do") (form-value form "merge_title_field") (form-value form "merge_message_field") (form-value form "head_commit_id") (cut may-merge? u <>))))
+               (done (merge! u repo i directory (form-value form "do") (form-value form "merge_title_field") (form-value form "merge_message_field") (form-value form "head_commit_id") (cut may-merge? u <>) (yes? (form-value form "force_merge")))))
+          (if (string? done) (json-error "repo.pulls.no_merge_not_ready")
           (if (pair? done) (begin (conflict! rq (cdr done)) (go-to link))
             (case done
               ((#t)
@@ -117,7 +120,7 @@
                (go-to link))
               ((merged) (json-error "repo.pulls.has_merged")) ((closed) (json-error "repo.pulls.is_closed")) ((not-allowed) (json-error "repo.pulls.update_not_allowed")) ((by-hand) (plain 501 "Marking a pull request as merged by hand is not ported yet.\n"))
               ((wip) (json-error "repo.pulls.no_merge_wip")) ((not-ready) (json-error "repo.pulls.no_merge_not_ready")) ((dependencies) (json-error "repo.issues.dependency.pr_close_blocked")) ((blocked) (json-error "repo.pulls.blocked_by_user"))
-              ((style) (json-error "repo.pulls.invalid_merge_option")) ((template) (plain 501 "A template for the message of rebased commits is not ported yet.\n")) ((head-moved) (noted "repo.pulls.head_out_of_date")) (else (noted "repo.pulls.merge_out_of_date"))))))))))
+              ((unsigned) (json-error "repo.signing.wont_sign.nokey")) ((style) (json-error "repo.pulls.invalid_merge_option")) ((template) (plain 501 "A template for the message of rebased commits is not ported yet.\n")) ((head-moved) (noted "repo.pulls.head_out_of_date")) (else (noted "repo.pulls.merge_out_of_date")))))))))))
 (def (now-merged! u repo i pr new base head directory)
   (run! "UPDATE issue SET is_closed = 1, closed_unix = ? WHERE id = ?" (now) (id-of i)) (count-labels! (id-of i)) (count-milestone! (hash-ref i 'milestone_id))
   (add-comment! u repo i 28)
@@ -136,7 +139,7 @@
 ;; => #t, or why not: 'default, 'protected, 'gone
 (def (delete-branch! u repo branch)
   (let (old (branch-commit (repo-path repo) branch))
-    (cond ((string=? branch (text (hash-ref repo 'default_branch))) 'default) ((protected? (id-of repo)) 'protected) ((not old) 'gone) ((move-branch! u repo branch old #f) #t) (else 'gone))))
+    (cond ((string=? branch (text (hash-ref repo 'default_branch))) 'default) ((rule-for (id-of repo) branch) 'protected) ((not old) 'gone) ((move-branch! u repo branch old #f) #t) (else 'gone))))
 (def (retarget-others! u pr)                ; pull requests for that branch are now for the one it went into
   (when (and (setting-on? "repository.pull-request.RETARGET_CHILDREN_ON_MERGE" #t) (eqv? (hash-ref pr 'head_repo_id) (hash-ref pr 'base_repo_id)))
     (for-each (lambda (other) (set-target! u other (text (hash-ref pr 'base_branch)))) (open-pulls "base" (hash-ref pr 'head_repo_id) (text (hash-ref pr 'head_branch))))))
@@ -185,12 +188,12 @@
 
 ;;; The branch brought up to date with the one it is for
 
-;; whoever calls holds `merging`; may?: of a repository's id, may u write its code. => #t, or why not: gone not-allowed up-to-date moved, or [conflict commit words]
+;; whoever calls holds `merging`; may?: of a repository's id, may u write its code. => #t, or why not: gone not-allowed up-to-date moved, a text (what a rule says), or [conflict commit words]
 (def (update! u repo i directory rebase? may?)
   (let* ((pr (row "SELECT * FROM pull_request WHERE issue_id = ?" (id-of i))) (head-repo (repo-by-id (hash-ref pr 'head_repo_id))) (branch (text (hash-ref pr 'head_branch))) (base-branch (text (hash-ref pr 'base_branch))) (there (and head-repo (repo-path head-repo))) (old (and there (branch-commit there branch))))
     (cond
      ((or (on? (value "SELECT is_closed FROM issue WHERE id = ?" (id-of i))) (on? (hash-ref pr 'has_merged)) (not head-repo) (not old)) 'gone)
-     ((or (not (may? (id-of head-repo))) (protected? (id-of head-repo)) (and rebase? (not (config-on? (unit-config head-repo 3) 'AllowRebaseUpdate #t)))) 'not-allowed)
+     ((not (and (may? (id-of head-repo)) (let-values (((merging? rebasing?) (may-update-pull? u pr))) (if rebase? rebasing? merging?)))) 'not-allowed)
      (else
       (let (base (branch-commit directory base-branch))
         (cond
@@ -198,16 +201,18 @@
          ((equal? (merge-base there base old) base) 'up-to-date)
          (else
           (let-values (((new why) (if rebase? (replayed there base old (identity u)) (merged there "merge" old base (string-append "Merge branch '" base-branch "' into " branch) u #f))))
-            (cond ((not new) (cons 'conflict why)) ((move-branch! u head-repo branch old new) #t) (else 'moved))))))))))
+            (cond ((not new) (cons 'conflict why)) ((change-refusal u head-repo branch old new) => values) ((move-branch! u head-repo branch old new) #t) (else 'moved))))))))))
 (def (update-form rq u repo o mode directory i form rest)
   (if (pair? rest) (not-found rq)
     (with-lock merging
       (lambda ()
         (let* ((style (let (s (query rq "style")) (if (string=? s "") (form-value form "style") s))) (back (lambda () (redirect (link-to-issue repo i)))) (failed (lambda (words) (flash! rq "error" words) (back))) (done (update! u repo i directory (string=? style "rebase") (cut may-write-code? u <>))))
-          (if (pair? done) (begin (conflict! rq (cdr done)) (back))
+          (cond
+           ((string? done) (failed done)) ((pair? done) (conflict! rq (cdr done)) (back))
+           (else
             (case done
               ((#t) (flash! rq "success" (tr-text "repo.pulls.update_branch_success")) (back)) ((gone) (not-found rq)) ((not-allowed) (failed (tr-text "repo.pulls.update_not_allowed")))
-              ((up-to-date) (failed (string-append "HeadBranch of PR " (number->string (hash-ref i 'index)) " is up to date: pull request is up to date"))) (else (failed (tr-text "repo.pulls.merge_out_of_date"))))))))))
+              ((up-to-date) (failed (string-append "HeadBranch of PR " (number->string (hash-ref i 'index)) " is up to date: pull request is up to date"))) (else (failed (tr-text "repo.pulls.merge_out_of_date")))))))))))
 
 ;;; Opened again. => #t, or why not: [key of the words, what is in them …]
 

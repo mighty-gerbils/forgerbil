@@ -166,9 +166,9 @@ db("UPDATE repository SET is_archived = 1 WHERE id = 1"); was = state()
 for a, p, b in W: code(f"archived, {a} {p}", 423, a, p, D, b)
 unchanged("an archived repository", was); db("UPDATE repository SET is_archived = 0 WHERE id = 1")
 
-# protected branches: their rules aren't checked yet
-db("INSERT INTO protected_branch (repo_id, branch_name) VALUES (1, 'main')"); ask("POST", f"{sample}pulls/{pr}/merge", D, {"do": "merge"}); was = state(); code("no merge into a repository with protected branches", 405, "POST", f"{sample}pulls/{pr}/merge", D, {"do": "merge", "force_merge": True}); unchanged("a protected branch", was)
+# rules that let nobody
+db("INSERT INTO protected_branch (repo_id, branch_name, enable_merge_whitelist) VALUES (1, '**', TRUE); INSERT INTO protected_tag (repo_id, name_pattern) VALUES (1, '*')"); ask("POST", f"{sample}pulls/{pr}/merge", D, {"do": "merge"}); was = state(); code("no merge into a repository with protected branches", 405, "POST", f"{sample}pulls/{pr}/merge", D, {"do": "merge", "force_merge": True}); unchanged("a protected branch", was)
 for a, p, b in W:
-    if is_code(p) and "/assets" not in p and a + p.split("/")[3] not in ("PATCHreleases", "DELETEreleases"): code(f"protected, {a} {p}", 403, a, p, D, b)
+    if is_code(p) and "/assets" not in p and a + p.split("/")[3] not in ("PATCHreleases", "DELETEreleases"): code(f"protected, {a} {p}", 422 if "/tags" in p or "/releases" in p else 403, a, p, D, b)
 unchanged("a repository with protected branches", was)
 print(f"{count} checks: {bad} failed"); sys.exit(bad > 0)

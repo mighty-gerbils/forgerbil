@@ -1,17 +1,22 @@
 ;;; pulls.ss: a pull request's conversation, commits and files (routers/web/repo/pull.go, services/pull).
 (import :std/string/misc :std/text/pregexp :std/encoding/json :std/io :std/net/http/server
-        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "page" "markup" "repo" "diff" "commits" "issues" "issue-view"
+        "../template/value" "settings" "locale" "helpers" "db" "model" "protection" "web" "page" "markup" "repo" "diff" "commits" "issues" "issue-view"
         (only-in "git" run-git git-text commit-id read-commit commit-message commit-author-name commit-author-email load-commits! remembered drain object-id? entry-at blob text-of entry-type))
 (export #t)
 
 (def (review-icon n) (case n ((1) "check") ((3) "diff") ((4) "dot-fill") (else "comment")))
 (define-number-method! 'Icon review-icon)
 
-;;; Who may do what with it. Rules for protected branches aren't ported: where one could apply, nobody merges here.
+;;; Who may do what with it
 
-(def (protected? repo-id) (and (value "SELECT id FROM protected_branch WHERE repo_id = ? LIMIT 1" repo-id) #t))
 (def (may-write-code? doer repo-id) (let (r (and doer (repo-by-id repo-id))) (and r (not (on? (hash-ref r 'is_archived))) (can? (mode-of doer repo-id) r 1 2))))
-(def (may-merge? doer pr) (and doer (may-write-code? doer (hash-ref pr 'base_repo_id)) (not (protected? (hash-ref pr 'base_repo_id)))))
+(def (rule-of pr) (rule-for (hash-ref pr 'base_repo_id) (text (hash-ref pr 'base_branch)))) ; of the branch it is for, or #f
+(def (may-merge? doer pr) (let (r (and doer (repo-by-id (hash-ref pr 'base_repo_id)))) (and r (not (on? (hash-ref r 'is_archived))) (may-merge-into? doer r (rule-of pr)))))
+;; may doer bring its branch up to date: => (values by merging, by rebasing)
+(def (may-update-pull? doer pr)
+  (let (head (repo-by-id (hash-ref pr 'head_repo_id)))
+    (if (not (and doer head (not (on? (hash-ref head 'is_archived))))) (values #f #f)
+      (let-values (((merging? rebasing?) (may-update? doer head (text (hash-ref pr 'head_branch))))) (values merging? (and rebasing? (config-on? (unit-config head 3) 'AllowRebaseUpdate #t)))))))
 
 (def (head-ref pr) (string-append "refs/pull/" (number->string (hash-ref pr 'index)) "/head"))
 ;; what git allows in a name, so that none is read as more than a name (main^, main:file, main@{1})
@@ -35,18 +40,39 @@
          (link-of (lambda (r branch) (string-append (repo-link r) "/src/branch/" (path-escape-segments branch)))) (start (text (hash-ref pr 'merge_base))) (from (and head (if (or merged? (not base)) (and (commit-id directory start) start) (merge-base directory base head)))) (commits (if from (commits-between directory from head) [])) (prefix (work-in-progress (text (hash-ref i 'name)))))
     (put! rq 'PageIsPullList #t 'Issue issue 'Title (string-append "#" (number->string (hash-ref i 'index)) " - " (with-aliases (text (hash-ref i 'name)))) 'EnableFeed #t 'FeedURL (field issue 'HTMLURL []) 'HeadTarget target 'BaseTarget base-branch 'HeadBranchLink (if (and head-repo (not (eqv? (hash-ref pr 'flow) 1))) (link-of head-repo head-branch) "") 'BaseBranchLink (link-of repo base-branch)
       'BaseBranch base-branch 'HeadBranch head-branch 'HeadUserName head-owner 'BaseName (hash-ref repo 'owner_name) 'NumCommits (length commits) 'NumFiles (if from (files-between directory from head) 0)
-      'CommitIDs (let (t (make-hash-table)) (for-each (lambda (id) (hash-put! t (string->symbol id) #t)) commits) t) 'EnableStatusCheck #f 'Branches (branch-names refs (text (hash-ref repo 'default_branch))) 'IsIssuePoster (and u (eqv? (hash-ref u 'id) (hash-ref i 'poster_id))) 'HasIssuesOrPullsWritePermission (can? mode repo 3 2)
-      'PullRequestWorkInProgressPrefixes (map string-trim (string-split (setting "repository.pull-request.WORK_IN_PROGRESS_PREFIXES" "WIP:,[WIP]") #\,)) 'CanReadUnitActions (can? mode repo 10 1) 'CanMarkConversation (and u (or (eqv? (hash-ref u 'id) (hash-ref i 'poster_id)) (can? mode repo 3 2))))
+      'CommitIDs (let (t (make-hash-table)) (for-each (lambda (id) (hash-put! t (string->symbol id) #t)) commits) t) 'Branches (branch-names refs (text (hash-ref repo 'default_branch))) 'IsIssuePoster (and u (eqv? (hash-ref u 'id) (hash-ref i 'poster_id))) 'HasIssuesOrPullsWritePermission (can? mode repo 3 2)
+      'PullRequestWorkInProgressPrefixes (map string-trim (string-split (setting "repository.pull-request.WORK_IN_PROGRESS_PREFIXES" "WIP:,[WIP]") #\,)) 'CanReadUnitActions (can? mode repo 10 1) 'CanMarkConversation (and u (or (eqv? (hash-ref u 'id) (hash-ref i 'poster_id)) (can? mode repo 3 2) (counts-in-review? u repo base-branch))))
+    (statuses! rq repo pr head)
     (if merged? (put! rq 'HasMerged #t)
-      (begin
+      (let-values (((merging? rebasing?) (if branch-at (may-update-pull? u pr) (values #f #f))))
         (put! rq 'HeadBranchMovedOn (not (equal? branch-at head)) 'HeadBranchCommitID (or branch-at "") 'PullHeadCommitID (or head "") 'GetCommitMessages (if (and branch-at from) (squash-messages directory i pr commits) "")
-          'UpdateAllowed (and branch-at (may-write-code? u (hash-ref pr 'head_repo_id)) (not (protected? (hash-ref pr 'head_repo_id)))) 'UpdateByRebaseAllowed (and branch-at (may-write-code? u (hash-ref pr 'head_repo_id)) (not (protected? (hash-ref pr 'head_repo_id))) (config-on? (unit-config head-repo 3) 'AllowRebaseUpdate #t)))
+          'UpdateAllowed merging? 'UpdateByRebaseAllowed rebasing?)
         (when (or (not head) (not base) (not branch-at) (and (not closed?) (not (eqv? (hash-ref pr 'status) 1)) (not (equal? branch-at head)))) (put! rq 'IsPullRequestBroken #t))
         (when (and head (equal? head from)) (put! rq 'IsNothingToCompare #t))
         (when prefix (put! rq 'IsPullWorkInProgress #t 'WorkInProgressPrefix prefix))
         (when (pair? (field pull 'ConflictedFiles [])) (put! rq 'IsPullFilesConflicted #t 'ConflictedFiles (field pull 'ConflictedFiles [])))))
     (when from (let (n (totals directory [(if (string=? start "") from start) head])) (put! rq 'Diff (new-object 'Diff 'Files [] 'TotalAddition (car n) 'TotalDeletion (cdr n)))))
     (and from (make-found from head commits))))
+
+;; what other programs said of its last commit, and what the branch's rule wants to hear
+(def (status-object s) (new-object 'CommitStatus 'State (state-of s) 'Context (text (hash-ref s 'context)) 'Description (text (hash-ref s 'description)) 'TargetURL (text (hash-ref s 'target_url))))
+(def (statuses! rq repo pr head)
+  (let* ((rule (rule-of pr)) (asks? (and rule (on? (hash-ref rule 'enable_status_check)) #t)) (l (if head (statuses-of (hash-ref repo 'id) head) [])) (said (map (lambda (s) (text (hash-ref s 'context))) l))
+         (fits? (lambda (wanted context) (or (string=? wanted context) (let (m (matcher wanted "")) (and m (m context)))))))
+    (put! rq 'EnableStatusCheck asks?)
+    (when (pair? l) (put! rq 'LatestCommitStatuses (map status-object l) 'LatestCommitStatus (status-object (worst l))))
+    (when asks?
+      (let* ((state (required-state rule l)) (is (lambda (s) (string=? state s))) (wanted (contexts-of rule)))
+        (put! rq 'MissingRequiredChecks (filter (lambda (w) (not (ormap (cut fits? w <>) said))) wanted) 'is_context_required (make-func (lambda (context) (ormap (cut fits? <> context) wanted)))
+          'RequiredStatusCheckState (new-object 'CommitStatusState 'String state 'IsPending (is "pending") 'IsSuccess (is "success") 'IsError (is "error") 'IsFailure (is "failure") 'IsWarning (is "warning") 'IsSkipped (is "skipped")))))))
+;; what else that rule says about merging it
+(def (rule! rq repo pr)
+  (let ((rule (rule-of pr)) (u (rq-user rq)) (issue (hash-ref pr 'issue_id)))
+    (when rule
+      (let (files (json-items (hash-ref pr 'changed_protected_files) string?))
+        (put! rq 'ProtectedBranch (new-object 'ProtectedBranch 'RuleName (rule-name rule) 'RequiredApprovals (count-of (hash-ref rule 'required_approvals)) 'ApplyToAdmins (on? (hash-ref rule 'apply_to_admins))) 'IsBlockedByApprovals (not (enough-approvals? rule issue)) 'IsBlockedByRejection (rejected? rule issue)
+          'IsBlockedByOfficialReviewRequests (still-asked? rule issue) 'IsBlockedByOutdatedBranch (and (on? (hash-ref rule 'block_on_outdated_branch)) (> (count-of (hash-ref pr 'commits_behind)) 0)) 'GrantedApprovals (granted-approvals rule issue) 'RequireSigned (on? (hash-ref rule 'require_signed_commits))
+          'ChangedProtectedFiles files 'IsBlockedByChangedProtectedFiles (pair? files) 'ChangedProtectedFilesNum (length files) 'ShowMergeInstructions (and u (may-push? u repo rule) #t))))))
 
 ;;; The words of a merge (services/pull/merge.go)
 
@@ -143,7 +169,7 @@
 (def (conversation! rq repo o mode directory refs i issue comments)
   (let* ((found (assign-pull! rq repo o mode directory refs i issue)) (pr (row "SELECT * FROM pull_request WHERE issue_id = ?" (hash-ref i 'id))) (u (rq-user rq)) (owner (user-by-id (hash-ref repo 'owner_id))) (names (reference-names repo u directory)) (config (unit-config repo 3)) (style (default-style config)) (merged? (on? (hash-ref pr 'has_merged)))
          (home (branch-commit directory (text (hash-ref repo 'default_branch)))) (head-repo (repo-by-id (hash-ref pr 'head_repo_id))) (head-branch (text (hash-ref pr 'head_branch))) (branch-at (and head-repo (branch-commit (repo-path head-repo) head-branch)))
-         (deletable? (and u branch-at (not (equal? head-branch (hash-ref head-repo 'default_branch))) (may-write-code? u (hash-ref head-repo 'id)) (not (protected? (hash-ref head-repo 'id)))
+         (deletable? (and u branch-at (not (equal? head-branch (hash-ref head-repo 'default_branch))) (may-write-code? u (hash-ref head-repo 'id)) (not (rule-for (hash-ref head-repo 'id) head-branch))
                           (or (not merged?) (not (value "SELECT p.id FROM pull_request p JOIN issue i ON i.id = p.issue_id WHERE p.head_repo_id = ? AND p.head_branch = ? AND p.has_merged = 0 AND i.is_closed = 0 LIMIT 1" (hash-ref head-repo 'id) head-branch))))))
     (for-each (lambda (c)
                 (case (field c 'Type [])
@@ -161,6 +187,7 @@
                   (apply new-object 'PullRequestsConfig (append (append-map* (lambda (p) [(car p) (style-allowed? config (car p))]) styles) ['DefaultDeleteBranchAfterMerge (config-on? config 'DefaultDeleteBranchAfterMerge #f) 'AllowRebaseUpdate (config-on? config 'AllowRebaseUpdate #t)])))))
     (put! rq 'AllowMerge (may-merge? u pr) 'MergeStyle style 'UpdateStyle (text-of-config config 'DefaultUpdateStyle "merge") 'AutodetectManualMerge (config-on? config 'AutodetectManualMerge #f) 'ShowMergeInstructions #t 'WillSign #f 'WontSignReason (if u "nokey" "not_signed_in") 'IsPullBranchDeletable deletable? 'StillCanManualMerge #f 'HasPendingPullRequestMerge #f 'PendingPullRequestMerge (void)
       'CanWriteToHeadRepo (and u head-repo (may-write-code? u (hash-ref head-repo 'id))) 'DisableStatusChange (or merged? (and (eq? #t (hash-get (rq-data rq) 'IsPullRequestBroken)) (on? (hash-ref i 'is_closed)))))
+    (rule! rq repo pr)
     (when (hash-get (rq-data rq) 'CanWriteToHeadRepo) (put! rq 'DeleteBranchLink (string-append (field issue 'Link []) "/cleanup")))
     (put! rq 'PullRequestPosterIsNotTrustedWithActions #f 'SomePullRequestRunsNeedApproval #f)))
 (pull-details! conversation!)
@@ -285,8 +312,10 @@
                                    (field section 'Lines [])))
                        (field file 'Sections []))))))
      files)
+    (let* ((rule (rule-of pr)) (kept (if rule (file-patterns rule 'protected_file_patterns) [])))
+      (when (pair? kept) (for-each (lambda (file) (when (fits-one? kept (field file 'Name [])) (set-field! file 'IsProtected #t))) files)))
     (put! rq 'PageIsPullFiles #t 'IsShowingOnlySingleCommit (eq? one? #t) 'IsShowingAllCommits (not one?) 'BeforeCommitID from 'ShowOutdatedComments outdated? 'CurrentReview (if pending (review-object pending) (void)) 'Assignees (repo-assignees repo u) 'SourceRepoLink "" 'HeadBranchIsEditable #f
-      'PendingCodeCommentNumber (if pending (value "SELECT count(*) FROM comment WHERE type = 21 AND review_id = ?" (hash-ref pending 'id)) 0) 'Participants (participants-of issue (map (lambda (c) (new-object 'Comment 'Type 0 'Poster (user-or-ghost (hash-ref c 'poster_id)))) (rows "SELECT poster_id FROM comment WHERE issue_id = ? AND type IN (0, 21, 22) GROUP BY poster_id ORDER BY min(id)" (hash-ref i 'id)))))
+      'PendingCodeCommentNumber (if pending (value "SELECT count(*) FROM comment WHERE type = 21 AND review_id = ?" (hash-ref pending 'id)) 0) 'Participants (participants-of issue (map (lambda (c) (new-object 'Comment 'Type 0 'Poster (user-or-ghost (hash-ref c 'poster_id)))) (rows "SELECT poster_id FROM comment WHERE issue_id = ? AND type IN (0, 21, 22, 29, 32) GROUP BY poster_id ORDER BY min(id)" (hash-ref i 'id)))))
     (put! rq 'NumParticipants (length (data rq 'Participants))) (team-mentions! rq repo)
     (let (head-repo (repo-by-id (hash-ref pr 'head_repo_id)))
       (when (and u head-repo (not (on? (hash-ref pr 'has_merged)))) (put! rq 'HeadBranchIsEditable (may-write-code? u (hash-ref head-repo 'id)) 'SourceRepoLink (repo-link head-repo))))

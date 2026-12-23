@@ -7,7 +7,7 @@
 - **Made to be swapped in.** Its first job is to replace the Forgejo at [git.cons.io](https://git.cons.io): see [Replacing a Forgejo](#replacing-a-forgejo).
 - **Checked against the original.** The tests do the same things to Forgejo and to Forgerbil and compare pages, API answers and database rows.
 
-> **Early days.** Swapping it in is easy, and so is going back, but parts that a busy forge needs are missing, protected branches first of all. Good for trying out and hacking on; not yet for a forge people depend on.
+> **Early days.** Swapping it in is easy, and so is going back, but parts that a busy forge needs are missing: see below. Good for trying out and hacking on; not yet for a forge people depend on.
 
 ## What works
 
@@ -18,10 +18,11 @@
 | Git | clone, fetch and push over HTTP and SSH, deploy keys |
 | Issues | reading, writing, labels, milestones, assignees, reactions, pins, locks |
 | Pull requests | opening, comparing, reviews with remarks on lines, merging, updating, retargeting |
+| Rules | protected branches (who pushes and merges, approvals, checks, files, by pattern) and protected tags, held for pushes, merges, the pages and the API |
 | Releases | releases, tags, their files and feeds |
 | REST API | `/api/v1` for users, repositories, code, issues, pull requests, reviews, releases, notifications, organisations and teams, to read and to change |
 
-**Not there yet:** making accounts or repositories, administration pages and the settings of a repository, organisation pages, two-factor sign-in, protected branches (pushes and merges there are refused), webhooks, Actions, packages, LFS, wikis, projects, code colours, languages other than English. An address it doesn't know is a 404, though Forgejo's pages link to it. [AGENTS.md](AGENTS.md) has the whole list, and every known difference from Forgejo.
+**Not there yet:** making accounts or repositories, administration pages, most settings of a repository (its branches and tags are there), organisation pages, two-factor sign-in, checking signatures (a branch that takes signed commits only takes none), commit statuses by the API, webhooks, Actions, packages, LFS, wikis, projects, code colours, languages other than English. An address it doesn't know is a 404, though Forgejo's pages link to it. [AGENTS.md](AGENTS.md) has the whole list, and every known difference from Forgejo.
 
 ## Try it
 
@@ -72,7 +73,7 @@ There is nothing to convert: Forgerbil opens the database, repositories and `app
 
 1. **The version has to be 17.0.** If yours is older, upgrade Forgejo itself to 17.0.4 first, by Forgejo's own instructions, and let it start once: that changes the tables. It can't be undone without a backup. (In December 2026 git.cons.io runs 16.0.7, so this step comes first there.)
 2. **The database has to be SQLite or PostgreSQL** (`DB_TYPE` in `app.ini`), not MySQL. PostgreSQL without TLS for now: `SSL_MODE` has to be `disable`, `prefer` or `allow`. On another version or database Forgerbil stops at once and changes nothing.
-3. **See what would be missed.** This only reads, and lists what your forge uses and Forgerbil doesn't serve yet: second factors, protected branches, webhooks, Actions, packages and so on.
+3. **See what would be missed.** This only reads, and lists what your forge uses and Forgerbil doesn't serve yet: second factors, webhooks, Actions, packages and so on.
 
    ```sh
    tools/swap-check.sh /path/to/forgejo.db                          # the PATH under [database] in app.ini
@@ -133,7 +134,7 @@ If SSH keys were added or removed in between and Forgejo uses OpenSSH (its usual
 
 ### What git.cons.io still needs
 
-Its SSH server (Forgejo's built-in one, as user `gitea`) is the case that swaps without a change. Before the swap makes sense: protected branches, two-factor sign-in, organisation pages, making accounts and repositories, e-mail and webhooks. Whether anything else is missing, `tools/swap-check.sh` on a copy of its database will tell.
+Its SSH server (Forgejo's built-in one, as user `gitea`) is the case that swaps without a change. Before the swap makes sense: two-factor sign-in, organisation pages, making accounts and repositories, e-mail and webhooks. Whether anything else is missing, `tools/swap-check.sh` on a copy of its database will tell.
 
 ## Speed
 

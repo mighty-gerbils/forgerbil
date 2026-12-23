@@ -283,3 +283,12 @@
                        "notification WHERE issue_id = ?" "issue_watch WHERE issue_id = ?" "stopwatch WHERE issue_id = ?" "tracked_time WHERE issue_id = ?" "project_issue WHERE issue_id = ?" "pull_request WHERE issue_id = ?" "comment WHERE ref_issue_id = ?"
                        "issue_dependency WHERE dependency_id = ?" "comment WHERE dependent_issue_id = ?" "issue WHERE id = ?"))
            (count-milestone! (hash-ref i 'milestone_id)) (for-each (lambda (r) (count-label! (hash-ref r 'label_id))) labels) #t))))
+
+;;; A review that no longer counts
+
+(def (dismiss! u repo i r words all?)       ; all?: with the others of who wrote it. => the comment that tells of it
+  (run! "UPDATE review SET dismissed = 1, updated_unix = ? WHERE issue_id = ? AND reviewer_id = ? AND type IN (1, 3) AND dismissed = 0 AND (? OR id = ?)" (now) (id-of i) (hash-ref r 'reviewer_id) (if all? 1 0) (id-of r))
+  (let* ((comment (add-comment! u repo i 32 'content words 'review_id (id-of r))) (original (text (hash-ref r 'original_author))) (who (user-by-id (hash-ref r 'reviewer_id))))
+    (feed! u repo #t 25 (go-json [(number->string (hash-ref i 'index)) (cond ((not (string=? original "")) original) (who (hash-ref who 'name)) (else "Ghost")) (abridged words)]) comment)
+    (notify! u repo i comment)
+    comment))

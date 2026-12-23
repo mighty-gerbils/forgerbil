@@ -1,7 +1,7 @@
 ;;; api-objects.ss: users, repositories, commits, issues … as the API writes them: the fields of Forgejo's modules/structs in
 ;;; their order, filled as services/convert does.
 (import :std/error :std/io :std/string/misc :std/text/pregexp :std/encoding/base64
-        "../template/value" "settings" "helpers" "db" "model" "git" "repo" "diff" "issues" "issue-view" "pulls" "api")
+        "../template/value" "settings" "helpers" "db" "model" "protection" "git" "repo" "diff" "issues" "issue-view" "pulls" "api")
 (export #t)
 
 (def null (void))
@@ -117,8 +117,9 @@
       "stats" (if stat? (vector "total" (+ (cadr stat) (caddr stat)) "additions" (cadr stat) "deletions" (caddr stat)) null))))
 
 (def (branch-json c repo name id)
-  (let* ((protected (protected? (hash-ref repo 'id))) (writes? (and (call-user c) (not protected) (>= (unit-mode (call-mode c) 1) 2) (memv 1 (repo-units repo)) #t)))
-    (vector "name" name "commit" (payload-commit repo id) "protected" protected "required_approvals" 0 "enable_status_check" #f "status_check_contexts" [] "user_can_push" writes? "user_can_merge" writes? "effective_branch_protection_name" "")))
+  (let* ((rule (rule-for (hash-ref repo 'id) name)) (u (call-user c)) (writes? (and u (can? (call-mode c) repo 1 2) #t)) (of (lambda (column none) (if rule (hash-ref rule column) none))))
+    (vector "name" name "commit" (payload-commit repo id) "protected" (and rule #t) "required_approvals" (or (of 'required_approvals 0) 0) "enable_status_check" (on? (of 'enable_status_check 0)) "status_check_contexts" (if (member (of 'status_check_contexts "[]") '(#f "" "null")) null (contexts-of (or rule (hash (status_check_contexts "[]")))))
+      "user_can_push" (and writes? (may-push? u repo rule) #t) "user_can_merge" (and writes? (may-merge-into? u repo rule) #t) "effective_branch_protection_name" (if (and rule (at-least? (call-mode c) 3)) (rule-name rule) ""))))
 
 ;;; Tags: (name kind object id person message signature)
 

@@ -50,7 +50,7 @@ for i in 1 2 3 4 5 6 7 8 9 10; do curl -s -o /dev/null -d 'user_name=nosuch&pass
 is "the eleventh wrong password waits" 429 "$(code -d 'user_name=nosuch&password=x' $B/user/login)"
 sql "INSERT INTO protected_branch (repo_id, branch_name) VALUES (1, 'main')"
 git clone -q http://drew:reference-Pass1@localhost:3018/drew/sample.git a && cd a && git -c user.name=D -c user.email=d@example.test commit -q --allow-empty -m x
-is "no push to a repository with a protected branch" 1 "$(git push origin main 2>&1 | grep -c 403)"; cd ..
+is "no push to a protected branch" 1 "$(git push origin main 2>&1 | grep -c 'Not allowed to push to protected branch main')"; cd ..
 sql "DELETE FROM protected_branch"; sql "UPDATE repository SET is_archived = 1 WHERE id = 1"
 is "no push to an archived one" 1 "$(git -C a push origin main 2>&1 | grep -c 403)"
 sql "UPDATE repository SET is_archived = 0 WHERE id = 1"
@@ -93,7 +93,7 @@ for p in main...--all main...--output=x --all...main main...HEAD main...refs%2Fh
 for p in compare compare/main compare/main...main compare/main...main.diff; do is "a private repository's $p" 404 "$(code -b robin $B/drew/secret/$p)"; is "nor for a visitor" 404 "$(code $B/drew/secret/$p)"; done; is "nor to open one there" 404 "$(code -b robin -d title=x $B/drew/secret/compare/main...main)"
 is "a branch into itself" 400 "$(code -b drew -d title=x $L/compare/main...main)"; is "the same again" 400 "$(code -b drew -d title=x $L/compare/main...clean)"; is "a tag isn't a branch" 404 "$(code -b drew -d title=x $L/compare/main...v9)"; is "a direct comparison isn't one either" 400 "$(code -b drew -d title=x $L/compare/main..clean)"
 is "a style that is off" 400 "$(code -b drew -d 'do=fast-forward-only' $L/pulls/30/merge)"; is "another commit than was looked at" 200 "$(code -b drew -d "do=merge&head_commit_id=$(printf %040d 1)" $L/pulls/30/merge)"
-sql "INSERT INTO protected_branch (repo_id, branch_name) VALUES (5, 'other')" >/dev/null; is "no merge where branches are protected" 400 "$(code -b drew -d 'do=merge' $L/pulls/30/merge)"; code -b drew -X POST $L/pulls/30/update >/dev/null; code -b drew -X POST $L/pulls/34/cleanup >/dev/null; sql "DELETE FROM protected_branch" >/dev/null
+sql "INSERT INTO protected_branch (repo_id, branch_name, enable_merge_whitelist) VALUES (5, '**', TRUE)" >/dev/null; is "no merge where branches are protected" 400 "$(code -b drew -d 'do=merge' $L/pulls/30/merge)"; code -b drew -X POST $L/pulls/30/update >/dev/null; code -b drew -X POST $L/pulls/34/cleanup >/dev/null; sql "DELETE FROM protected_branch" >/dev/null
 # Reviews
 for p in pulls/31 pulls/31/files; do is "someone else doesn't see it: $p" 0 "$(curl -s -b robin $L/$p | grep -c not-sent-yet)"; done; is "its writer does" 1 "$(curl -s -b drew $L/pulls/31/files | grep -c not-sent-yet | sed 's/^[1-9].*/1/')"
 is "nor answers it" 404 "$(code -b robin -d "$R&single_review=true&reply=$PR" $L/pulls/31/files/reviews/comments)"; is "nor settles it" 404 "$(code -b robin -d "origin=diff&action=Resolve&comment_id=$PC" $L/issues/resolve_conversation)"

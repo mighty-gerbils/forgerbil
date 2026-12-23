@@ -28,7 +28,7 @@ case $verb in
   upload-pack|upload-archive) exec env -i $(cat "$d/environment") ${GIT_PROTOCOL:+"GIT_PROTOCOL=$GIT_PROTOCOL"} git "$verb" "$directory" ;;
   receive-pack)
     trap '' HUP TERM   # who hangs up has still pushed: that is told below
-    env -i $(cat "$d/environment") git receive-pack "$directory"; code=$?
+    env -i $(cat "$d/environment") "FORGERBIL_PUSH=$second" git $(cat "$d/receive") receive-pack "$directory"; code=$?
     ask done "$second" | sed 's/^/remote: /' >&2   # as git marks what a hook says
     exit $code ;;
 esac

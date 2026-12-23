@@ -103,7 +103,7 @@ if m.p.subprocess.run(["podman", "unshare", "test", "-f", loose]).returncode == 
 else: is_("the object is a file of its own", True, False)
 is_("and works again after", 200, status(N, S + "/archive/main.zip"))
 # guarded, then archived
-db(f"INSERT INTO protected_tag (repo_id, name_pattern) VALUES ({r_shelf}, 'v*')", True); was = state()
+db(f"INSERT INTO protected_tag (repo_id, name_pattern) VALUES ({r_shelf}, '*')", True); was = state()
 is_("no new release where tags are protected", 200, status(D, S + "/releases/new", form)); is_("nor a tag", 303, status(D, S + "/releases/new", {**form, "tag_only": "1"})); is_("nor deleting one", 200, status(D, S + "/tags/delete", {"id": rid("v1.0")})); unchanged("protected tags", was)
 db("DELETE FROM protected_tag", True); db(f"UPDATE repository SET is_archived = 1 WHERE id = {r_shelf}", True); was = state()
 for p, f in CHANGES: is_("archived: " + p, 404, status(D, S + p, f))

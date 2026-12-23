@@ -1,14 +1,13 @@
 ;;; api-code.ss: what the API changes of a repository's code: files, branches, tags (routers/api/v1/repo/file.go, branch.go,
 ;;; tag.go). The changes are code-write's; who may is asked here, of call-mode.
 (import :std/string/misc :std/text/pregexp :std/encoding/base64
-        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "web" "repo" "issues" "issue-write" "pulls" "merges" "code-write" "releases" "api" "api-objects"
+        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "protection" "web" "repo" "issues" "issue-write" "pulls" "merges" "code-write" "releases" "api" "api-objects"
         (only-in "api-read" code ok named-commit directory-of empty? home-of) (only-in "api-write" nothing refuse))
 (export #t)
 
 (def (code-writer! c)
   (unless (can? (call-mode c) (call-repo c) 1 2) (refuse "user should have a permission to write to a repo"))
   (when (on? (hash-ref (call-repo c) 'is_mirror)) (refuse "Git Repository is a mirror.")))
-(def protected-words "This repository has protected branches or tags, whose rules this server can't check yet.")
 ;; a name for a branch: what git takes, 100 letters at most; "" when it wasn't sent
 (def (branch-asked given name)
   (let (s (given name ""))
@@ -82,33 +81,33 @@
       (branches! c)
       (let (id (cond ((not (string=? old-ref "")) (let (found (named-commit directory old-ref)) (if found (car found) (stop 404 "The old reference does not exist"))))
                      (else (or (branch-commit directory (if (string=? old-branch "") (home-of c) old-branch)) (stop 404 "The old branch does not exist")))))
-        (case (create-branch! (call-user c) (call-repo c) name id)
+        (case (let (done (create-branch! (call-user c) (call-repo c) name id)) (if (string? done) (refuse done) done))
           ((#t) (json 201 (branch-json c (call-repo c) name id)))
-          ((tag) (stop 409 "The branch with the same tag already exists.")) ((near) (stop 409 "The branch with the same name already exists.")) ((protected) (refuse protected-words)) ((name) (stop 422 "[new_branch_name]: GitRefName")) (else (stop 409 "The branch already exists.")))))))
+          ((tag) (stop 409 "The branch with the same tag already exists.")) ((near) (stop 409 "The branch with the same name already exists.")) ((name) (stop 422 "[new_branch_name]: GitRefName")) (else (stop 409 "The branch already exists.")))))))
 (def (branch-asked* given name) (let (s (given name "")) (if (> (string-length s) 100) (stop 422 (string-append "[" name "]: MaxSize")) s)))   ; main~2 is one too
 (define-repo-change! "PATCH" "branches/*" code 1
   (lambda (c from)
     (let* ((given (body c '(("name" text #t)))) (to (branch-asked given "name")))
       (branches! c)
-      (when (and (string=? from (home-of c)) (not (at-least? (call-mode c) 3)) (branch-commit (directory-of c) from)) (refuse "only repository admins can rename the default branch"))
-      (case (rename-branch! (call-user c) (call-repo c) from to)
-        ((#t) (nothing 204)) ((there) (stop 422 "Cannot rename a branch using the same name or rename to a branch that already exists.")) ((gone) (stop 404 "Branch doesn't exist.")) ((protected) (refuse protected-words)) ((name) (stop 422 "[name]: GitRefName")) (else (stop 409 "The branch can't have this name: another has one in its way."))))))
+      (case (let (done (rename-branch! (call-user c) (call-repo c) from to (at-least? (call-mode c) 3))) (if (string? done) (refuse done) done))
+        ((#t) (nothing 204)) ((there) (stop 422 "Cannot rename a branch using the same name or rename to a branch that already exists.")) ((gone) (stop 404 "Branch doesn't exist.")) ((name) (stop 422 "[name]: GitRefName")) (else (stop 409 "The branch can't have this name: another has one in its way."))))))
 (define-repo-change! "DELETE" "branches/*" code 1
   (lambda (c name)
     (branches! c)
     (case (delete-branch! (call-user c) (call-repo c) name)
-      ((#t) (nothing 204)) ((default) (refuse "can not delete default branch")) ((protected) (refuse protected-words)) (else (missing (string-append "branch does not exist [name: " name "]"))))))
+      ((#t) (nothing 204)) ((default) (refuse "can not delete default branch")) ((protected) (refuse "branch protected")) (else (missing (string-append "branch does not exist [name: " name "]"))))))
 
 ;;; Tags
 
 (define-repo-change! "POST" "tags" code 1
   (lambda (c)
     (let* ((given (body c '(("tag_name" text #t) ("message" text) ("target" text)))) (name (given "tag_name")) (repo (call-repo c)) (u (call-user c)) (words (given "message" "")) (target (given "target" "")))
-      (code-writer! c) (when (guarded? repo) (refuse protected-words))
+      (code-writer! c)
       (let ((found (named-commit (directory-of c) (if (string=? target "") (home-of c) target))) (there (release-of-tag repo name)))
         (unless found (stop 404 "target not found"))
         (when there (stop 409 (string-append "tag already exists [name: " name "]")))
         (let-values (((sha count made?) (tag-for! u repo name (car found) words)))
+          (when (eq? count 'protected) (stop 422 "user not allowed to create protected tag"))
           (unless sha (stop 422 "[tag_name]: this is not a name for a tag, or another is in its way"))
           (insert! "release" 'repo_id (id-of repo) 'publisher_id (id-of u) 'tag_name name 'original_author "" 'original_author_id 0 'lower_tag_name (string-downcase name) 'target (car found) 'title "" 'sha1 sha 'num_commits count 'note "" 'is_draft 0 'is_prerelease 0 'is_tag 1 'created_unix (now)))
         (json 201 (tag-json repo (find (lambda (t) (string=? (cadr t) name)) (tag-list (directory-of c) (string-append "refs/tags/" name)))))))))
@@ -117,5 +116,5 @@
     (code-writer! c)
     (let* ((repo (call-repo c)) (r (or (release-of-tag repo name) (missing))))
       (unless (on? (hash-ref r 'is_tag)) (stop 409 "a tag attached to a release cannot be deleted directly"))
-      (when (guarded? repo) (refuse protected-words))
+      (unless (may-tag? (id-of (call-user c)) repo name) (stop 422 "user not allowed to delete protected tag"))
       (delete-tag! (call-user c) repo r) (nothing 204))))

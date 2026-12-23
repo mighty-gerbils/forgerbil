@@ -2,13 +2,13 @@
 ;;; someone has seen (routers/web/repo/pull_review.go, services/pull/review.go, models/issues/review.go).
 ;;; git is asked before a transaction begins.
 (import :std/net/http/server :std/string/misc :std/text/pregexp
-        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "web" "repo" "markup" "commits" "issues" "issue-view" "issue-write" "issue-forms" "pulls")
-(export pending-review last-review submit! keep-pending! known-id stale-for? pointed-at add-remark! tell-of-remark! may-ask? may-be-asked? ask! ask-no-more! dismiss! official?)
+        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "protection" "web" "repo" "markup" "commits" "issues" "issue-view" "issue-write" "issue-forms" "pulls")
+(export pending-review last-review submit! keep-pending! known-id stale-for? pointed-at add-remark! tell-of-remark! may-ask? may-be-asked? ask! ask-no-more! official?)
 
 (def (pending-review u i) (row "SELECT * FROM review WHERE issue_id = ? AND reviewer_id = ? AND type = 0 ORDER BY id LIMIT 1" (id-of i) (id-of u)))
 (def (last-review i id types) (row (string-append "SELECT * FROM review WHERE issue_id = ? AND reviewer_id = ? AND original_author_id = 0 AND type IN (" types ") ORDER BY id DESC LIMIT 1") (id-of i) id))
-;; does it count towards an approval. Rules for protected branches aren't ported: there it doesn't
-(def (official? u repo) (and (not (protected? (id-of repo))) (can? (mode-of u (id-of repo)) repo 1 2)))
+;; does it count towards an approval
+(def (official? u repo i) (counts-in-review? u repo (text (value "SELECT base_branch FROM pull_request WHERE issue_id = ?" (id-of i)))))
 (def (unofficial! i id) (run! "UPDATE review SET official = 0 WHERE issue_id = ? AND reviewer_id = ?" (id-of i) id))
 (def (files-of repo i) (string-append (link-to-issue repo i) "/files"))
 (def (at-comment repo i id) (string-append (link-to-issue repo i) "#issuecomment-" (number->string id)))
@@ -27,7 +27,7 @@
 (def (submit! u repo i type content commit stale?)
   (let* ((pending (pending-review u i)) (lines (if pending (rows "SELECT id, content FROM comment WHERE type = 21 AND review_id = ? ORDER BY id" (id-of pending)) [])) (counts? (memv type '(1 3))))
     (if (and (not (eqv? type 1)) (null? lines) (blank-text? content)) #f
-      (let (official (and counts? (official? u repo)))
+      (let (official (and counts? (official? u repo i)))
         (when counts? (unofficial! i (id-of u)))
         (let (id (if (not pending) (new-review! u i type content commit official stale?)
                    (begin
@@ -129,7 +129,7 @@
                           id))))
               (conversation-answer rq u repo o mode directory i (row "SELECT * FROM comment WHERE id = ?" id) origin (hash-ref i 'index))))))))))
 
-(def (may-mark? u repo mode i) (or (mine? u i) (can? mode repo 3 2) (official? u repo)))
+(def (may-mark? u repo mode i) (or (mine? u i) (can? mode repo 3 2) (official? u repo i)))
 (def (conversation-answer rq u repo o mode directory i c origin (index #f))
   (let* ((issue (issue-object i repo o)) (owner (user-by-id (hash-ref repo 'owner_id))) (pr (row "SELECT * FROM pull_request WHERE issue_id = ?" (id-of i)))
          (l (filter (lambda (k) (and (string=? (field k 'TreePath []) (text (hash-ref c 'tree_path))) (eqv? (field k 'Line []) (hash-ref c 'line)))) (line-comments issue rq repo owner (reference-names repo u directory) (hash-ref c 'review_id) #t))))
@@ -162,7 +162,7 @@
      ((and last (eqv? 4 (hash-ref last 'type))) #t)
      ((and last (or (closed? i) (on? (value "SELECT has_merged FROM pull_request WHERE issue_id = ?" (id-of i))))) #f)
      (else
-      (let (official (official? who repo))
+      (let (official (official? who repo i))
         (when official (unofficial! i (id-of who)))
         (let* ((review (new-review! who i 4 "" "" official #f)) (comment (add-comment! u repo i 27 'assignee_id (id-of who) 'review_id review)))
           (unless (eqv? (id-of u) (id-of who)) (notify! u repo i comment (id-of who))) #t))))))
@@ -170,7 +170,7 @@
   (let (last (last-review i (id-of who) "4"))
     (when last
       (run! "DELETE FROM review WHERE id = ?" (id-of last))
-      (when (official? who repo) (let (before (last-review i (id-of who) "1, 3, 4")) (when before (run! "UPDATE review SET official = 1 WHERE id = ?" (id-of before)))))
+      (when (official? who repo i) (let (before (last-review i (id-of who) "1, 3, 4")) (when before (run! "UPDATE review SET official = 1 WHERE id = ?" (id-of before)))))
       (add-comment! u repo i 27 'removed_assignee 1 'assignee_id (id-of who)))
     #t))
 (define-single! "request_review"
@@ -184,12 +184,6 @@
        ((in-transaction (lambda () (andmap (lambda (i) (if add? (ask! u repo i who) (ask-no-more! u repo i who))) issues))) (fine))
        (else (forbidden))))))
 
-(def (dismiss! u repo i r words all?)       ; all?: with the others of who wrote it. => the comment that tells of it
-  (run! "UPDATE review SET dismissed = 1, updated_unix = ? WHERE issue_id = ? AND reviewer_id = ? AND type IN (1, 3) AND dismissed = 0 AND (? OR id = ?)" (now) (id-of i) (hash-ref r 'reviewer_id) (if all? 1 0) (id-of r))
-  (let* ((comment (add-comment! u repo i 32 'content words 'review_id (id-of r))) (original (text (hash-ref r 'original_author))) (who (user-by-id (hash-ref r 'reviewer_id))))
-    (feed! u repo #t 25 (go-json [(number->string (hash-ref i 'index)) (cond ((not (string=? original "")) original) (who (hash-ref who 'name)) (else "Ghost")) (abridged words)]) comment)
-    (notify! u repo i comment)
-    comment))
 (define-single! "dismiss_review"
   (lambda (rq u repo o mode directory form)
     (let* ((r (row "SELECT * FROM review WHERE id = ?" (whole (form-value form "review_id")))) (i (and r (issue-by-id (hash-ref r 'issue_id)))) (words (form-value form "message")))

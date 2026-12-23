@@ -1,7 +1,7 @@
 ;;; release-pages.ss: the pages of tags and releases, their feeds, forms and buttons (routers/web/repo/release.go, web/feed/release.go).
 ;;; What happens to a release is in releases.ss.
 (import :std/error :std/io :std/net/http/server :std/string/misc :std/text/pregexp
-        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "multipart" "web" "page" "repo" "issues" "issue-view" "issue-write" "issue-forms" "code-write" "releases" "archives" (only-in "merges" identity) (only-in "pulls" ref-name? branch-commit))
+        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "protection" "multipart" "web" "page" "repo" "issues" "issue-view" "issue-write" "issue-forms" "code-write" "releases" "archives" (only-in "merges" identity) (only-in "pulls" ref-name? branch-commit))
 (export archive-page)
 
 (def (releases-link repo) (string-append (repo-link repo) "/releases"))
@@ -154,31 +154,30 @@
      ((and (string=? title "") (not tag-only?)) (again (tr-text "repo.release.title_empty")))
      (tag-only?
       (cond
-       (old (back "repo.branch.tag_collision" (hash-ref old 'tag_name))) ((guarded? repo) (back "repo.release.tag_name_protected"))
+       (old (back "repo.branch.tag_collision" (hash-ref old 'tag_name)))
        (else
         (let-values (((sha count made?) (tag-for! u repo tag target words)))
-          (cond ((not sha) (back "repo.release.tag_name_invalid"))
+          (cond ((not sha) (back (name-fault count)))
                 (else
                  (insert! "release" 'repo_id (id-of repo) 'publisher_id (id-of u) 'tag_name tag 'original_author "" 'original_author_id 0 'lower_tag_name (string-downcase tag) 'target target 'title "" 'sha1 sha 'num_commits count 'note "" 'is_draft 0 'is_prerelease 0 'is_tag 1 'created_unix (now))
                  (flash! rq "success" (safe-text (tr "repo.tag.create_success" tag))) (redirect (string-append (repo-link repo) "/src/tag/" (path-escape-segments tag)))))))))
      ((and old (not (on? (hash-ref old 'is_tag)))) (bad-tag "repo.release.tag_name_already_exist"))
-     ((and (not draft?) (guarded? repo)) (bad-tag "repo.release.tag_name_protected"))
      ((files-fault ch) => (cut again <> 'Err_TagName #t))
      (else
       (let (id (publish! u repo old (if old (hash-ref old 'tag_name) tag) target title note draft? (yes? (of "prerelease")) (yes? (of "hide_archive_links")) #t words))
-        (cond ((symbol? id) (if (eq? id 'target) (again (tr-text "form.target_branch_not_exist")) (bad-tag "repo.release.tag_name_invalid")))
+        (cond ((symbol? id) (if (eq? id 'target) (again (tr-text "form.target_branch_not_exist")) (bad-tag (name-fault id))))
               (else (change-files! u repo (release-row repo id) ch) (redirect (releases-link repo)))))))))
 
+(def (name-fault why) (if (eq? why 'protected) "repo.release.tag_name_protected" "repo.release.tag_name_invalid"))
 (def (edit-release! rq u repo mode directory r form)
   (let* ((of (cut form-value form <>)) (title (of "title")) (note (of "content")) (draft? (not (string=? (of "draft") ""))) (early? (yes? (of "prerelease"))) (no-archives? (yes? (of "hide_archive_links"))) (ch (file-changes form))
          (again (lambda (words . more) (apply edit-page rq repo mode directory r 'Flash (flash 'ErrorMsg words) 'title title 'content note 'prerelease early? 'hide_archive_links no-archives? more))))
     (cond
      ((string=? title "") (again (string-append (tr-text "repo.release.title") (tr-text "form.require_error")) 'Err_Title #t)) ((longer? title 255) (again (string-append (tr-text "repo.release.title") (tr-text "form.max_size_error" "255")) 'Err_Title #t))
      ((files-fault ch) => again)
-     ((and (not draft?) (guarded? repo)) (again (tr-text "repo.release.tag_name_protected")))
      (else
       (let (id (publish! u repo r (hash-ref r 'tag_name) (text (hash-ref r 'target)) title note draft? early? no-archives? #f))
-        (cond ((symbol? id) (again (tr-text (if (eq? id 'target) "form.target_branch_not_exist" "repo.release.tag_name_invalid"))))
+        (cond ((symbol? id) (again (tr-text (if (eq? id 'target) "form.target_branch_not_exist" (name-fault id)))))
               (else (change-files! u repo r ch) (redirect (releases-link repo)))))))))
 
 ;; releases/delete keeps the tag, tags/delete takes it too
@@ -186,7 +185,7 @@
   (let ((r (release-row repo (whole (form-value form "id")))) (to (if tag? (string-append (repo-link repo) "/tags") (releases-link repo))))
     (cond
      ((not r) (not-found rq))
-     ((and tag? (guarded? repo)) (flash! rq "error" (tr-text "repo.release.tag_name_protected")) (go-to to))
+     ((and tag? (not (may-tag? (id-of u) repo (hash-ref r 'tag_name)))) (flash! rq "error" (tr-text "repo.release.tag_name_protected")) (go-to to))
      (tag? (let (files (files-of r)) (delete-tag! u repo r) (for-each drop-file! files)) (flash! rq "success" (tr-text "repo.release.deletion_tag_success")) (go-to to))
      (else (withdraw! r) (flash! rq "success" (tr-text "repo.release.deletion_success")) (go-to to)))))
 

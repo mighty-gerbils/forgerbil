@@ -3,7 +3,7 @@
 ;;; server whose a key is, and what a session may do, at /api/internal/ssh/…, with a secret made at each start (cmd/serv.go,
 ;;; routers/private/serv.go). The script then runs the one git command it is told, and says when a push is over.
 (import :std/error :std/io :std/os/process :std/string/misc :std/text/pregexp :std/encoding/hex :std/encoding/base64 (only-in :std/crypto/random random-bytes) (only-in :std/crypto/digest sha256)
-        "../template/value" "settings" "helpers" "db" "git" "model" "web" "repo" "pushes" (only-in "password" same?))
+        "../template/value" "settings" "helpers" "db" "git" "model" "web" "repo" "protection" "pushes" (only-in "password" same?))
 (export start-ssh! ssh-call)
 
 (def folder "/tmp/forgerbil-ssh")
@@ -61,10 +61,10 @@
             (when (< allowed 2) (no! (if deploy? "Deploy Key: " "Key: ") (number->string (hash-ref key 'id)) ":" (if deploy? (text (hash-ref deploy 'name)) (text (hash-ref key 'name))) " is not authorized to write to " full "."))
             (when (on? (hash-ref repo 'is_mirror)) (no! "Mirror Repository " full " is read-only"))
             (when (on? (hash-ref repo 'is_archived)) (no! "Repo: " full " is archived."))
-            (when (rules-unchecked? repo) (no! "This repository has protected branches or tags, which this server can't check yet.")))
+            (unless (pushes-checked?) (no! "This server can't check pushes: its hook can't be run.")))
           (run! "UPDATE public_key SET updated_unix = ? WHERE id = ?" (current-seconds) (hash-ref key 'id))
           (when deploy (run! "UPDATE deploy_key SET updated_unix = ? WHERE id = ?" (current-seconds) (hash-ref deploy 'id)))
-          (string-append "run\n" (if (> need 1) (begun! (or u owner) repo) "-") "\n" (substring (car words) 4 (string-length (car words))) "\n" (repo-path repo) "\n")))))))
+          (string-append "run\n" (if (> need 1) (push-begins! (or u owner) repo deploy?) "-") "\n" (substring (car words) 4 (string-length (car words))) "\n" (repo-path repo) "\n")))))))
 
 (def (key-user key)
   (let (u (or (user-by-id (hash-ref key 'owner_id)) (no! "Cannot find the owner of key: " (number->string (hash-ref key 'id)))))
@@ -89,26 +89,20 @@
          ((char-whitespace? c) (loop (+ i 1) #f #f (if word (cons (list->string (reverse word)) out) out)))
          (else (loop (+ i 1) (add c) #f out)))))))
 
-;;; Pushes on their way: (who repo refs-before since) by a name nobody can guess
+;;; A push is over
 
-(def under-way (make-hash-table))
-(def lock (make-mutex 'pushes))
-(def (begun! u repo)
-  (let ((name (hex-encode (random-bytes 16))) (push [u repo (all-refs (repo-path repo)) (current-seconds)]))
-    (with-lock lock (lambda () (hash-put! under-way name push))) name))
-(def (taken! name) (with-lock lock (lambda () (let (p (hash-ref under-way name #f)) (when p (hash-remove! under-way name)) p))))
 (def (done-line rest)
-  (let (push (taken! (car (first-lines rest 2))))
-    (if push (finish! push) "")))
-(def (finish! push)
-  (with ([u repo before _] push)
-    (after-push repo u) ((follower) u repo before)
-    (if (setting-on? "git.PULL_REQUEST_PUSH_MESSAGE" #t) (invitations repo (ref-changes before (all-refs (repo-path repo)))) "")))
+  (let (p (push-ended! (car (first-lines rest 2)))) (if p (finish! p) "")))
+(def (finish! p)
+  (let ((u (push-user p)) (repo (push-repo p)) (before (push-before p)))
+    (if (not (push-moved? p)) ""
+      (begin
+        (after-push repo u) ((follower) u repo before)
+        (if (setting-on? "git.PULL_REQUEST_PUSH_MESSAGE" #t) (invitations repo (ref-changes before (all-refs (repo-path repo)))) "")))))
 ;; a script that was killed never says that its push is over
 (def (sweep!)
-  (let (now (current-seconds))
-    (for-each (lambda (name) (let (p (taken! name)) (when p (with-catch (lambda (e) (log-line "error: after a push by ssh: " (call-with-output-string (cut display-exception e <>)))) (lambda () (finish! p))))))
-              (with-lock lock (lambda () (filter (lambda (name) (> (- now (cadddr (hash-ref under-way name))) 86400)) (hash-keys under-way)))))))
+  (for-each (lambda (name) (let (p (push-ended! name)) (when p (with-catch (lambda (e) (log-line "error: after a push by ssh: " (call-with-output-string (cut display-exception e <>)))) (lambda () (finish! p))))))
+            (forgotten-pushes 86400)))
 
 ;; what git shows after a push: where to open a pull request, or the ones there are (hook_post_receive.go)
 (def (invitations repo changes)
@@ -151,7 +145,7 @@
      (line "PerSourcePenalties" "no") (line "MaxStartups" "100:30:200") (line "LoginGraceTime" "60") (line "ClientAliveInterval" "60") (line "ClientAliveCountMax" "5")
      (line "PidFile" "none") (line "PrintMotd" "no") (line "UseDNS" "no"))))
 
-(def (start-ssh! listen)                   ; listen: the address of this server's pages, "inet4:0.0.0.0:3000"
+(def (start-ssh!)
   (let* ((user (setting "server.BUILTIN_SSH_SERVER_USER" (setting "RUN_USER" "git"))) (port (setting "server.SSH_LISTEN_PORT" (setting "server.SSH_PORT" "22"))) (no (lambda words (apply log-line "forgerbil: no git over SSH: " words))))
     (cond
      ((or (setting-on? "server.DISABLE_SSH" #f) (not (setting-on? "server.START_SSH_SERVER" #f))) (no "app.ini doesn't ask for it (START_SSH_SERVER)"))
@@ -167,8 +161,9 @@
               (begin
                 (set! secret (hex-encode (random-bytes 32)))
                 (write-private! (string-append folder "/secret") (string-append secret "\n"))
-                (write-private! (string-append folder "/address") (string-append "http://" (pregexp-replace "^0\\.0\\.0\\.0:" (pregexp-replace "^inet[46]:" listen "") "127.0.0.1:") "\n"))
-                (write-private! (string-append folder "/environment") (joined (environment []) "\n"))
+                (write-private! (string-append folder "/address") (string-append (server-address) "\n"))
+                (write-private! (string-append folder "/environment") (joined (cons (string-append "FORGERBIL_ADDRESS=" (server-address)) (environment [])) "\n"))
+                (write-private! (string-append folder "/receive") (joined push-arguments " "))
                 (write-private! (string-append folder "/config") (settings-text user port keys))
                 (spawn keep-running!) (spawn (lambda () (let loop () (thread-sleep! 3600) (sweep!) (loop))))
                 (log-line "forgerbil: git over SSH at port " port " as " user)))))))))) 

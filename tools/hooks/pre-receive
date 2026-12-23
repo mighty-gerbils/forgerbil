@@ -1,0 +1,10 @@
+#!/bin/sh
+# pre-receive: git runs this before a push moves anything. It decides nothing: src/server/protection.ss does, asked over HTTP with the push's own name.
+[ "$1" = 'here?' ] && { echo here; exit 0; }
+no() { printf '%s\n' "$1" >&2; exit 1; }
+umask 077
+f=$(mktemp /tmp/forgerbil-push-XXXXXX) || no "This push can't be checked."
+trap 'rm -f "$f"' EXIT
+{ printf '%s\n%s\n' "$FORGERBIL_PUSH" "$GIT_QUARANTINE_PATH"; cat; } > "$f" || no "This push can't be checked."
+answer=$(wget -q -O - -Y off --post-file "$f" "$FORGERBIL_ADDRESS/api/internal/push") || no "This push can't be checked."
+[ "$answer" = ok ] || no "Forgejo: ${answer:-This push can't be checked.}"

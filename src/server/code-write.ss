@@ -1,12 +1,10 @@
 ;;; code-write.ss: what changes a repository's code from here: files, branches, tags (services/repository/files/update.go,
 ;;; branch.go, services/release/release.go). Commits are made of git's objects in the bare repository, with an index of
 ;;; their own in /tmp; then the branch moves, if it is still where it was. Callers check who may.
-;;; Protected branches and tags: their rules aren't ported, so nothing here changes a repository that has some.
 (import :std/string/misc :std/text/pregexp :std/encoding/hex (only-in :std/crypto/random random-bytes)
-        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "web" "repo" "issues" "issue-write" "pulls" "pushes" "merges")
+        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "protection" "web" "repo" "issues" "issue-write" "pulls" "pushes" "merges")
 (export #t)
 
-(def (guarded? repo) (or (protected? (id-of repo)) (and (value "SELECT id FROM protected_tag WHERE repo_id = ? LIMIT 1" (id-of repo)) #t)))
 ;; a name git takes for a branch ("heads") or a tag ("tags")
 (def (good-ref? directory kind name)
   (and (ref-name? name) (not (string-prefix? "-" name)) (not (string-index name #\nul)) (git-text directory "check-ref-format" (string-append "refs/" kind "/" name)) #t))
@@ -45,11 +43,17 @@
                              (make-file-change (file-change-operation c) path (if (file-change-from c) (clean (file-change-from c)) path) (file-change-sha c) (file-change-bytes c))))
                          changes)))
       (unless (or old empty?) (fail 'gone "branch does not exist [name: " branch "]"))
-      (when (guarded? repo) (fail 'protected "This repository has protected branches or tags, whose rules this server can't check yet."))
       (unless same?
         (unless (good-ref? directory "heads" new-branch) (fail 'path "not a name for a branch: " new-branch))
         (when (and there (not force?)) (fail 'branch-there "branch already exists [name: " new-branch "]")))
       (when (and (not old) (ormap (lambda (c) (string=? (file-change-operation c) "delete")) changes)) (fail 'gone "branch does not exist [name: " branch "]"))
+      (let (rule (rule-for (id-of repo) new-branch)) ; the same is asked of the commit below; here it is said by file
+        (when rule
+          (let ((mine? (may-push? u repo rule)) (free (file-patterns rule 'unprotected_file_patterns)) (kept (file-patterns rule 'protected_file_patterns)))
+            (for-each (lambda (path)
+                        (unless (or mine? (fits-one? free path)) (fail 'protected "user cannot commit to repo [user: " (hash-ref u 'lower_name) "]"))
+                        (when (fits-one? kept path) (fail 'protected "file path is protected and can not be changed [path: " path "]")))
+                      (append-map* (lambda (c) (if (string=? (file-change-path c) (file-change-from c)) [(file-change-path c)] [(file-change-from c) (file-change-path c)])) changes)))))
       (when (lfs? directory root changes) (fail 'lfs "This file belongs into LFS, which isn't ported yet."))
       (when old (for-each (cut check-change at names-of same? fail <>) changes))
       (let* ((nothing (make-string (if old (string-length old) (if (equal? (hash-ref repo 'object_format_name) "sha256") 64 40)) #\0))
@@ -68,6 +72,7 @@
                        (unless (git ["update-index" "--add" "-z" "--index-info"] (apply string-append entries)) (fail 'path "git can't keep files by these names."))
                        (string-trim (or (git ["write-tree"] "") (error "git could not write a tree"))))))
              (id (new-commit! directory tree (if old [old] []) (string-append (string-trim message) "\n" (if signoff? (string-append "\nSigned-off-by: " (car committer) " <" (cdr committer) ">") "")) author committer author-at committer-at)))
+        (let (why (change-refusal u repo new-branch there id)) (when why (fail 'protected why)))
         (unless (move-branch! u repo new-branch there id) (fail 'moved "The branch " new-branch " can't be moved: it changed meanwhile, or another has a name in its way."))
         (values id (map file-change-path changes))))))
 ;; may it be done to what is there? (handleCheckErrors)
@@ -100,14 +105,20 @@
           ((assoc (string-append "refs/heads/" name) refs) 'branch)
           ((ormap (lambda (b) (or (string-prefix? (string-append name "/") b) (string-prefix? (string-append b "/") name))) (ref-names refs "refs/heads/")) 'near)
           ((assoc (string-append "refs/tags/" name) refs) 'tag) (else #f))))
-;; => #t, or why not: those, protected, moved
+;; => #t, or why not: those, moved, or a text: what a rule says
 (def (create-branch! u repo name id)
-  (cond ((guarded? repo) 'protected) ((branch-in-the-way (repo-path repo) name)) ((move-branch! u repo name #f id) #t) (else 'moved)))
-;; => #t, or why not: there, gone, protected, name, failed
-(def (rename-branch! u repo from to)
+  (cond ((branch-in-the-way (repo-path repo) name)) ((change-refusal u repo name #f id)) ((move-branch! u repo name #f id) #t) (else 'moved)))
+;; may the branch have the new name: a rule for the old one's name goes with it, one with a pattern keeps it. admin?: of the repository. => why not, or #f
+(def (rename-refusal u repo from to admin?)
+  (let ((named (rule-called (id-of repo) from)) (home? (string=? from (text (hash-ref repo 'default_branch)))) (there (rule-for (id-of repo) to)))
+    (cond ((and home? (not admin?)) "only repository admins can rename the default branch") ((and named (not admin?)) "only repository admins can rename a protected branch")
+          ((and there (not (may-push? u repo there))) (string-append "not allowed to push to protected branch " to))
+          ((and (not named) (rule-for (id-of repo) from)) "branch protected") ((and named (rule-called (id-of repo) to)) (string-append "there is a rule for " to " already")) (else #f))))
+;; => #t, or why not: there, gone, name, failed, or a text: what a rule says
+(def (rename-branch! u repo from to admin?)
   (let* ((directory (repo-path repo)) (id (id-of repo)) (here (branch-commit directory from)) (home? (string=? from (text (hash-ref repo 'default_branch)))))
     (cond
-     ((or (string=? from to) (branch-commit directory to)) 'there) ((not here) 'gone) ((guarded? repo) 'protected) ((not (good-ref? directory "heads" to)) 'name)
+     ((or (string=? from to) (branch-commit directory to)) 'there) ((not here) 'gone) ((not (good-ref? directory "heads" to)) 'name) ((rename-refusal u repo from to admin?) => values)
      (else
       (with-lock merging
         (lambda ()
@@ -120,6 +131,7 @@
                 (run! "UPDATE branch SET name = ?, updated_unix = ? WHERE repo_id = ? AND name = ?" to (now) id from)
                 (when home? (run! "UPDATE repository SET default_branch = ?, updated_unix = ? WHERE id = ?" to (now) id))
                 (run! "UPDATE pull_request SET base_branch = ? WHERE base_repo_id = ? AND base_branch = ? AND has_merged = 0" to id from) (run! "UPDATE pull_request SET head_branch = ? WHERE head_repo_id = ? AND head_branch = ? AND has_merged = 0" to id from)
+                (run! "UPDATE protected_branch SET branch_name = ?, updated_unix = ? WHERE repo_id = ? AND branch_name = ?" to (now) id from)
                 (insert! "renamed_branch" 'repo_id id 'from from 'to to 'created_unix (now))
                 (feed! u repo 'code 17 "" 0 (string-append "refs/heads/" from)) (feed! u repo 'code 5 "" 0 (string-append "refs/heads/" to))
                 (unless (git-text directory "branch" "-m" "--" from to) (raise 'failed))   ; last: what is above is undone when git refuses

@@ -1,7 +1,7 @@
 ;;; repo.ss: a repository's code pages, and git over HTTP.
 (import :std/error :std/io :std/net/http/server :std/string/misc :std/encoding/zlib :std/crypto/digest :std/text/pregexp
-        "../template/value" "settings" "locale" "helpers" "db" "model" "git" "web" "language" "markup" "odd" (only-in "api" git-caller git-allowed? call-user mode-by))
-(export raw-headers named-inline after-push rules-unchecked? follower with-repo assign-repo! reference-names no-such-page repo-page git-request define-repo-page! assign-ref! resolve ref-commit known-commit commit-object author first-line take lines-of raw-file without-git)
+        "../template/value" "settings" "locale" "helpers" "db" "model" "git" "web" "language" "markup" "odd" "protection" (only-in "api" git-caller git-allowed? call-user mode-by))
+(export raw-headers named-inline after-push follower with-repo assign-repo! reference-names no-such-page repo-page git-request define-repo-page! assign-ref! resolve ref-commit known-commit commit-object author first-line take lines-of raw-file without-git)
 
 ;; the pages other modules serve below a repository: the first name after it => (rq repo o mode directory refs home rest)
 (def repo-pages (make-hash-table-string))
@@ -88,7 +88,7 @@
           (let-values (((type name id names) (resolve directory refs (string->symbol (cadr rest)) (cddr rest))))
             (let (e (and type (pair? names) (entry-at directory id names)))
               (if (and e (equal? (entry-type e) "blob")) (raw-file directory e) (not-found rq)))))
-         ((and home (hash-get repo-pages (car rest))) => (lambda (handler) (handler rq repo o mode directory refs home (cdr rest))))
+         ((and (or home (string=? (car rest) "settings")) (hash-get repo-pages (car rest))) => (lambda (handler) (handler rq repo o mode directory refs home (cdr rest))))
          ((hash-get repo-pages (car rest)) (not-found rq))  ; a repository with nothing in it
          (else (no-such-page rq)))))))
 
@@ -124,7 +124,7 @@
     (put! rq 'RepositoryUploadEnabled #t 'Topics (repo-topics repo)
       'IsViewBranch (eq? type 'branch) 'IsViewTag (eq? type 'tag) 'IsViewCommit (eq? type 'commit) 'CanCreateBranch (and (>= (unit-mode mode 1) 2) (not (on? (hash-ref repo 'is_mirror))) (not (on? (hash-ref repo 'is_archived)))) 'BranchName (if (eq? type 'branch) name (field o 'DefaultBranch [])) 'RefName name 'TagName (if (eq? type 'tag) name "") 'BranchNameSubURL sub 'CommitID id 'TreePath path 'TreeNames names 'Paths paths
       'BranchLink branch-link 'TreeLink (if (null? names) branch-link (string-append branch-link "/" (path-escape-segments path))) 'CommitsCount (commit-count directory id) 'BranchesCount (length (ref-names refs "refs/heads/"))
-      'Branches (ref-names refs "refs/heads/") 'Tags (ref-names refs "refs/tags/") 'CanCompareOrPull (and (field o 'AllowsPulls []) #t) 'BaseRepo o 'PullRequestCtx (new-object 'PullRequestCtx 'Allowed (can-propose? rq repo mode) 'SameRepo #t 'BaseRepo o 'HeadInfoSubURL (path-escape-segments (if (eq? type 'branch) name (field o 'DefaultBranch [])))) 'CanEditReadmeFile (and (eq? type 'branch) (>= (unit-mode mode 1) 2) (field o 'CanEnableEditor []) (free-branch? repo name))
+      'Branches (ref-names refs "refs/heads/") 'Tags (ref-names refs "refs/tags/") 'CanCompareOrPull (and (field o 'AllowsPulls []) #t) 'BaseRepo o 'PullRequestCtx (new-object 'PullRequestCtx 'Allowed (can-propose? rq repo mode) 'SameRepo #t 'BaseRepo o 'HeadInfoSubURL (path-escape-segments (if (eq? type 'branch) name (field o 'DefaultBranch [])))) 'CanEditReadmeFile (and (eq? type 'branch) (>= (unit-mode mode 1) 2) (field o 'CanEnableEditor []))
       'OpenWithEditorApps (map (lambda (a) (go-map 'DisplayName (car a) 'OpenURL (cadr a) 'IconHTML (svg (caddr a) 16 "tw-mr-2")))
                                '(("VS Code" "vscode://vscode.git/clone?url={url}" "gitea-open-with-vscode") ("VSCodium" "vscodium://vscode.git/clone?url={url}" "gitea-open-with-vscodium") ("Intellij IDEA" "jetbrains://idea/checkout/git?idea.required.plugins.id=Git4Idea&checkout.repo={url}" "gitea-open-with-jetbrains"))))))
 
@@ -141,8 +141,6 @@
 ;; who may write to the code, or has a fork of it, can propose a pull request
 (def (can-propose? rq repo mode)
   (or (>= (unit-mode mode 1) 2) (and (rq-user rq) (value "SELECT id FROM repository WHERE owner_id = ? AND fork_id = ? LIMIT 1" (hash-ref (rq-user rq) 'id) (hash-ref repo 'id)) #t)))
-;; no rule protects it: the rules themselves aren't ported, so a repository with any counts as protected
-(def (free-branch? repo name) (zero? (value "SELECT count(*) FROM protected_branch WHERE repo_id = ?" (hash-ref repo 'id))))
 (def (repo-topics repo) (map (cut hash-ref <> 'name) (rows "SELECT t.name AS name, t.id AS id FROM topic t JOIN repo_topic r ON r.topic_id = t.id WHERE r.repo_id = ? ORDER BY t.repo_count DESC, t.id" (hash-ref repo 'id))))
 
 (def (latest! rq directory id)
@@ -216,38 +214,35 @@
      ((or (not repo) (not (can? mode repo 1 (if push? 2 1)))) (plain 404 "Repository not found"))
      ((and push? (on? (hash-ref repo 'is_archived))) (plain 403 "This repo is archived. You can view files and clone it, but cannot push or open issues/pull-requests."))
      ((and push? (on? (hash-ref repo 'is_mirror))) (plain 403 "mirror repository is read-only"))
-     ;; the rules of protected branches and tags are kept by hooks this server doesn't have yet: no push rather than an unchecked one
-     ((and push? (rules-unchecked? repo))
-      (plain 403 "This repository has protected branches or tags, which this server can't check yet."))
+     ((and push? (not (pushes-checked?))) (plain 503 "This server can't check pushes: its hook can't be run.\n"))
      ((equal? action "info/refs") (if (equal? (rq-method rq) "GET") (advertise rq repo service) (plain 405 "Method not allowed")))
      ((not (and (equal? (rq-method rq) "POST") (equal? (header rq "Content-Type") (string-append "application/x-" service "-request")))) (plain 401 ""))
      (else (make-answer 200 [] (lambda (req res) (serve rq req res repo doer service push?)))))))
-(def (rules-unchecked? repo) (positive? (value "SELECT (SELECT count(*) FROM protected_branch WHERE repo_id = ?) + (SELECT count(*) FROM protected_tag WHERE repo_id = ?)" (hash-ref repo 'id) (hash-ref repo 'id))))
 (def (without-git s) (if (string-suffix? ".git" s) (substring s 0 (- (string-length s) 4)) s))
 (def (protocol rq) (let (p (header rq "Git-Protocol")) (if (and p (pregexp-match "^[0-9a-zA-Z]+=[0-9a-zA-Z]+(:[0-9a-zA-Z]+=[0-9a-zA-Z]+)*$" p)) [(string-append "GIT_PROTOCOL=" p)] [])))
 (def no-cache '(("Expires" . "Fri, 01 Jan 1980 00:00:00 GMT") ("Pragma" . "no-cache") ("Cache-Control" . "no-cache, max-age=0, must-revalidate")))
 
 (def (advertise rq repo service)
   (let* ((out (u8vector)) (first (string-append "# service=" service "\n")))
-    (let-values (((code errors) (run-git (repo-path repo) [(substring service 4 (string-length service)) "--stateless-rpc" "--advertise-refs" "."] #f (lambda (r) (set! out (all-of r))) env: (protocol rq))))
+    (let-values (((code errors) (run-git (repo-path repo) (append (if (equal? service "git-receive-pack") push-arguments []) [(substring service 4 (string-length service)) "--stateless-rpc" "--advertise-refs" "."]) #f (lambda (r) (set! out (all-of r))) env: (protocol rq))))
       (if (eqv? code 0)
         (make-answer 200 (cons (cons "Content-Type" (string-append "application/x-" service "-advertisement")) no-cache)
                      (u8vector-append (string->utf8 (string-append (pad (number->string (+ 4 (string-length first)) 16) 4 #f #t) first "0000")) out))
         (begin (log-line "git " service ": " errors) (plain 500 "git failed\n"))))))
 
 (def follower (make-parameter void))       ; (doer repo the-refs-before): pushes.ss
-(def (serve rq (req : Request) (res : ResponseHandler) repo doer service push? (before (if push? (all-refs (repo-path repo)) [])))
+(def (serve rq (req : Request) (res : ResponseHandler) repo doer service push? (name (and push? (push-begins! doer repo #f))))
   (using (writer (res.begin! (status-code->status 200) (cons (cons "Content-Type" (string-append "application/x-" service "-result")) no-cache)) : BufferedWriter)
     (let-values (((code errors)
-                  (run-git (repo-path repo) [(substring service 4 (string-length service)) "--stateless-rpc" "."]
+                  (run-git (repo-path repo) (append (if push? push-arguments []) [(substring service 4 (string-length service)) "--stateless-rpc" "."])
                            (lambda ((stdin : Writer))
                              (if (equal? (header rq "Content-Encoding") "gzip")
                                (using (body (open-inflate-reader req.body) : Reader) (drain body (lambda (b n) (stdin.write b 0 n))))
                                (drain req.body (lambda (b n) (stdin.write b 0 n)))))
                            (lambda (out) (drain out (lambda (b n) (writer.write b 0 n) (writer.flush))))
-                           env: (protocol rq))))
+                           env: (append (if push? (push-environment name) []) (protocol rq)))))
       (unless (eqv? code 0) (log-line "git " service " in " (repo-path repo) ": " errors))
-      (when push? (after-push repo doer) ((follower) doer repo before))
+      (when push? (let (p (push-ended! name)) (when (push-moved? p) (after-push repo doer) ((follower) doer repo (push-before p)))))
       (writer.close))))
 
 ;; what Forgejo's hook records of the branches: which there are, and where they point

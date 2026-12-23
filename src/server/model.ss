@@ -19,7 +19,7 @@
 
 (def (user-object u)
   (let* ((of (cut hash-ref u <>)) (name (of 'name)) (link (string-append "/" (path-escape name))) (organization? (eqv? (of 'type) 1)))
-    (new-object 'User 'ID (of 'id) 'Name name 'LowerName (of 'lower_name) 'FullName (text (of 'full_name)) 'Email (of 'email) 'Theme (text (of 'theme)) 'IsAdmin (on? (of 'is_admin)) 'IsActive (on? (of 'is_active))
+    (new-object 'User 'OrganisationLink (string-append "/org" link) 'ID (of 'id) 'Name name 'LowerName (of 'lower_name) 'FullName (text (of 'full_name)) 'Email (of 'email) 'Theme (text (of 'theme)) 'IsAdmin (on? (of 'is_admin)) 'IsActive (on? (of 'is_active))
       'HomeLink link 'HTMLURL (string-append (app-url) (path-escape name)) 'IsOrganization organization? 'IsIndividual (eqv? (of 'type) 0) 'DisplayName (if (string=? (string-trim (text (of 'full_name))) "") name (of 'full_name)) 'GetDisplayName (display-name u)
       'Visibility (visibility (of 'visibility)) 'AvatarLink (lambda _ (string-append (app-url) (substring (avatar-link u 0) 1 (string-length (avatar-link u 0)))))
       'AvatarLinkWithSize (lambda (ctx size) (avatar-link u size)) 'CanCreateOrganization (or (on? (of 'is_admin)) (on? (of 'allow_create_organization)))

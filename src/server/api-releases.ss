@@ -1,7 +1,7 @@
 ;;; api-releases.ss: releases and their files in the API (routers/api/v1/repo/release.go, release_tags.go, release_attachment.go).
 (import :std/io :std/net/uri :std/net/http/server :std/string/misc :std/text/pregexp
         "../template/value" "settings" "locale" "helpers" "db" "git" "model" "multipart" "web" "repo" "issues" "issue-write" "code-write" "releases" "archives" "api" "api-objects"
-        (only-in "api-read" code ok listed! every-of like empty? home-of) (only-in "api-write" nothing refuse) (only-in "api-code" protected-words))
+        (only-in "api-read" code ok listed! every-of like empty? home-of) (only-in "api-write" nothing refuse))
 (export #t)
 
 (def (number-of s) (if (pregexp-match "^[0-9]{1,15}$" s) (string->number s) 0))
@@ -35,9 +35,8 @@
 (define-repo-api! "releases/tags/:" code 4 (lambda (c tag) (ok (release-json c (the-release c (release-of-tag (call-repo c) tag)) #f))))
 
 (def (published c old tag target title note draft? early? no-archives? from-tag?)
-  (when (and (not draft?) (guarded? (call-repo c))) (refuse protected-words))
   (let (id (publish! (call-user c) (call-repo c) old tag target title note draft? early? no-archives? from-tag?))
-    (case id ((target) (stop 404 (string-append "target \"" target "\" not found"))) ((name) (stop 422 "[tag_name]: this is not a name for a tag, or another is in its way")) (else (release-row (call-repo c) id)))))
+    (case id ((target) (stop 404 (string-append "target \"" target "\" not found"))) ((protected) (stop 422 (string-append "release tag name is protected [tag_name: " tag "]"))) ((name) (stop 422 "[tag_name]: this is not a name for a tag, or another is in its way")) (else (release-row (call-repo c) id)))))
 (def (tag-asked given) (let (tag (given "tag_name" "")) (if (or (string=? tag "") (and (ref-name*? tag) (<= (string-length tag) 255))) tag (stop 422 "[tag_name]: this is not a name for a tag"))))
 (def (ref-name*? s) (and (not (string-prefix? "-" s)) (not (pregexp-match "[\\s~^:?*\\[\\\\[:cntrl:]]|\\.\\.|@\\{|//|^/|/$|\\.$|\\.lock$" s))))
 (define-repo-change! "POST" "releases" code 4

@@ -2,7 +2,7 @@
 ;;; its branches (services/repository/push.go, services/pull/pull.go, check.go, patch.go). It happens after the answer, in
 ;;; one thread, in order; pull requests still being looked at when the server stops are looked at when it starts again.
 (import :std/string/misc :std/text/pregexp
-        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "web" "repo" "markup" "commits" "issues" "issue-view" "issue-write" "pulls")
+        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "protection" "web" "repo" "markup" "commits" "issues" "issue-view" "issue-write" "pulls")
 (export #t)
 
 ;;; Later
@@ -152,8 +152,8 @@
       (let*-values (((from) (or (merge-base directory base head) base)) ((ahead behind) (diverging directory base head))
                     ((tree files words) (if (string=? from head) (values #f [] "") (merged-tree directory base head)))
                     ((status) (cond ((string=? from head) 6) ((and tree (string=? tree (commit-tree (read-commit directory base)))) 5) (tree 2) ((pair? files) 0) (else 4))))
-        (run! "UPDATE pull_request SET status = ?, merge_base = ?, conflicted_files = ?, changed_protected_files = 'null', merged_unix = ? WHERE id = ? AND has_merged = 0"
-              status from (if (pair? files) (go-json files) "null") (now) (id-of pr))
+        (run! "UPDATE pull_request SET status = ?, merge_base = ?, conflicted_files = ?, changed_protected_files = ?, merged_unix = ? WHERE id = ? AND has_merged = 0"
+              status from (if (pair? files) (go-json files) "null") (if (eqv? status 2) (let* ((rule (rule-of pr)) (l (and rule (protected-files directory rule from head 10)))) (if l (go-json l) "null")) (or (hash-ref pr 'changed_protected_files) "null")) (now) (id-of pr))
         (when count? (run! "UPDATE pull_request SET commits_ahead = ?, commits_behind = ? WHERE id = ? AND has_merged = 0" ahead behind (id-of pr)))))))
 ;; merged_unix is when the row last changed, whatever its name says, until it is merged
 (def (being-looked-at! pr) (run! "UPDATE pull_request SET status = 1, merged_unix = ? WHERE id = ? AND has_merged = 0" (now) (id-of pr)))
@@ -171,7 +171,11 @@
                (in-transaction
                 (lambda ()
                   (notify! u base i (push-comment! u base i forced? ids))
-                  (when differs? (run! "UPDATE review SET stale = 1 WHERE issue_id = ?" (id-of i)))
+                  (when differs?
+                    (run! "UPDATE review SET stale = 1 WHERE issue_id = ?" (id-of i))
+                    (let (rule (rule-of pr))
+                      (when (and rule (on? (hash-ref rule 'dismiss_stale_approvals)))
+                        (for-each (lambda (r) (dismiss! u base i r "New commits pushed, approval review dismissed automatically according to repository settings" #f)) (rows "SELECT * FROM review WHERE issue_id = ? AND type = 1 AND dismissed = 0 ORDER BY id" (id-of i))))))
                   (run! "UPDATE review SET stale = 0 WHERE issue_id = ? AND commit_id = ?" (id-of i) new)
                   (for-each (lambda (id) (run! "UPDATE comment SET invalidated = 1, updated_unix = ? WHERE id = ?" (now) id)) outdated)))))
            (look-at-pull! pr))))

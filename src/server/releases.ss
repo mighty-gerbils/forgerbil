@@ -1,7 +1,7 @@
 ;;; releases.ss: releases and the files that belong to them (services/release, services/attachment). A release is a row about a
 ;;; tag; a tag without one is a row too, with is_tag. A draft's tag is made when it is published.
 (import :std/error :std/io :std/net/http/server :std/net/url :std/string/misc :std/text/pregexp :std/encoding/hex (only-in :std/crypto/random random-bytes)
-        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "multipart" "web" "repo" "issues" "issue-write" "pulls" "pushes" "code-write"
+        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "protection" "multipart" "web" "repo" "issues" "issue-write" "pulls" "pushes" "code-write"
         (only-in "api" git-caller git-allowed? who-asks check-account! has-scope? mode-by call-user call-scope))
 (export #t)
 
@@ -9,14 +9,14 @@
 (def (release-of-tag repo name) (row "SELECT * FROM release WHERE repo_id = ? AND lower_tag_name = ?" (id-of repo) (string-downcase name)))
 (def (latest-release repo) (row "SELECT * FROM release WHERE repo_id = ? AND is_draft = 0 AND is_prerelease = 0 AND is_tag = 0 ORDER BY created_unix DESC, id DESC LIMIT 1" (id-of repo)))
 
-;; The tag a release that isn't a draft needs, made if it isn't there. => (values sha1 number-of-commits made?), or (values #f why #f): target, name
+;; The tag a release that isn't a draft needs, made if it isn't there. => (values sha1 number-of-commits made?), or (values #f why #f): target, name, protected
 (def (tag-for! u repo name target words)
   (let* ((directory (repo-path repo)) (there (tag-commit directory name)) (id (or there (target-commit directory target))))
-    (cond ((not id) (values #f 'target #f)) ((and (not there) (not (create-tag! u repo name id words))) (values #f 'name #f)) (else (values id (commit-count directory id) (not there))))))
+    (cond ((not id) (values #f 'target #f)) ((and (not there) (not (may-tag? (id-of u) repo name))) (values #f 'protected #f)) ((and (not there) (not (create-tag! u repo name id words))) (values #f 'name #f)) (else (values id (commit-count directory id) (not there))))))
 (def (target-commit directory name)         ; a branch, a tag or a commit
   (and (ref-name? name) (or (branch-commit directory name) (tag-commit directory name) (commit-id directory name))))
 
-;; row: what is there already for the tag or the release, or #f; fields: as in the table. => the release's id, or why not: target, name
+;; row: what is there already for the tag or the release, or #f; fields: as in the table. => the release's id, or why not: target, name, protected
 (def (publish! u repo old tag target title note draft? early? no-archives? from-tag? (words "")) ; words: for the tag, when it is made
   (let-values (((sha count made?) (if draft? (values (if old (text (hash-ref old 'sha1)) "") (if old (or (hash-ref old 'num_commits) 0) 0) #f) (tag-for! u repo tag target words))))
     (if (not sha) count

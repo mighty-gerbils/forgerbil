@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""protection-refusals.py: what rules for branches and tags must keep from happening, and who must not change them: by git, the API and the pages, and that
+nothing moved. Alone, on a fresh port (3018) with the tokens of test/data/make-tokens.py: it changes the copy's database."""
+import base64, importlib.util, json, os, re, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
+sys.dont_write_bytecode = True
+s = importlib.util.spec_from_file_location("writes", os.path.join(os.path.dirname(os.path.abspath(__file__)), "writes.py")); w = importlib.util.module_from_spec(s); s.loader.exec_module(w)
+B = w.OURS; TOKENS = json.load(open(f"{w.SCRATCH}/tokens.json")); bad = count = 0; T = "/drew/talk"; A = "repos/drew/talk/"; ROOT = f"{w.SCRATCH}/{w.FOLDER[B]}"; b64 = lambda s: base64.b64encode(s.encode()).decode()
+def is_(name, want, got):
+    global bad, count; count += 1
+    if want != got: bad += 1; print(f"FAILED {name}: {str(got)[:300]}, not {want}")
+def db(sql, write=False): return subprocess.run(["podman", "unshare", "sqlite3", *([] if write else ["-readonly"]), "-cmd", ".timeout 5000", f"{ROOT}/data/forgejo.db", sql], capture_output=True, text=True, check=True).stdout.strip()
+def refs(repo="drew/talk"): return subprocess.run(["podman", "unshare", "git", "-c", "safe.directory=*", "-C", f"{ROOT}/git/repositories/{repo}.git", "for-each-ref"], capture_output=True, text=True, check=True).stdout
+def state(): return "\n".join(db(f"SELECT * FROM {t} ORDER BY 1, 2, 3") for t in ("protected_branch", "protected_tag", "branch", "release", "pull_request", "review", "repository")) + refs() + refs("guild/closed")
+def unchanged(what, was): now = state(); is_("nothing changed: " + what, [], [l for l in set(was.split("\n")) ^ set(now.split("\n"))][:4])
+openers = {None: urllib.request.build_opener(w.Stay())}
+def page(who, path, form=None, headers={}):
+    o = openers.get(who) or openers.setdefault(who, w.signed(B, who)); h = {**({} if form is None else {"Origin": B, "Content-Type": "application/x-www-form-urlencoded"}), **headers}
+    try: r = o.open(urllib.request.Request(B + path, None if form is None else urllib.parse.urlencode(form).encode(), h), timeout=30)
+    except urllib.error.HTTPError as e: r = e
+    return r.status, r.read().decode("utf8", "replace")
+def api(who, method, path, fields=None, status=True):
+    h = {"Content-Type": "application/json", **({"Authorization": "token " + TOKENS[who]} if who else {})}
+    try: r = urllib.request.urlopen(urllib.request.Request(f"{B}/api/v1/{path}", None if fields is None else json.dumps(fields).encode(), h, method=method), timeout=30)
+    except urllib.error.HTTPError as e: r = e
+    t = r.read().decode("utf8", "replace"); return r.status if status else (r.status, t)
+work = tempfile.TemporaryDirectory(dir=w.SCRATCH); C = work.name + "/c"
+def git(*a, check=True, where=None):
+    env = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_TERMINAL_PROMPT="0", GIT_AUTHOR_NAME="x", GIT_AUTHOR_EMAIL="x@example.test", GIT_COMMITTER_NAME="x", GIT_COMMITTER_EMAIL="x@example.test")
+    r = subprocess.run(["git", *(["-C", where or C]), *a], env=env, capture_output=True, text=True, timeout=60)
+    if check and r.returncode: raise RuntimeError(f"git {a}: {r.stderr}")
+    return r
+url = lambda who="drew", repo="drew/talk", secret=w.PASS: f"http://{who}:{secret}@{B[7:]}/{repo}.git"
+def push(who, *specs, repo="drew/talk", secret=w.PASS): return git("push", "-q", url(who, repo, secret), *specs, check=False)
+def commit(name, text, message="x"): os.makedirs(os.path.dirname(f"{C}/{name}"), exist_ok=True); open(f"{C}/{name}", "w").write(text); git("add", "-A"); git("commit", "-q", "-m", message)
+def refused(name, words, who, *specs, **k):
+    r = push(who, *specs, **k); is_("push: " + name, True, r.returncode != 0 and words in r.stderr and "Traceback" not in r.stderr or (r.returncode, r.stderr[:200]))
+git("clone", "-q", url(), "c", where=work.name)
+
+# who may not see or change rules
+rule = {"rule_name": "main", "enable_push": False}
+is_("a rule", 201, api("all", "POST", A + "branch_protections", rule)); is_("a tag's", 201, api("all", "POST", A + "tag_protections", {"name_pattern": "v*", "whitelist_usernames": ["robin"]}))
+rid, tid = db("SELECT max(id) FROM protected_branch"), db("SELECT max(id) FROM protected_tag"); was = state()
+ADDRESSES = [("GET", "branch_protections", None), ("GET", "branch_protections/main", None), ("POST", "branch_protections", {"rule_name": "z"}), ("PATCH", "branch_protections/main", {"enable_push": True}), ("DELETE", "branch_protections/main", None),
+             ("GET", "tag_protections", None), ("GET", "tag_protections/" + tid, None), ("POST", "tag_protections", {"name_pattern": "z", "whitelist_usernames": ["robin"]}), ("PATCH", "tag_protections/" + tid, {"name_pattern": "z"}), ("DELETE", "tag_protections/" + tid, None)]
+for m, p, f in ADDRESSES:
+    for who, want in (("robin-all", 403), (None, 401), ("kim-all", 403), ("read-issue", 403), ("read-user", 403), ("misc", 403), ("one-repo", 403), ("one-write", 403)): is_(f"{who} {m} {p}", want, api(who, m, A + p, f))
+    if m != "GET": is_(f"a token that reads: {m} {p}", 403, api("read-repo", m, A + p, f))
+    is_(f"not another repository's: {m} {p}", 404 if ("/" in p) else 200 if m == "GET" else None, api("all", m, "repos/drew/sample/" + p, f) if "/" in p or m == "GET" else None)
+    is_(f"a private one isn't there: {m} {p}", 404, api("robin-all", m, "repos/drew/secret/" + p, f)); is_(f"nor for a visitor: {m} {p}", 404, api(None, m, "repos/drew/secret/" + p, f))
+is_("a session is no token", 401, page("drew", "/api/v1/" + A + "branch_protections")[0])
+FORMS = [("/settings/branches", {"action": "default_branch", "branch": "clash"}), ("/settings/branches/edit", {"rule_name": "z", "enable_push": "all"}), ("/settings/branches/edit", {"rule_name": "main", "rule_id": rid, "enable_push": "all"}), (f"/settings/branches/{rid}/delete", {}),
+         ("/settings/tags", {"name_pattern": "z"}), ("/settings/tags/" + tid, {"name_pattern": "z"}), ("/settings/tags/delete", {"id": tid})]
+for p, f in FORMS:
+    is_("robin's form " + p, 404, page("robin", T + p, f)[0]); is_("a visitor's " + p, 303, page(None, T + p, f)[0]); is_("another site's " + p, 403, page("drew", T + p, f, {"Sec-Fetch-Site": "cross-site"})[0]); is_("another origin's " + p, 403, page("drew", T + p, f, {"Origin": "http://evil.test"})[0])
+    is_("a private repository's " + p, 404, page("robin", "/drew/secret" + p, f)[0])
+    if "tag" in p and p != "/settings/tags" or "delete" in p: page("drew", "/drew/sample" + p, f)   # the number belongs to another repository
+for p in ("", "/branches", "/branches/edit", "/branches/edit?rule_name=main", "/tags", "/tags/" + tid): is_("robin's page " + p, 404, page("robin", T + "/settings" + p)[0]); is_("a visitor's " + p, 303, page(None, T + "/settings" + p)[0])
+unchanged("who may not", was)
+# odd ones
+for f, want in (({"rule_name": "x" * 300}, 422), ({"rule_name": "a\0b"}, 422), ({"rule_name": 5}, 422), ({"rule_name": "z", "required_approvals": "1"}, 422), ({"rule_name": "z", "push_whitelist_usernames": "robin"}, 422), ({"rule_name": "z", "push_whitelist_usernames": [1]}, 422), ({"rule_name": "z", "status_check_contexts": ["["]}, 422)): is_(f"no such rule {str(f)[:60]}", want, api("all", "POST", A + "branch_protections", f))
+for f, want in (({"name_pattern": "/(/", "whitelist_usernames": ["robin"]}, 422), ({"name_pattern": "[", "whitelist_usernames": ["robin"]}, 422), ({"name_pattern": "x" * 300, "whitelist_usernames": ["robin"]}, 422)): is_(f"no such tag's {str(f)[:60]}", want, api("all", "POST", A + "tag_protections", f))
+is_("nor changed into one", 422, api("all", "PATCH", f"{A}tag_protections/{tid}", {"name_pattern": "("[:0] + "["})); is_("by the page neither", True, "flash-error" in page("drew", T + "/settings/tags", {"name_pattern": "/(/"})[1]); unchanged("odd ones", was)
+evil = "<img src=x onerror=alert(1)>\"'"; page("drew", T + "/settings/branches/edit", {"rule_name": evil, "protected_file_patterns": evil, "enable_status_check": "on", "status_check_contexts": evil}); page("drew", T + "/settings/tags", {"name_pattern": evil})
+for p in ("/branches", "/branches/edit?rule_name=" + urllib.parse.quote(evil), "/tags", "/tags/" + db("SELECT max(id) FROM protected_tag")): t = page("drew", T + "/settings" + p)[1]; is_("no HTML of a rule's in " + p, (False, True), ("<img src=x" in t, "&lt;img" in t))
+db(f"DELETE FROM protected_branch WHERE id > {rid}; DELETE FROM protected_tag WHERE id > {tid}", True)
+
+# pushes
+was = state(); git("checkout", "-q", "-B", "w", "origin/main"); commit("a.txt", "1\n"); no = "protected branch main"
+for who in ("drew", "robin"): refused(who, no, who, "HEAD:main"); refused(who + " by force", no, who, "-f", "HEAD:main"); refused("another case", "protected branch Main", who, "HEAD:Main"); refused("and MAIN", "protected branch MAIN", who, "HEAD:refs/heads/MAIN")
+refused("with a token", no, "drew", "HEAD:main", secret=TOKENS["all"]); refused("one of two takes both", no, "drew", "HEAD:other", "HEAD:main"); refused("without it", "cannot be deleted", "drew", ":main"); refused("all at once", no, "drew", "--atomic", "HEAD:other", "HEAD:main")
+refused("a tag", "Tag v9 is protected", "drew", "HEAD:refs/tags/v9"); refused("for review", "AGit", "drew", "HEAD:refs/for/main"); refused("a pull request's", "", "drew", "HEAD:refs/pull/30/head"); refused("by options", "push options", "drew", "-o", "force-push=true", "HEAD:main"); unchanged("pushes", was)
+# rewritten or thrown away
+rules = lambda **k: (db(f"DELETE FROM protected_branch", True), is_(f"rule {k}", 201, api("all", "POST", A + "branch_protections", {"enable_push": True, **k})))
+rules(rule_name="k/**"); is_("a new one", 0, push("drew", "HEAD:k/a/b").returncode); was = state()
+refused("back", "force push", "drew", "-f", "HEAD~1:k/a/b"); refused("another history", "force push", "drew", "-f", "origin/clash:k/a/b"); refused("gone", "protected from deletion", "drew", ":k/a/b"); is_("nor by the API", 403, api("all", "DELETE", A + "branches/k/a/b")); is_("nor renamed away", 403, api("all", "PATCH", A + "branches/k/a/b", {"name": "free"})); unchanged("a branch with a rule", was)
+# lists: only for who may write
+rules(rule_name="main", enable_push_whitelist=True, push_whitelist_usernames=["robin"]); db("UPDATE protected_branch SET whitelist_user_i_ds = '[2,7]', merge_whitelist_user_i_ds = '[7]', enable_merge_whitelist = 1", True); was = state()
+refused("not in the list", no, "drew", "HEAD:main"); refused("in the list, without the right", "", "kim", "HEAD:main"); db("UPDATE access SET mode = 1 WHERE user_id = 2 AND repo_id = 5; UPDATE collaboration SET mode = 1 WHERE user_id = 2 AND repo_id = 5", True); refused("in the list, the right is gone", "", "robin", "HEAD:main")
+is_("nor merge", 405, api("robin-all", "POST", A + "pulls/30/merge", {"do": "merge"})); db("UPDATE access SET mode = 2 WHERE user_id = 2 AND repo_id = 5; UPDATE collaboration SET mode = 2 WHERE user_id = 2 AND repo_id = 5", True); is_("not in the merging list", 405, api("all", "POST", A + "pulls/30/merge", {"do": "merge", "force_merge": True})); unchanged("lists", was)
+# files
+rules(rule_name="main", enable_push=False, protected_file_patterns="**.LOCK;/secret/**;.forgejo/**", unprotected_file_patterns="docs/**;**.lock"); was = state(); f = {"content": b64("x\n")}
+for name in ("x.txt", "a.lock", "docs/../x.txt", "docs/a.lock", "docs", "Docs/A.LOCK"): is_("no file " + name, True, api("all", "POST", A + "contents/" + urllib.parse.quote(name), f) in (403, 404, 409, 422))
+is_("nor moved out of the free ones", 403, api("all", "POST", A + "contents", {"files": [{"operation": "create", "path": "docs/ok.md", **f}, {"operation": "create", "path": "x.txt", **f}]})); is_("nor on a new branch with a rule", True, api("all", "POST", A + "contents/x.txt", {**f, "new_branch": "MAIN"}) in (403, 409, 422))
+for name in ("deep/er/YARN.lock", ".forgejo/workflows/x.yml"): git("reset", "-q", "--hard", "origin/main"); commit(name, "1\n"); refused("a kept file " + name, "", "drew", "HEAD:main")
+git("reset", "-q", "--hard", "origin/main"); commit("docs/a.md", "1\n"); commit("b.txt", "1\n"); refused("free and others", no, "drew", "HEAD:main"); git("reset", "-q", "--hard", "HEAD~1"); git("mv", "README.md", "docs/README.md"); git("commit", "-qm", "moved"); refused("a file moved among the free ones", no, "drew", "HEAD:main"); unchanged("files", was)
+git("reset", "-q", "--hard", "HEAD~1"); is_("a free one", 0, push("drew", "HEAD:main").returncode)
+# signatures can't be checked: nothing new goes in
+rules(rule_name="main", require_signed_commits=True); time.sleep(1); was = state(); commit("docs/c.md", "1\n"); refused("unsigned", "signed commits only", "drew", "HEAD:main"); is_("nor by the API", 403, api("all", "POST", A + "contents/signed.txt", {"content": b64("x\n")})); is_("nor merged", 405, api("all", "POST", A + "pulls/30/merge", {"do": "merge", "force_merge": True})); is_("nor by the page", 400, page("drew", T + "/pulls/30/merge", {"do": "merge", "force_merge": "true"})[0]); unchanged("signatures", was)
+# approvals: by those who count, of the last commits, not by the opener
+rules(rule_name="main", required_approvals=1, apply_to_admins=True); time.sleep(1); merge = lambda who, **k: api(who, "POST", A + "pulls/30/merge", {"do": "merge", **k})
+approve = lambda who, n=30: api(who, "POST", f"{A}pulls/{n}/reviews", {"event": "APPROVED", "body": "ok"})
+is_("without one", 405, merge("all")); is_("its opener can't approve", 422, approve("robin-all")); is_("kim can", 200, approve("kim-all")); is_("which doesn't count", 405, merge("robin-all")); is_("a writer can't force it", 405, merge("robin-all", force_merge=True)); is_("the page says so too", 400, page("robin", T + "/pulls/30/merge", {"do": "merge", "force_merge": "true"})[0])
+db("UPDATE protected_branch SET enable_approvals_whitelist = 1, approvals_whitelist_user_i_ds = '[2]'", True); is_("drew can", 200, approve("all")); is_("which doesn't count where others are listed", 405, merge("robin-all")); db("UPDATE protected_branch SET enable_approvals_whitelist = 0", True)
+is_("reviews of an opener by git's back door", True, api("robin-all", "POST", f"{A}pulls/30/reviews", {"event": "APPROVED", "official": True}) == 422)
+# its own branch has a rule: not updated, not thrown away
+db("INSERT INTO protected_branch (repo_id, branch_name, can_push, created_unix) SELECT 5, 'clean', FALSE, 1", True); was = state(); is_("not updated", 403, api("robin-all", "POST", A + "pulls/30/update")); is_("nor rebased", 403, api("all", "POST", A + "pulls/30/update?style=rebase")); page("robin", T + "/pulls/30/update"); unchanged("a branch with a rule isn't updated", was)
+db("UPDATE protected_branch SET required_approvals = 0", True); is_("merged, its branch is to go", 403, merge("all", delete_branch_after_merge=True)); is_("it is merged", "1", db("SELECT has_merged FROM pull_request WHERE issue_id = (SELECT id FROM issue WHERE repo_id = 5 AND \"index\" = 30)")); page("drew", T + "/pulls/30/delete"); page("drew", T + "/pulls/30/cleanup"); is_("the branch is still there", True, "refs/heads/clean\n" in refs())
+# renaming isn't a way around a rule
+rules(rule_name="kept"); push("robin", "HEAD:kept", "HEAD:loose"); time.sleep(1); was = state(); is_("not by a writer", 403, api("robin-all", "PATCH", A + "branches/kept", {"name": "loose2"})); is_("nor the first branch", 403, api("robin-all", "PATCH", A + "branches/main", {"name": "loose2"}))
+db("INSERT INTO protected_branch (repo_id, branch_name, can_push, created_unix) SELECT 5, 'shut/*', FALSE, 1", True); is_("nor into a closed name", 403, api("all", "PATCH", A + "branches/loose", {"name": "shut/x"})); is_("nor made there", 403, api("all", "POST", A + "branches", {"new_branch_name": "shut/x"})); db("DELETE FROM protected_branch WHERE branch_name = 'shut/*'", True); unchanged("renaming", was)
+is_("an administrator can", 204, api("all", "PATCH", A + "branches/kept", {"name": "kept-2"})); is_("and the rule comes along", "kept-2", db("SELECT branch_name FROM protected_branch")); refused("so it still holds", "force push", "drew", "-f", "HEAD~1:kept-2")
+# tags
+db("DELETE FROM protected_tag", True); is_("for robin", 201, api("all", "POST", A + "tag_protections", {"name_pattern": "/^v\\d/", "whitelist_usernames": ["robin"]})); is_("robin's", 0, push("robin", "HEAD:refs/tags/v1").returncode); time.sleep(1); was = state()
+refused("moved", "is protected", "drew", "-f", "HEAD~1:refs/tags/v1"); refused("gone", "is protected", "drew", ":refs/tags/v1"); refused("new", "is protected", "drew", "HEAD:refs/tags/v2"); is_("API: new", 422, api("all", "POST", A + "tags", {"tag_name": "v2"})); is_("API: gone", 422, api("all", "DELETE", A + "tags/v1")); is_("API: a release", 422, api("all", "POST", A + "releases", {"tag_name": "v2"}))
+is_("the page: a release", True, "is protected" in page("drew", T + "/releases/new", {"tag_name": "v2", "tag_target": "main", "title": "x"})[1]); page("drew", T + "/releases/new", {"tag_name": "v2", "tag_target": "main", "title": "x", "tag_only": "1"}); page("drew", T + "/tags/delete", {"id": db("SELECT id FROM release WHERE tag_name = 'v1' AND repo_id = 5")}); unchanged("tags", was)
+db("UPDATE protected_tag SET name_pattern = '/(/'", True); refused("a rule nobody can read lets nobody", "is protected", "drew", "HEAD:refs/tags/w1"); refused("not even who is named", "is protected", "robin", "HEAD:refs/tags/w1"); db("DELETE FROM protected_tag", True)
+# the hook's own address
+def internal(data, method="POST"):
+    try: r = urllib.request.urlopen(urllib.request.Request(B + "/api/internal/push", data, method=method), timeout=20)
+    except urllib.error.HTTPError as e: r = e
+    return r.status, r.read().decode()
+zero = "0" * 40; is_("nobody's push", True, all(internal(d)[1] != "ok" for d in (b"", b"\n", b"x\n\n", (f"{'0' * 32}\n\n{zero} {'1' * 40} refs/heads/main\n").encode(), b"\0", b"\xff\xfe"))); is_("asked otherwise", 404, internal(None, "GET")[0])
+# a hook in the repository, or a setting there, doesn't take the place of ours
+hook = f"{ROOT}/git/repositories/drew/talk.git"; rules(rule_name="main", enable_push=False); subprocess.run(["podman", "unshare", "sh", "-c", f"mkdir -p {hook}/hooks; printf '#!/bin/sh\\nexit 0\\n' > {hook}/hooks/pre-receive; chmod +x {hook}/hooks/pre-receive; git -c safe.directory='*' -C {hook} config core.hooksPath {hook}/hooks"], check=True); git("fetch", "-q"); git("reset", "-q", "--hard", "origin/main"); commit("own.txt", "1\n"); refused("a hook of its own", no, "drew", "HEAD:main")
+# many at once: no push gets another's answer
+git("fetch", "-q"); git("reset", "-q", "--hard", "origin/main"); commit("many.txt", "1\n"); got = {}
+def one(i): got[i] = push("drew" if i % 2 else "robin", "HEAD:main" if i % 3 == 0 else f"HEAD:many-{i}").returncode
+l = [threading.Thread(target=one, args=(i,)) for i in range(18)]; [t.start() for t in l]; [t.join() for t in l]; is_("eighteen at once", [1 if i % 3 == 0 else 0 for i in range(18)], [got[i] for i in range(18)])
+print(f"{count} tried, {bad} failed"); sys.exit(bad > 0)
