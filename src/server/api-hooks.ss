@@ -2,7 +2,7 @@
 ;;; everybody (routers/api/v1/{repo,org,user,admin}/hook.go, utils/hook.go).
 (import :std/string/misc :std/text/pregexp
         "../template/value" "settings" "helpers" "db" "model" "glob" "web" "api" "api-objects" (except-in "api-read" words) (only-in "api-write" nothing) (only-in "api-repo-settings" define-admin!) (only-in "api-orgs" define-org! owner! whole-token!)
-        (only-in "pulls" branch-commit) "webhooks" (only-in "hook-sender" web-address?) (only-in "hook-pages" check-hook-types slack-channel? meta-of))
+        (only-in "git" branch-commit) "webhooks" (only-in "hook-sender" web-address?) (only-in "hook-pages" check-hook-types slack-channel? meta-of))
 (export #t)
 
 (def (content-name h) (case (hash-ref h 'content_type) ((1) "json") ((2) "form") (else "")))

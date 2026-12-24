@@ -3,7 +3,7 @@
 ;;; repository itself, without a checkout, and only then the branch moves: when it moved in between, nothing happened.
 (import :std/io :std/net/http/server :std/string/misc :std/text/pregexp
         "../template/value" "settings" "locale" "helpers" "db" "events" "git" "model" "protection" "web" "repo" "markup" "commits" "issues" "issue-view" "issue-write" "issue-forms" "pulls" "pushes")
-(export merging git-fed identity commit! new-commit! move-branch! delete-branch! merge! delete-merged-branch! update! set-target! compared-between pull-between open-pull! compared-same? compared-base-kind compared-head-kind compared-head-repo)
+(export merged-tree with-details compare-names compared-base compared-head with-both branches-of merging git-fed identity commit! new-commit! move-branch! delete-branch! merge! delete-merged-branch! update! set-target! compared-between pull-between open-pull! compared-same? compared-base-kind compared-head-kind compared-head-repo)
 
 (def merging (make-mutex 'merging))         ; one at a time
 
@@ -127,11 +127,11 @@
   (run! "UPDATE pull_request SET has_merged = 1, merged_commit_id = ?, merger_id = ?, merged_unix = ?, conflicted_files = '[]' WHERE id = ?" new (id-of u) (now) (id-of pr))
   (run! "DELETE FROM pull_auto_merge WHERE pull_id = ?" (id-of pr))
   (stop-watch! u repo i)
-  (feed! u repo #t 11 (feed-text i (text (hash-ref i 'name))) 0) (notify! u repo i 0) (tell! u repo 'issue i "closed")
+  (feed! u repo #t 11 (feed-text i (text (hash-ref i 'name))) 0) (notify! u repo i 0) (tell! u repo 'issue i "closed") (post! u repo i 'merge)
   ;; what it said it closes or opens
   (let (l (foldl (lambda (c out) (cons (cons (hash-ref c 'issue_id) (hash-ref c 'ref_action)) (filter (lambda (p) (not (eqv? (car p) (hash-ref c 'issue_id)))) out))) []
                  (rows "SELECT issue_id, ref_action FROM comment WHERE ref_repo_id = ? AND ref_issue_id = ? AND ref_action IN (1, 2) ORDER BY id" (id-of repo) (id-of i))))
-    (for-each (lambda (p) (let (other (issue-by-id (car p))) (when other (set-closed! u (repo-by-id (hash-ref other 'repo_id)) other (eqv? (cdr p) 1) new)))) (reverse l))))
+    (for-each (lambda (p) (let (other (issue-by-id (car p))) (when other (set-closed! u (repo-by-id (hash-ref other 'repo_id)) other (eqv? (cdr p) 1) new repo)))) (reverse l))))
 
 ;;; The branch it came from
 
@@ -281,7 +281,7 @@
       (begin
         (assign-diff! rq repo there from head)
         (let (link (lambda (kind id) (string-append (repo-link head-repo) "/" kind "/commit/" id)))
-          (put! rq 'SourcePath (link "src" head) 'RawPath (link "raw" head) 'BeforeSourcePath (link "src" from) 'BeforeRawPath (link "raw" from) 'Commits (listed there commits) 'CommitCount (length commits) 'title title 'content body 'Username (hash-ref head-repo 'owner_name) 'Reponame (hash-ref head-repo 'name)))))
+          (put! rq 'SourcePath (link "src" head) 'RawPath (link "raw" head) 'BeforeSourcePath (link "src" from) 'BeforeRawPath (link "raw" from) 'Commits (listed there (id-of repo) commits) 'CommitCount (length commits) 'title title 'content body 'Username (hash-ref head-repo 'owner_name) 'Reponame (hash-ref head-repo 'name)))))
     (cond
      ((flag-of rq "file-only") (page rq 200 "repo/diff/box"))
      (else
@@ -309,12 +309,12 @@
        ((pull-between c repo) (json-error "repo.pulls.open_unmerged_pull_exists" (hash-ref (pull-between c repo) 'index)))
        ((not (andmap (cut assignable? repo <>) assignees)) (plain 400 "This user can't be assigned.\n")) ((blocked? u (hash-ref repo 'owner_id)) (json-error "repo.pulls.blocked_by_user"))
        ((> (whole (form-value form "project_id")) 0) (plain 501 "Projects are not ported yet.\n"))
-       (else (go-to (link-to-issue repo (open-pull! u repo c title (form-value form "content") (chosen "label_ids") assignees (if write? (whole (form-value form "milestone_id")) 0) (yes? (form-value form "allow_maintainer_edit"))))))))))
-(def (open-pull! u repo c title content labels assignees milestone edit? (deadline 0))
+       (else (go-to (link-to-issue repo (open-pull! u repo c title (form-value form "content") (chosen "label_ids") assignees (if write? (whole (form-value form "milestone_id")) 0) (yes? (form-value form "allow_maintainer_edit")) files: (sent-files form)))))))))
+(def (open-pull! u repo c title content labels assignees milestone edit? (deadline 0) files: (files []))
   (let* ((directory (repo-path repo)) (made #f)
          (i (in-transaction
              (lambda ()
-               (let (i (new-issue! u repo title content milestone labels assignees "" #t deadline))
+               (let (i (new-issue! u repo title content milestone labels assignees "" #t deadline files: files))
                  (insert! "pull_request" 'type 0 'status 1 'conflicted_files "null" 'commits_ahead 0 'commits_behind 0 'changed_protected_files "null" 'issue_id (id-of i) 'index (hash-ref i 'index) 'head_repo_id (id-of (compared-head-repo c)) 'base_repo_id (id-of repo)
                           'head_branch (compared-head-name c) 'base_branch (compared-base-name c) 'merge_base "" 'allow_maintainer_edit (if edit? 1 0) 'has_merged 0 'merged_commit_id "" 'merger_id 0 'merged_unix 0 'flow 0)
                  (let* ((pr (row "SELECT * FROM pull_request WHERE issue_id = ?" (id-of i))) (head (bring-head! pr)))

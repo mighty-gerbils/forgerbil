@@ -1,0 +1,184 @@
+;;; api-people.ss: the API's addresses for one's own account and what concerns people: addresses, settings, followers, access tokens,
+;;; what happened (feeds, the heatmap), GPG keys to read (routers/api/v1/user). Who asks may see an account or not: `user-named`;
+;;; what of a feed: the repositories of `seen-condition`, which knows the token, and people who don't hide what they do.
+(import :std/string/misc "../template/value" "settings" "locale" "helpers" "db" "model" "web" "api" "api-objects" "accounts" (only-in "activity" kind) (only-in "people-pages" from-follow)
+        (only-in "api-read" ok id-of row-id listed! user-named) (only-in "orgs" refusal? refusal-words organization? member-of? follow! unfollow!) (only-in "api-orgs" enter-org!) (only-in "issue-view" issue-by-id)
+        (only-in "settings-pages" themes))
+(export #t)
+
+(def (done) (make-answer 204 (cdr api-headers) (u8vector)))
+(def (flag? v) (and (on? v) #t))
+(def (short*! given . limits) (for-each (lambda (p) (let (v (given (car p))) (when (and v (> (string-length v) (cadr p))) (stop 422 (string-append "[" (car p) "]: MaxSize"))))) limits))
+(def (all-of-it! c) (signed! c) (unless (or (symbol? (call-only c)) (member (rq-method (call-rq c)) '("GET" "HEAD"))) (stop 403 "This token is for some repositories only.")))
+(def (define-own! method pattern handler) (define-api! method (string-append "user/" pattern) ["user"] (lambda (c . rest) (all-of-it! c) (apply handler c rest))))
+
+;;; Addresses
+
+(def (own-email-json e) (vector "email" (hash-ref e 'email) "verified" (flag? (hash-ref e 'is_activated)) "primary" (flag? (hash-ref e 'is_primary)) "user_id" 0 "username" ""))
+(def (own-emails c) (map own-email-json (emails-of (call-user c))))
+(def (emails-sent c) (or ((body c '(("emails" texts))) "emails") []))
+(define-own! "GET" "emails" (lambda (c) (ok (own-emails c))))
+(define-own! "POST" "emails"
+  (lambda (c)
+    (let (l (emails-sent c))
+      (when (null? l) (stop 422 "Email list empty")) (when (> (length l) 50) (stop 422 "[emails]: MaxSize"))
+      (in-transaction
+       (lambda ()
+         (for-each
+          (lambda (s)
+            (with-catch (lambda (e) (if (refusal? e) (stop 422 (if (and (address? s) (value "SELECT id FROM email_address WHERE lower_email = ?" (string-downcase s))) (string-append "Email address has been used: " s) (string-append "Email address " (go-json s) " invalid"))) (raise e)))
+              (lambda () (add-email! (call-user c) s))))
+          l)))
+      (json 201 (own-emails c)))))
+(define-own! "DELETE" "emails"
+  (lambda (c)
+    (let (l (emails-sent c))
+      (in-transaction
+       (lambda ()
+         (for-each
+          (lambda (s)
+            (let (e (row "SELECT * FROM email_address WHERE uid = ? AND lower_email = ?" (row-id (call-user c)) (string-downcase s)))
+              (cond ((not e) (stop 404 (string-append "Email address does not exist: " s))) ((flag? (hash-ref e 'is_primary)) (stop 422 (string-append "Primary email address cannot be deleted: " s))) (else (delete-email! e)))))
+          l)))
+      (done))))
+
+;;; Settings
+
+(def setting-fields '(("full_name" "full_name" text) ("website" "website" text) ("description" "description" text) ("location" "location" text) ("pronouns" "pronouns" text) ("language" "language" text) ("theme" "theme" text) ("diff_view_style" "diff_view_style" text)
+                      ("enable_repo_unit_hints" "enable_repo_unit_hints" yes) ("hide_email" "keep_email_private" yes) ("hide_pronouns" "keep_pronouns_private" yes) ("hide_activity" "keep_activity_private" yes)))
+(def (settings-json u)
+  (list->vector (apply append (map (lambda (f) (let (v (hash-ref u (string->symbol (cadr f)))) [(car f) (if (eq? (caddr f) 'yes) (flag? v) (text v))])) setting-fields))))
+(define-own! "GET" "settings" (lambda (c) (ok (settings-json (call-user c)))))
+(define-own! "PATCH" "settings"
+  (lambda (c)
+    (let* ((given (body c (map (lambda (f) [(car f) (caddr f)]) setting-fields))) (u (call-user c)) (one! (lambda (name fits?) (let (s (given name)) (when (and s (not (string=? s "")) (not (fits? s))) (stop 422 (string-append "[" name "]: unknown"))))))
+           (columns (apply append (map (lambda (f) (let (v (given (car f) 'not)) (cond ((eq? v 'not) []) ((eq? (caddr f) 'yes) [(cadr f) (if v 1 0)]) (else [(cadr f) v])))) setting-fields))))
+      (short*! given '("full_name" 100) '("website" 255) '("description" 255) '("location" 50) '("pronouns" 50))
+      (let (s (given "website")) (when (and s (not (string=? s "")) (not (site? s))) (stop 422 "[Website]: Url")))
+      (one! "language" (lambda (s) (ormap (lambda (l) (string=? (field l 'Lang []) s)) all-languages))) (one! "theme" (cut member <> (themes))) (one! "diff_view_style" (cut member <> '("unified" "split")))
+      (when (pair? columns) (in-transaction (lambda () (apply change-user! u columns))))
+      (ok (settings-json (user-by-id (row-id u)))))))
+
+;;; Who follows whom
+
+(def (follow-list c u followers?)
+  (let* ((q (from-follow u (call-user c) followers?)) (size (page-size c)) (total (apply value (string-append "SELECT count(*)" (car q)) (cdr q))))
+    (paged! c total #f)
+    (ok (map (cut user-for c <>) (filter (cut sees-user? c <>) (apply rows (string-append "SELECT user.*" (car q) " ORDER BY user.name LIMIT ? OFFSET ?") (append (cdr q) [size (* size (- (page-at c) 1))])))))))
+(def (follows? a b) (value "SELECT id FROM follow WHERE user_id = ? AND follow_id = ?" (row-id a) (row-id b)))
+(def (define-theirs! pattern handler) (define-api! "GET" (string-append "users/:/" pattern) ["user"] (lambda (c name . rest) (signed! c) (apply handler c (user-named c name) rest))))
+(define-own! "GET" "followers" (lambda (c) (follow-list c (call-user c) #t)))
+(define-own! "GET" "following" (lambda (c) (follow-list c (call-user c) #f)))
+(define-theirs! "followers" (lambda (c u) (follow-list c u #t)))
+(define-theirs! "following" (lambda (c u) (follow-list c u #f)))
+(define-theirs! "following/:" (lambda (c u name) (if (follows? u (user-named c name)) (done) (missing))))
+(define-own! "GET" "following/:" (lambda (c name) (if (follows? (call-user c) (user-named c name)) (done) (missing))))
+(define-own! "PUT" "following/:"
+  (lambda (c name)
+    (let* ((u (user-named c name)) (a (row-id (call-user c))) (b (row-id u)))
+      (when (value "SELECT id FROM forgejo_blocked_user WHERE (user_id = ? AND block_id = ?) OR (user_id = ? AND block_id = ?)" b a a b) (stop 403 "user is blocked by the user"))
+      (unless (eqv? a b) (in-transaction (lambda () (follow! a b)))) (done))))
+(define-own! "DELETE" "following/:" (lambda (c name) (let (u (user-named c name)) (in-transaction (lambda () (unfollow! (row-id (call-user c)) (row-id u)))) (done))))
+
+;;; Access tokens. Only who sends their password makes or deletes one
+
+(def (repo-meta r) (vector "id" (row-id r) "name" (hash-ref r 'name) "owner" (hash-ref r 'owner_name) "full_name" (string-append (hash-ref r 'owner_name) "/" (hash-ref r 'name))))
+(def (token-json c t secret)
+  (let (repos (if (or (flag? (hash-ref t 'resource_all_repos)) (not (value "SELECT repo_id FROM access_token_resource_repo WHERE token_id = ? LIMIT 1" (row-id t)))) null
+                (map repo-meta (filter (lambda (r) (at-least? (mode-by c (user-by-id (hash-ref r 'owner_id)) r) 1)) (rows "SELECT * FROM repository WHERE id IN (SELECT repo_id FROM access_token_resource_repo WHERE token_id = ?) ORDER BY id" (row-id t))))))
+    (vector "id" (row-id t) "name" (hash-ref t 'name) "sha1" secret "token_last_eight" (text (hash-ref t 'token_last_eight)) "scopes" (string-split (text (hash-ref t 'scope)) #\,) "created_at" (time-of (hash-ref t 'created_unix)) "repositories" repos)))
+(def (repos-asked c l)                      ; => their rows; one they can't see is told of like one that isn't there
+  (map (lambda (g)
+         (let* ((owner (or (g "owner") "")) (name (or (g "name") "")) (o (user-by-name owner)) (r (and o (repo-by-name o name))))
+           (if (and r (at-least? (mode-by c o r) 1)) r (stop 400 (string-append "repository " owner "/" name " does not exist")))))
+       l))
+(def scopes-for-some '("read:issue" "write:issue" "read:repository" "write:repository"))
+(def (token-routes! pattern scopes whose)
+  (def (by-password! c) (signed! c) (unless (eq? (call-how c) 'password) (stop 401 "auth required")))
+  (define-api! "GET" pattern scopes
+    (lambda (c name)
+      (let-values (((l total) (let (u (whose c name)) (found-page c "access_token" "access_token.uid = ?" [(row-id u)] "access_token.created_unix DESC, access_token.id")))) (paged! c total #f) (ok (map (cut token-json c <> "") l)))))
+  (define-api! "POST" pattern scopes
+    (lambda (c name)
+      (let (u (whose c name))
+        (by-password! c)
+        (let* ((given (body c '(("name" text #t) ("scopes" texts) ("repositories" (("owner" text) ("name" text)))))) (wanted (given "scopes" [])) (scopes (normal-scopes wanted)) (some? (given "repositories")) (repos (and some? (repos-asked c some?))))
+          (short*! given '("name" 255))
+          (when (token-named? u (given "name")) (stop 400 "access token name has been used already"))
+          (unless scopes (stop 400 "invalid access token scope provided")) (when (null? scopes) (stop 400 "access token must have a scope"))
+          (when some?
+            (when (null? repos) (stop 400 (tr-text "access_token.error.specified_repos_none")))
+            (when (member "public-only" scopes) (stop 400 (tr-text "access_token.error.specified_repos_and_public_only")))
+            (unless (andmap (cut member <> scopes-for-some) scopes) (stop 400 (tr-text "access_token.error.specified_repos_and_invalid_scope"))))
+          (let (secret (in-transaction (lambda () (new-token! u (given "name") scopes (and some? (map row-id repos))))))
+            (json 201 (token-json c (row "SELECT * FROM access_token WHERE uid = ? AND name = ? ORDER BY id DESC LIMIT 1" (row-id u) (given "name")) secret)))))))
+  (define-api! "DELETE" (string-append pattern "/:") scopes
+    (lambda (c name which)
+      (let (u (whose c name))
+        (by-password! c)
+        (let* ((n (whole-number which)) (l (if (> n 0) [n] (map row-id (rows "SELECT id FROM access_token WHERE uid = ? AND name = ?" (row-id u) which)))))
+          (when (null? l) (missing)) (when (pair? (cdr l)) (stop 422 (string-append "multiple matches for token name '" which "'")))
+          (unless (in-transaction (lambda () (delete-token! u (car l)))) (missing))
+          (done))))))
+(token-routes! "users/:/tokens" ["user"]
+  (lambda (c name)
+    (signed! c)
+    (let (u (user-named c name)) (unless (or (site-admin? c) (eqv? (row-id u) (row-id (call-user c)))) (stop 403 "doer should be the site admin or be same as the contextUser")) (when (organization? u) (missing)) u)))
+
+;;; What happened
+
+;; condition: on `action`; org: #f, or whose feed it is, whose own doings show then
+(def (feed c condition values* whose)
+  (let-values (((seen given) (seen-condition c)))
+    (let* ((me (call-user c)) (id (and me (row-id me))) (all? (site-admin? c)) (day (day-seconds (asked c "date"))) (size (page-size c))
+           (doers (cond (all? "") (me (string-append " AND (action.act_user_id = ? OR action.act_user_id IN (SELECT id FROM user WHERE keep_activity_private = 0 AND visibility IN (0, 1))" (cond ((not whose) "") ((organization? whose) " OR action.act_user_id = ?") (else " OR action.act_user_id IN (SELECT org_id FROM team_user WHERE uid = ?)")) ")"))
+                        (else " AND action.act_user_id IN (SELECT id FROM user WHERE keep_activity_private = 0 AND visibility = 0)")))
+           (from (string-append " FROM action JOIN repository ON repository.id = action.repo_id WHERE " condition " AND " seen doers (if day " AND action.created_unix >= ? AND action.created_unix <= ?" "")))
+           (given (append values* given (cond ((or all? (not me)) []) (whose [id (row-id whose)]) (else [id])) (if day [day (+ day 86399)] []))))
+      (paged! c (apply value (string-append "SELECT count(*)" from) given) #f)
+      (ok (map (cut activity-json c <>) (apply rows (string-append "SELECT action.*" from " ORDER BY action.created_unix DESC LIMIT ? OFFSET ?") (append given [size (* size (- (page-at c) 1))])))))))
+(def (activity-json c a)
+  (let* ((of (cut hash-ref a <>)) (repo (repo-by-id (of 'repo_id))) (m (and (> (or (of 'comment_id) 0) 0) (row "SELECT * FROM comment WHERE id = ?" (of 'comment_id)))) (i (and m (issue-by-id (hash-ref m 'issue_id)))))
+    (vector "id" (of 'id) "user_id" (of 'user_id) "op_type" (kind (of 'op_type)) "act_user_id" (of 'act_user_id) "act_user" (user-for c (writer (of 'act_user_id))) "repo_id" (of 'repo_id) "repo" (repo-json c repo (mode-by c (user-by-id (hash-ref repo 'owner_id)) repo))
+      "comment_id" (if i (of 'comment_id) 0) "comment" (if i (comment-json m i repo) null) "ref_name" (text (of 'ref_name)) "is_private" (flag? (of 'is_private)) "content" (text (of 'content)) "created" (time-of (of 'created_unix)))))
+(def (themselves? c u) (or (site-admin? c) (and (call-user c) (eqv? (row-id u) (row-id (call-user c))))))
+(def (public-only? c) (if (eq? (call-only c) 'all) "" " AND action.is_private = 0"))
+(define-api! "GET" "users/:/activities/feeds" ["user"]
+  (lambda (c name)
+    (let (u (user-named c name))
+      (feed c (string-append "action.user_id = ?" (if (asked? c "only-performed-by" #f) " AND action.act_user_id = action.user_id" "") (if (themselves? c u) (public-only? c) " AND action.is_private = 0")) [(row-id u)] u))))
+(define-api! "GET" "orgs/:/activities/feeds" ["organization"]
+  (lambda (c name)
+    (let* ((o (enter-org! c name)) (member? (or (site-admin? c) (and (call-user c) (member-of? (row-id (call-user c)) (row-id o))))))
+      (feed c (string-append "action.user_id = ?" (if member? (public-only? c) " AND action.is_private = 0")) [(row-id o)] o))))
+(define-api! "GET" "repos/:/:/activities/feeds" ["repository"]
+  (lambda (c owner name) (enter-repo! c owner name) (feed c "action.repo_id = ? AND action.user_id = action.act_user_id" [(row-id (call-repo c))] #f)))
+(define-api! "GET" "users/:/heatmap" ["user"]
+  (lambda (c name)
+    (unless (setting-on? "service.ENABLE_USER_HEATMAP" #t) (missing))
+    (let (u (user-named c name))
+      (if (and (flag? (hash-ref u 'keep_activity_private)) (not (themselves? c u))) (ok [])
+        (let-values (((seen given) (seen-condition c)))
+          (ok (map (lambda (r) (vector "timestamp" (hash-ref r 'at) "contributions" (hash-ref r 'n)))
+                   (apply rows (string-append "SELECT action.created_unix / 900 * 900 AS at, count(action.user_id) AS n FROM action JOIN repository ON repository.id = action.repo_id WHERE action.user_id = ? AND " seen
+                                              (if (organization? u) "" " AND action.act_user_id = action.user_id") " AND action.created_unix > ? GROUP BY at ORDER BY at")
+                     (row-id u) (append given [(- (current-seconds) 32054400)])))))))))
+
+;;; GPG keys, as Forgejo left them: none can be added here yet
+
+(def (gpg-json k emails subkeys)
+  (let (of (cut hash-ref k <>))
+    (vector "id" (of 'id) "primary_key_id" (text (of 'primary_key_id)) "key_id" (text (of 'key_id)) "public_key" (text (of 'content)) "emails" emails "subkeys" subkeys "can_sign" (flag? (of 'can_sign)) "can_encrypt_comms" (flag? (of 'can_encrypt_comms)) "can_encrypt_storage" (flag? (of 'can_encrypt_storage))
+      "can_certify" (flag? (of 'can_sign)) "verified" (flag? (of 'verified)) "created_at" (time-of (of 'created_unix)) "expires_at" (time-of (of 'expired_unix)))))
+(def (key-with-parts k)
+  (gpg-json k (map (lambda (e) (vector "email" (hash-ref e 'email) "verified" (flag? (hash-ref e 'is_activated)))) (rows "SELECT * FROM email_address WHERE uid = ? ORDER BY id" (hash-ref k 'owner_id)))
+    (map (cut gpg-json <> null null) (rows "SELECT * FROM gpg_key WHERE primary_key_id = ? ORDER BY id" (hash-ref k 'key_id)))))
+(def (gpg-keys c u) (let-values (((l total) (found-page c "gpg_key" "gpg_key.owner_id = ? AND gpg_key.primary_key_id = ''" [(row-id u)] "gpg_key.id"))) (paged! c total #f) (ok (map key-with-parts l))))
+(define-own! "GET" "gpg_keys" (lambda (c) (gpg-keys c (call-user c))))
+(define-theirs! "gpg_keys" gpg-keys)
+(define-own! "GET" "gpg_keys/:" (lambda (c id) (ok (key-with-parts (or (row "SELECT * FROM gpg_key WHERE id = ? AND owner_id = ? AND primary_key_id = ''" (whole-number id) (row-id (call-user c))) (missing))))))
+(define-own! "POST" "gpg_keys" (lambda (c) (stop 501 "Forgerbil can't check GPG keys yet.")))
+(define-own! "DELETE" "gpg_keys/:"
+  (lambda (c id)
+    (let (k (or (row "SELECT * FROM gpg_key WHERE id = ? AND owner_id = ? AND primary_key_id = ''" (whole-number id) (row-id (call-user c))) (missing)))
+      (in-transaction (lambda () (run! "DELETE FROM gpg_key WHERE primary_key_id = ? AND owner_id = ?" (hash-ref k 'key_id) (hash-ref k 'owner_id)) (run! "DELETE FROM gpg_key WHERE id = ?" (row-id k)))) (done))))

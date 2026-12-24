@@ -1,7 +1,7 @@
 ;;; repo.ss: a repository's code pages, and git over HTTP.
 (import :std/error :std/io :std/net/http/server :std/string/misc :std/encoding/zlib :std/crypto/digest :std/text/pregexp
-        "../template/value" "settings" "locale" "helpers" "db" "model" "git" "web" "language" "markup" "odd" "protection" (only-in "api" git-caller git-allowed? call-user mode-by))
-(export seen-elsewhere watching text? proposals! can-propose? raw-headers named-inline after-push follower with-repo assign-repo! reference-names no-such-page repo-page git-request define-repo-page! assign-ref! resolve ref-commit known-commit commit-object author first-line take lines-of raw-file without-git)
+        "../template/value" "settings" "locale" "helpers" "db" "model" "git" "web" "language" "markup" "odd" "protection" (only-in "editorconfig" parse-editorconfig editorconfig-for tab-width-of) (only-in "api" git-caller git-allowed? call-user mode-by))
+(export editorconfig-in no-such-path sections-of fork-state status-object statuses-said put-statuses! pull-statuses! seen-elsewhere watching text? proposals! can-propose? raw-headers named-inline after-push follower with-repo assign-repo! reference-names no-such-page repo-page git-request define-repo-page! assign-ref! resolve ref-commit known-commit commit-object author first-line take lines-of raw-file without-git natural<?)
 
 ;; the pages other modules serve below a repository: the first name after it => (rq repo o mode directory refs home rest)
 (def repo-pages (make-hash-table-string))
@@ -47,6 +47,7 @@
                                (ormap (lambda (r) (not (memv (hash-ref r 'org_id) forked-by)))
                                       (rows "SELECT DISTINCT team.org_id FROM team JOIN team_user ON team_user.team_id = team.id WHERE team_user.uid = ? AND (team.authorize = 4 OR team.can_create_org_repo = 1)" (hash-ref u 'id)))))))
     (parents! rq repo o)
+    (let (sections (delay (sections-of repo))) (put! rq 'Editorconfig (new-object 'Editorconfig 'TabWidth (lambda (name) (let (l (force sections)) (and l (tab-width-of (editorconfig-for l (go-text name)))))))))
     (hash-put! (object-fields o) 'ComposeMetas (lambda _ (go-map 'names (reference-names repo u (repo-path repo)))))
     (for-each (lambda (t) (put! rq (string->symbol (string-append "UnitType" (symbol->string (car t)))) (cdr t))) unit-types)
     (put! rq 'ContextUser (field o 'Owner []) 'Username (hash-ref owner 'name) 'HasAccess #t 'Permission (permission-object mode units) 'RepoName (hash-ref repo 'name) 'IsEmptyRepo (on? (hash-ref repo 'is_empty))
@@ -80,6 +81,11 @@
     (let ((issues (of 'watch_selection_issues)) (pulls (of 'watch_selection_pull_requests)) (releases (of 'watch_selection_releases)))
       (new-object 'WatchSelection 'Issues issues 'PullRequests pulls 'Releases releases 'IsWatching (or issues pulls releases) 'IsFullyWatching (and issues pulls releases)))))
 
+;; what the .editorconfig of a commit, or of the default branch, says: for editorconfig-for; or #f
+(def (editorconfig-in directory id)
+  (let (e (and id (entry-at directory id [".editorconfig"])))
+    (and e (equal? (entry-type e) "blob") (< (or (entry-size e) 0) 262144) (remembered [directory 'editorconfig (entry-id e)] (lambda () (let (bytes (blob directory e)) (and bytes (parse-editorconfig (text-of bytes)))))))))
+(def (sections-of repo) (let (directory (repo-path repo)) (editorconfig-in directory (branch-commit directory (text (hash-ref repo 'default_branch))))))
 ;; "branch/a/b/c": the longest branch (or tag) that starts the path, and the rest. (values type name commit names) or type #f
 (def (resolve directory refs type rest)
   (let try ((n (length rest)))
@@ -93,7 +99,9 @@
 (def (take l n) (if (zero? n) [] (cons (car l) (take (cdr l) (- n 1)))))
 
 ;; these check the rights to their own part of a repository; everything else needs those to its code
-(def without-code '("issues" "pulls" "labels" "milestones" "milestone" "releases" "releases.rss" "releases.atom" "settings" "stars" "watchers"))
+(def without-code '("issues" "pulls" "labels" "milestones" "milestone" "releases" "releases.rss" "releases.atom" "settings" "stars" "watchers" "activity" "badges" "activity_author_data"))
+;; these are there before the first commit is
+(def without-commits '("settings" "stars" "watchers" "issues" "labels" "milestones" "milestone" "_new" "_upload" "badges" "activity"))
 (def (repo-page rq owner-name repo-name rest)
   (with-repo rq owner-name repo-name
     (lambda (owner repo mode)
@@ -110,7 +118,7 @@
           (let-values (((type name id names) (resolve directory refs (string->symbol (cadr rest)) (cddr rest))))
             (let (e (and type (pair? names) (entry-at directory id names)))
               (if (and e (equal? (entry-type e) "blob")) (raw-file directory e) (not-found rq)))))
-         ((and (or home (member (car rest) '("settings" "stars" "watchers"))) (hash-get repo-pages (car rest))) => (lambda (handler) (handler rq repo o mode directory refs home (cdr rest))))
+         ((and (or home (member (car rest) without-commits)) (hash-get repo-pages (car rest))) => (lambda (handler) (handler rq repo o mode directory refs home (cdr rest))))
          ((hash-get repo-pages (car rest)) (not-found rq))  ; a repository with nothing in it
          (else (no-such-page rq)))))))
 
@@ -151,16 +159,33 @@
       'OpenWithEditorApps (map (lambda (a) (go-map 'DisplayName (car a) 'OpenURL (cadr a) 'IconHTML (svg (caddr a) 16 "tw-mr-2")))
                                '(("VS Code" "vscode://vscode.git/clone?url={url}" "gitea-open-with-vscode") ("VSCodium" "vscodium://vscode.git/clone?url={url}" "gitea-open-with-vscodium") ("Intellij IDEA" "jetbrains://idea/checkout/git?idea.required.plugins.id=Git4Idea&checkout.repo={url}" "gitea-open-with-jetbrains"))))))
 
+;; a branch, tag or commit that is there, without such a file
+(def (no-such-path rq repo type name path)
+  (put! rq 'NotFoundPrompt (tr (string-append "repo.tree_path_not_found." (symbol->string type)) path (path-escape name)) 'NotFoundGoBackURL (string-append (repo-link repo) "/src/" (symbol->string type) "/" (path-escape name)))
+  (not-found rq))
 (def (code-page rq repo o mode directory refs type name id names)
   (let ((commit (read-commit directory id)) (e (and (pair? names) (entry-at directory id names))) (path (joined names "/")))
     (assign-ref! rq repo o mode directory refs type name id names)
     (put! rq 'PageIsViewCode #t 'Title (let (about (field o 'Description [])) (string-append (field o 'FullName []) (if (string=? about "") "" (string-append ": " about)))) 'LanguageStats (language-stats (hash-ref repo 'id)))
+    (when (and (null? names) (eq? type 'branch)) (fork-behind! rq repo o name mode))
     (when (pair? names) (put! rq 'HasParentPath #t) (when (> (length names) 1) (put! rq 'ParentPath (string-append "/" (joined (take names (- (length names) 1)) "/")))))
     (cond
-     ((and (pair? names) (not e)) (not-found rq))
+     ((and (pair? names) (not e)) (no-such-path rq repo type name path))
      ((or (not e) (equal? (entry-type e) "tree")) (directory-page rq directory commit (if e (entry-id e) id) (if (null? names) "" (string-append path "/")) id))
      ((equal? (entry-type e) "blob") (file-page rq directory e names))
      (else (not-found rq)))))
+;; how a fork's branch stands to the same one of what it was made from. may-read?: of that repository's row. => [may it follow, its commit, the other's, how many it lacks], or #f: no such branch
+(def (fork-state repo branch may-read?)
+  (let (mine (branch-commit (repo-path repo) branch))
+    (and mine
+         (let* ((base (and (on? (hash-ref repo 'is_fork)) (not (on? (hash-ref repo 'is_archived))) (row "SELECT * FROM repository WHERE id = ?" (hash-ref repo 'fork_id)))) (there (and base (may-read? base) (repo-path base))) (theirs (and there (branch-commit there branch))))
+           (cond ((not base) [#f #f #f 0]) ((or (not theirs) (string=? mine theirs) (not (git-text there "merge-base" "--is-ancestor" mine theirs))) [#f mine theirs 0])
+                 (else [#t mine theirs (or (string->number (string-trim (or (git-text there "rev-list" "--count" (string-append mine ".." theirs)) ""))) 0)]))))))
+(def (fork-behind! rq repo o branch mode)   ; the button for it
+  (when (and (on? (hash-ref repo 'is_fork)) (rq-user rq) (>= (unit-mode mode 1) 2) (not (on? (hash-ref repo 'is_archived))) (may-push? (rq-user rq) repo (rule-for (hash-ref repo 'id) branch)))
+    (let (state (fork-state repo branch (lambda (r) (can? (mode-of (rq-user rq) (hash-ref r 'id)) r 1 1))))
+      (when (and state (car state))
+        (put! rq 'CanSyncFork #t 'ForkCommitsBehind (cadddr state) 'BaseBranchLink (string-append (field (field o 'BaseRepo []) 'HTMLURL []) "/src/branch/" (path-escape-segments branch)))))))
 ;; who may write to the code, or has a fork of it, can propose a pull request
 (def (can-propose? rq repo mode)
   (or (>= (unit-mode mode 1) 2) (and (rq-user rq) (value "SELECT id FROM repository WHERE owner_id = ? AND fork_id = ? LIMIT 1" (hash-ref (rq-user rq) 'id) (hash-ref repo 'id)) #t)))
@@ -168,7 +193,29 @@
 
 (def (latest! rq directory id)
   (let (c (read-commit directory id))
-    (put! rq 'LatestCommit (known-commit id c) 'LatestCommitUser (or (author c) (void)) 'LatestCommitVerification (new-object 'Verification 'Verified #f 'Warning #f 'Reason "gpg.error.not_signed_commit") 'LatestCommitStatus (void) 'LatestCommitStatuses [])))
+    (put! rq 'LatestCommit (known-commit id c) 'LatestCommitUser (or (author c) (void)) 'LatestCommitVerification (new-object 'Verification 'Verified #f 'Warning #f 'Reason "gpg.error.not_signed_commit"))
+    (put-statuses! rq id 'LatestCommitStatus 'LatestCommitStatuses)))
+;; what other programs said of commits (api-git.ss): each one's last word
+(def (status-object s) (new-object 'CommitStatus 'State (state-of s) 'Context (text (hash-ref s 'context)) 'Description (text (hash-ref s 'description)) 'TargetURL (text (hash-ref s 'target_url))))
+(def (statuses-said repo-id ids)            ; => (lambda (id) …) => (values the worst or (void), all)
+  (let (said (make-hash-table-string))
+    (when (pair? ids)
+      (for-each (lambda (s) (hash-update! said (hash-ref s 'sha) (lambda (l) (cons s (filter (lambda (x) (not (equal? (hash-ref x 'context_hash) (hash-ref s 'context_hash)))) l))) []))
+                (apply rows (string-append "SELECT * FROM commit_status WHERE repo_id = ? AND sha IN (" (joined (map (lambda (_) "?") ids) ", ") ") ORDER BY \"index\"") repo-id ids)))
+    (lambda (id) (let (l (reverse (hash-ref said id []))) (if (null? l) (values (void) []) (values (status-object (worst l)) (map status-object l)))))))
+(def (put-statuses! rq id worst-key all-key) ; of the page's repository
+  (let-values (((worst all) ((statuses-said (field (hash-ref (rq-data rq) 'Repository) 'ID []) [id]) id))) (put! rq worst-key worst all-key all)))
+;; of the last commits of pull requests in a list: by the pull request's number in the database
+(def (pull-statuses! rq issues)
+  (let* ((pulls (filter-map (lambda (i) (let (p (field i 'PullRequest [])) (and (object? p) p))) issues)) (last (go-map)) (all (go-map)))
+    (for-each
+     (lambda (base)
+       (when (value "SELECT id FROM commit_status WHERE repo_id = ? LIMIT 1" base)
+         (let* ((repo (row "SELECT * FROM repository WHERE id = ?" base)) (directory (and repo (repo-path repo)))
+                (heads (if repo (filter-map (lambda (p) (and (eqv? (field p 'BaseRepoID []) base) (let (id (commit-id directory (string-append "refs/pull/" (number->string (field p 'Index [])) "/head"))) (and id (cons (field p 'ID []) id))))) pulls) [])) (said (statuses-said base (map cdr heads))))
+           (for-each (lambda (h) (let-values (((w l) (said (cdr h)))) (when (pair? l) (hash-put! last (car h) w) (hash-put! all (car h) l)))) heads))))
+     (foldl (lambda (p l) (let (id (field p 'BaseRepoID [])) (if (memv id l) l (cons id l)))) [] pulls))
+    (put! rq 'CommitLastStatus last 'CommitStatuses all)))
 (def (author c) (let (u (row "SELECT u.* FROM user u JOIN email_address e ON e.uid = u.id WHERE e.lower_email = ? AND e.is_activated = 1" (string-downcase (commit-author-email c)))) (and u (user-object u))))
 (def (known-commit id c) (let (o (commit-object c)) (hash-put! (object-fields o) 'ID (new-object 'ObjectID 'String id 'IsZero #f)) o))
 

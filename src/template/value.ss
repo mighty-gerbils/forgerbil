@@ -201,7 +201,7 @@
                           (let (v (vector-ref given arg))
                             (case (if (and (void? v) (not (char=? verb #\v))) 'nothing verb)
                               ((nothing) (put (string-append "%!" (string verb) "(<nil>)")))
-                              ((#\d) (put (string-append (if (and plus? (number? v) (>= v 0)) "+" "") (go-text v))))
+                              ((#\d) (put (string-append (if (and plus? (number? v) (>= v 0)) "+" "") (go-text (let (n (if (object? v) (field v 'Number []) (void))) (if (number? n) n v))))))
                               ((#\f) (put (fixed v (or places 6))))
                               ((#\q) (put (go-quote (go-text v))))
                               ((#\x) (put (if (number? v) (number->string v 16) (hex-text (string->utf8 (go-text v))))))

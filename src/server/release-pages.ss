@@ -1,8 +1,8 @@
 ;;; release-pages.ss: the pages of tags and releases, their feeds, forms and buttons (routers/web/repo/release.go, web/feed/release.go).
 ;;; What happens to a release is in releases.ss.
 (import :std/error :std/io :std/net/http/server :std/string/misc :std/text/pregexp
-        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "protection" "multipart" "web" "page" "repo" "issues" "issue-view" "issue-write" "issue-forms" "code-write" "releases" "archives" (only-in "merges" identity) (only-in "pulls" ref-name? branch-commit))
-(export archive-page)
+        "../template/value" "settings" "locale" "helpers" "db" "files" "git" "model" "protection" "multipart" "web" "page" "repo" "issues" "issue-view" "issue-write" "issue-forms" "code-write" "releases" "archives" (only-in "merges" identity) (only-in "pulls" ref-name? branch-commit))
+(export archive-page feed-answer release-object listed-files)
 
 (def (releases-link repo) (string-append (repo-link repo) "/releases"))
 (def (writes? mode repo) (and (can? mode repo 4 2) #t))
@@ -23,13 +23,13 @@
     (apply new-object 'Release 'ID (of 'id) 'TagName (text (of 'tag_name)) 'Title (shown-title r) 'Sha1 (text (of 'sha1)) 'Target (text (of 'target)) 'IsTag (on? (of 'is_tag)) 'IsDraft (on? (of 'is_draft)) 'IsPrerelease (on? (of 'is_prerelease))
       'HideArchiveLinks (on? (of 'hide_archive_links)) 'CreatedUnix (of 'created_unix) 'OriginalAuthor (text (of 'original_author)) 'Publisher (user-object (or u ghost-row)) more)))
 (def (release-infos rq repo directory home rows*)
-  (let ((names (reference-names repo (rq-user rq) directory)) (counted (make-hash-table-string)) (default (text (hash-ref repo 'default_branch))))
+  (let ((names (reference-names repo (rq-user rq) directory)) (said (statuses-said (id-of repo) (filter (lambda (s) (not (string=? s ""))) (map (lambda (r) (text (hash-ref r 'sha1))) rows*)))) (counted (make-hash-table-string)) (default (text (hash-ref repo 'default_branch))))
     (def (commits-of branch) (or (hash-get counted branch) (let (n (let (id (branch-commit directory branch)) (and id (commit-count directory id)))) (when n (hash-put! counted branch n)) n)))
     (map (lambda (r)
            (let* ((target (text (hash-ref r 'target))) (branch (if (and (not (string=? target "")) (commits-of target)) target default)) (taken (lambda (type) (or (value "SELECT count FROM repo_archive_download_count WHERE repo_id = ? AND release_id = ? AND type = ?" (id-of repo) (id-of r) type) 0))))
-             (new-object 'ReleaseInfo 'CommitStatus (void) 'CommitStatuses []
+             (let-values (((worst all) (said (text (hash-ref r 'sha1))))) (new-object 'ReleaseInfo 'CommitStatus worst 'CommitStatuses all
                'Release (release-object r 'RenderedNote (marked (hash-ref r 'note) rq names) 'Attachments (listed-files repo r) 'ArchiveDownloadCount (new-object 'TagArchiveDownloadCount 'Zip (taken 1) 'TarGz (taken 2))
-                          'NumCommitsBehind (if (on? (hash-ref r 'is_draft)) 0 (- (or (commits-of branch) 0) (or (hash-ref r 'num_commits) 0))) 'TargetBehind (if (on? (hash-ref r 'is_draft)) "" branch)))))
+                          'NumCommitsBehind (if (on? (hash-ref r 'is_draft)) 0 (- (or (commits-of branch) 0) (or (hash-ref r 'num_commits) 0))) 'TargetBehind (if (on? (hash-ref r 'is_draft)) "" branch))))))
          rows*)))
 (def (find-releases repo keyword condition limit offset)  ; => (values rows how-many)
   (let* ((like (string-append "%" (pregexp-replace* "[\\\\%_]" (string-downcase keyword) "\\\\\\0") "%")) (any? (string=? keyword ""))
@@ -75,31 +75,40 @@
               (else (write-char (if (allowed? c) c #\xFFFD) out)))) s))))
 (def (allowed? c) (let (n (char->integer c)) (or (>= n 32) (memv n '(9 10 13)))))
 (def (cdata s) (string-append "<![CDATA[" (pregexp-replace* "\\]\\]>" (list->string (map (lambda (c) (if (and (allowed? c) (not (memv (char->integer c) '(#xFFFE #xFFFF)))) c #\xFFFD)) (string->list s))) "]]]]><![CDATA[>") "]]>"))
-(def (mail-time at)                         ; Wed, 23 Dec 2026 00:10:18 +0000
-  (let* ((s (rfc3339 at)) (month (string->number (substring s 5 7))))
-    (string-append (list-ref '("Thu" "Fri" "Sat" "Sun" "Mon" "Tue" "Wed") (modulo (quotient at 86400) 7)) ", " (substring s 8 10) " " (list-ref '("Jan" "Feb" "Mar" "Apr" "May" "Jun" "Jul" "Aug" "Sep" "Oct" "Nov" "Dec") (- month 1)) " " (substring s 0 4) " " (substring s 11 19) " +0000")))
-(def (feed-page rq repo directory releases? atom?)
-  (let* ((full (string-append (hash-ref repo 'owner_name) "/" (hash-ref repo 'name))) (base (string-append (app-url) (path-escape (hash-ref repo 'owner_name)) "/" (path-escape (hash-ref repo 'name)))) (title (tr-text (if releases? "repo.release.releases_for" "repo.release.tags_for") full)) (at (current-seconds))
-         (link (string-append base (if releases? "/releases" "/tags"))) (about (text (hash-ref repo 'description))) (names (reference-names repo (rq-user rq) directory))
-         (one (lambda (r)
-                (let* ((u (or (user-by-id (hash-ref r 'publisher_id)) ghost-row)) (title (if (on? (hash-ref r 'is_tag)) (hash-ref r 'tag_name) (text (hash-ref r 'title)))) (link (string-append base "/releases/tag/" (path-escape-segments (hash-ref r 'tag_name)))) (id (string-append (number->string (id-of r)) ": " link)) (note (go-text (marked (hash-ref r 'note) rq names))) (at (hash-ref r 'created_unix)))
+(def (mail-time at (zone "+0000"))          ; Wed, 23 Dec 2026 00:10:18 +0000
+  (let* ((at (+ at (let (m (pregexp-match "^([+-])(\\d\\d)(\\d\\d)$" zone)) (if m (* (if (string=? (cadr m) "-") -60 60) (+ (* 60 (string->number (caddr m))) (string->number (cadddr m)))) 0)))) (s (rfc3339 at)) (month (string->number (substring s 5 7))))
+    (string-append (list-ref '("Thu" "Fri" "Sat" "Sun" "Mon" "Tue" "Wed") (modulo (quotient at 86400) 7)) ", " (substring s 8 10) " " (list-ref '("Jan" "Feb" "Mar" "Apr" "May" "Jun" "Jul" "Aug" "Sep" "Oct" "Nov" "Dec") (- month 1)) " " (substring s 0 4) " " (substring s 11 19) " " zone)))
+;; items: #(title link words id time name email html zone); html and words may be ""; without a zone (minutes, "+0200") the id is marked as
+;; no address
+(def (feed-answer title link about items atom? note?: (note? #f)) ; note?: that its ids are no links is said, as Forgejo does of what people did
+  (let* ((at (current-seconds))
+         (one (lambda (i)
+                (let ((title (vector-ref i 0)) (link (vector-ref i 1)) (words (vector-ref i 2)) (id (vector-ref i 3)) (at (vector-ref i 4)) (name (vector-ref i 5)) (email (vector-ref i 6)) (note (vector-ref i 7)))
                   (if atom?
-                    ["  <entry>\n    <title>" (xml title) "</title>\n    <updated>" (rfc3339 at) "</updated>\n    <id>" (xml id) "</id>\n" (if (string=? note "") "" (string-append "    <content type=\"html\">" (xml note) "</content>\n")) "    <link href=\"" (xml link) "\" rel=\"alternate\"></link>\n    <author>\n      <name>" (xml (display-name u)) "</name>\n      <email>" (xml (cdr (identity u))) "</email>\n    </author>\n  </entry>\n"]
-                    ["    <item>\n      <title>" (xml title) "</title>\n      <link>" (xml link) "</link>\n      <description></description>\n" (if (string=? note "") "" (string-append "      <content:encoded>" (cdata note) "</content:encoded>\n")) "      <author>" (xml (display-name u)) "</author>\n      <guid>" (xml id) "</guid>\n      <pubDate>" (mail-time at) "</pubDate>\n    </item>\n"]))))
-         (items (apply append (map one (rows (string-append "SELECT * FROM release WHERE repo_id = ? AND is_draft = 0" (if releases? " AND is_tag = 0" "") " ORDER BY created_unix DESC, id DESC LIMIT ?") (id-of repo) feed-size)))))
+                    ["  <entry>\n    <title>" (xml title) "</title>\n    <updated>" (rfc3339 (if (> (vector-length i) 8) (make-moment at (vector-ref i 8)) at)) "</updated>\n    <id>" (xml id) "</id>\n" (if (string=? note "") "" (string-append "    <content type=\"html\">" (xml note) "</content>\n")) "    <link href=\"" (xml link) "\" rel=\"alternate\"></link>\n"
+                     (if (string=? words "") "" (string-append "    <summary type=\"html\">" (xml words) "</summary>\n")) "    <author>\n      <name>" (xml name) "</name>\n      <email>" (xml email) "</email>\n    </author>\n  </entry>\n"]
+                    ["    <item>\n      <title>" (xml title) "</title>\n      <link>" (xml link) "</link>\n      <description>" (xml words) "</description>\n" (if (string=? note "") "" (string-append "      <content:encoded>" (cdata note) "</content:encoded>\n")) "      <author>" (xml name) "</author>\n      <guid" (if note? " isPermaLink=\"false\"" "") ">" (xml id) "</guid>\n      <pubDate>" (if (> (vector-length i) 8) (mail-time at (vector-ref i 8)) (mail-time at)) "</pubDate>\n    </item>\n"])))))
     (make-answer 200 (list (cons "Content-Type" (if atom? "application/atom+xml;charset=utf-8" "application/rss+xml;charset=utf-8")) '("Cache-Control" . "max-age=0, private, must-revalidate") '("X-Content-Type-Options" . "nosniff"))
       (string->utf8
        (apply string-append "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
          (if atom?
-           (append ["<feed xmlns=\"http://www.w3.org/2005/Atom\">\n  <title>" (xml title) "</title>\n  <id>" (xml link) "</id>\n  <updated>" (rfc3339 at) "</updated>\n" (if (string=? about "") "" (string-append "  <subtitle>" (xml about) "</subtitle>\n")) "  <link href=\"" (xml link) "\"></link>\n"] items ["</feed>"])
-           (append ["<rss version=\"2.0\" xmlns:content=\"http://purl.org/rss/1.0/modules/content/\">\n  <channel>\n    <title>" (xml title) "</title>\n    <link>" (xml link) "</link>\n    <description>" (xml about) "</description>\n    <pubDate>" (mail-time at) "</pubDate>\n"] items ["  </channel>\n</rss>"])))))))
+           (append ["<feed xmlns=\"http://www.w3.org/2005/Atom\">\n  <title>" (xml title) "</title>\n  <id>" (xml link) "</id>\n  <updated>" (rfc3339 at) "</updated>\n" (if (string=? about "") "" (string-append "  <subtitle>" (xml about) "</subtitle>\n")) "  <link href=\"" (xml link) "\"></link>\n"] (apply append (map one items)) ["</feed>"])
+           (append ["<rss version=\"2.0\" xmlns:content=\"http://purl.org/rss/1.0/modules/content/\">\n  <channel>\n    <title>" (xml title) "</title>\n    <link>" (xml link) "</link>\n    <description>" (xml about) "</description>\n    <pubDate>" (mail-time at) "</pubDate>\n"] (apply append (map one items)) ["  </channel>\n</rss>"])))))))
+(def (feed-page rq repo directory releases? atom?)
+  (let* ((full (string-append (hash-ref repo 'owner_name) "/" (hash-ref repo 'name))) (base (string-append (app-url) (path-escape (hash-ref repo 'owner_name)) "/" (path-escape (hash-ref repo 'name)))) (names (reference-names repo (rq-user rq) directory)))
+    (feed-answer (tr-text (if releases? "repo.release.releases_for" "repo.release.tags_for") full) (string-append base (if releases? "/releases" "/tags")) (text (hash-ref repo 'description))
+      (map (lambda (r)
+             (let* ((u (or (user-by-id (hash-ref r 'publisher_id)) ghost-row)) (link (string-append base "/releases/tag/" (path-escape-segments (hash-ref r 'tag_name)))))
+               (vector (if (on? (hash-ref r 'is_tag)) (hash-ref r 'tag_name) (text (hash-ref r 'title))) link "" (string-append (number->string (id-of r)) ": " link) (hash-ref r 'created_unix) (display-name u) (cdr (identity u)) (go-text (marked (hash-ref r 'note) rq names)))))
+           (rows (string-append "SELECT * FROM release WHERE repo_id = ? AND is_draft = 0" (if releases? " AND is_tag = 0" "") " ORDER BY created_unix DESC, id DESC LIMIT ?") (id-of repo) feed-size))
+      atom?)))
 (def feed-size 30)
 
 ;;; The form for a new release and for one that is there
 
 (def (upload-here! rq repo)
   (let (link (string-append (releases-link repo) "/attachments"))
-    (put! rq 'IsAttachmentEnabled (setting-on? "attachment.ENABLED" #t) 'UploadUrl link 'UploadRemoveUrl (string-append link "/remove") 'UploadLinkUrl link 'UploadAccepts (pregexp-replace* "\\|" (setting "repository.release.ALLOWED_TYPES" "") ",")
+    (put! rq 'IsAttachmentEnabled (attachments-on?) 'UploadUrl link 'UploadRemoveUrl (string-append link "/remove") 'UploadLinkUrl link 'UploadAccepts (pregexp-replace* "\\|" (setting "repository.release.ALLOWED_TYPES" "") ",")
       'UploadMaxFiles (or (string->number (setting "attachment.MAX_FILES" "5")) 5) 'UploadMaxSize (or (string->number (setting "attachment.MAX_SIZE" "2048")) 2048))))
 (def (form-page rq repo mode directory edited . more) ; edited: the release's row, or #f for a new one
   (upload-here! rq repo)
@@ -121,7 +130,7 @@
 (def (ends form prefix) (filter-map (lambda (p) (and (string-prefix? prefix (car p)) (cons (substring (car p) (string-length prefix) (string-length (car p))) (text (cdr p))))) form))
 (def (file-changes form)
   (let* ((of (lambda (l key) (let (p (assoc key l)) (and p (cdr p))))) (names (ends form "attachment-new-name-")) (addresses (ends form "attachment-new-exturl-")) (new-names (ends form "attachment-edit-name-")) (new-addresses (ends form "attachment-edit-exturl-")))
-    (if (not (setting-on? "attachment.ENABLED" #t)) (make-changes [] [] [] [])
+    (if (not (attachments-on?)) (make-changes [] [] [] [])
       (make-changes (map (lambda (p) (text (cdr p))) (filter (lambda (p) (string=? (car p) "files")) form)) (filter-map (lambda (p) (and (string=? (cdr p) "true") (car p))) (ends form "attachment-del-"))
         (map (lambda (p) [(car p) (cdr p) (of new-addresses (car p))]) new-names)
         (filter (lambda (l) (not (and (string=? (car l) "") (string=? (cadr l) "")))) (append (map (lambda (p) [(cdr p) (or (of addresses (car p)) "")]) names) (filter-map (lambda (p) (and (not (of names (car p))) ["" (cdr p)])) addresses)))))))
@@ -130,13 +139,13 @@
   (or (ormap (lambda (l) (and (not (web-address? (cadr l))) (safe-text (tr "repo.release.invalid_external_url" (cadr l))))) (changes-outside ch))
       (ormap (lambda (l) (and (caddr l) (not (web-address? (caddr l))) (safe-text (tr "repo.release.invalid_external_url" (caddr l))))) (changes-renamed ch))
       (ormap (lambda (l) (and (string=? (string-trim (car l)) "") (string-append (tr-text "repo.release.asset_name") (tr-text "form.require_error")))) (changes-outside ch))
-      (ormap (lambda (l) (and (not (file-allowed? (cadr l))) (tr-text "repo.release.type_attachment"))) (changes-renamed ch))))
+      (ormap (lambda (l) (and (not (file-allowed? (types-for-releases) (cadr l) #f)) (tr-text "repo.release.type_attachment"))) (changes-renamed ch))))
 ;; only an upload of one's own that belongs to nothing yet can be taken in, only a file of this release renamed or removed
 (def (change-files! u repo r ch)
-  (for-each (lambda (uuid) (when (uuid? uuid) (run! "UPDATE attachment SET release_id = ? WHERE uuid = ? AND repo_id = ? AND uploader_id = ? AND release_id = 0 AND issue_id = 0 AND comment_id = 0" (id-of r) uuid (id-of repo) (id-of u)))) (changes-uploaded ch))
+  (for-each (lambda (uuid) (when (uuid? uuid) (run! "UPDATE attachment SET release_id = ? WHERE uuid = ? AND repo_id = ? AND uploader_id = ? AND release_id = 0 AND coalesce(issue_id, 0) = 0 AND coalesce(comment_id, 0) = 0" (id-of r) uuid (id-of repo) (id-of u)))) (changes-uploaded ch))
   (for-each (lambda (l) (add-file! u repo r (car l) #f (cadr l))) (changes-outside ch))
   (let (own (lambda (uuid) (and (uuid? uuid) (row "SELECT * FROM attachment WHERE uuid = ? AND release_id = ?" uuid (id-of r)))))
-    (for-each (lambda (l) (let (a (own (car l))) (when a (run! "UPDATE attachment SET name = ?, external_url = ? WHERE id = ?" (if (string=? (string-trim (cadr l)) "") (hash-ref a 'name) (cadr l)) (let (old (text (hash-ref a 'external_url))) (if (or (string=? old "") (not (caddr l))) old (caddr l))) (id-of a))))) (changes-renamed ch))
+    (for-each (lambda (l) (let (a (own (car l))) (when a (run! "UPDATE attachment SET name = ?, external_url = ? WHERE id = ?" (if (string=? (string-trim (cadr l)) "") (hash-ref a 'name) (short-name (cadr l))) (let (old (text (hash-ref a 'external_url))) (if (or (string=? old "") (not (caddr l))) old (caddr l))) (id-of a))))) (changes-renamed ch))
     (for-each (lambda (uuid) (let (a (own uuid)) (when a (run! "DELETE FROM attachment WHERE id = ?" (id-of a)) (drop-file! a)))) (changes-removed ch))))
 
 (def (new-release! rq u repo mode directory form)
@@ -191,11 +200,11 @@
 
 ;;; Uploads: one file each, kept until a form names it
 
-(define-raw-form! "releases/attachments"
+(def (upload-form may? types)
   (lambda (rq u repo mode)
     (let (boundary (multipart-boundary (or (header rq "Content-Type") "")))
       (cond
-       ((not (writes? mode repo)) (not-found rq)) ((not (setting-on? "attachment.ENABLED" #t)) (plain 404 "attachment is not enabled\n")) ((not boundary) (plain 400 "This has to be a form with a file.\n"))
+       ((not (may? mode repo)) (not-found rq)) ((not (attachments-on?)) (plain 404 "attachment is not enabled\n")) ((not boundary) (plain 400 "This has to be a form with a file.\n"))
        (else
         (let ((name #f) (kept #f) (done? #f))
           (unwind-protect
@@ -204,11 +213,16 @@
                                        (with-catch (lambda (e) (raise (if (broken-form? e) (plain 400 (string-append "This form can't be read: " (broken-form-why e) "\n")) e)))
                                          (lambda () (multipart-for-each req.body boundary (lambda (p) (and (not name) (string=? (part-name p) "file") (part-file-name p) (begin (set! name (base-name (part-file-name p))) take))) most: 20))))))
               (cond
-               ((not kept) (plain 413 "This file is too large.\n")) ((or (not name) (string=? name "") (not (no-nul? name))) (plain 400 "There is no file in this form.\n")) ((not (file-allowed? name)) (plain 400 "This file's type is not allowed here.\n"))
+               ((not kept) (plain 413 "This file is too large.\n")) ((or (not name) (string=? name "") (not (no-nul? name))) (plain 400 "There is no file in this form.\n")) ((not (file-allowed? (types) name (car kept))) (plain 400 "This file extension or type is not allowed to be uploaded.\n"))
                (else (let (a (add-file! u repo #f name kept "")) (set! done? #t) (json-answer 200 (go-map 'uuid (hash-ref a 'uuid)))))))
             (when (and kept (not done?)) (delete-file (file-path (car kept)))))))))))
+(def (reads-issues? mode repo) (or (can? mode repo 2 1) (can? mode repo 3 1)))
+(define-raw-form! "releases/attachments" (upload-form writes? types-for-releases))
+(define-raw-form! "issues/attachments" (upload-form reads-issues? types-for-issues))
+(define-raw-form! "pulls/attachments" (upload-form reads-issues? types-for-issues))
+(define-single! "attachments/remove" (lambda (rq u repo o mode directory form) (if (reads-issues? mode repo) (upload-dropped! rq u repo form) (not-found rq))))
 (def (upload-dropped! rq u repo form)
-  (let (a (let (uuid (form-value form "file")) (and (uuid? uuid) (row "SELECT * FROM attachment WHERE uuid = ? AND repo_id = ? AND issue_id = 0 AND comment_id = 0" uuid (id-of repo)))))
+  (let (a (let (uuid (form-value form "file")) (and (uuid? uuid) (row "SELECT * FROM attachment WHERE uuid = ? AND repo_id = ? AND coalesce(issue_id, 0) = 0 AND coalesce(comment_id, 0) = 0" uuid (id-of repo)))))
     (cond ((not a) (plain 400 "There is no such file.\n")) ((not (eqv? (hash-ref a 'uploader_id) (id-of u))) (forbidden))
           (else (run! "DELETE FROM attachment WHERE id = ?" (id-of a)) (drop-file! a) (json-answer 200 (go-map 'uuid (hash-ref a 'uuid)))))))
 

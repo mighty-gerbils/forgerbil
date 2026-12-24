@@ -150,9 +150,14 @@
 
 (def routes [])                             ; (method names scopes handler), the first that fits
 (def (define-api! method pattern scopes handler) (set! routes (append routes [[method (string-split pattern #\/) scopes handler]])))
+;; one that others would fit too
+(def (define-api-before! method pattern scopes handler) (set! routes (cons [method (string-split pattern #\/) scopes handler] routes)))
+;; one that would take what others are for: tried after all of them
+(def last-routes [])
+(def (define-api-last! method pattern scopes handler) (set! last-routes (append last-routes [[method (string-split pattern #\/) scopes handler]])))
 ;; an address below repos/:/: : the handler is given the call and the names after the repository's
-(def (define-repo-api! pattern scopes unit handler)
-  (define-api! "GET" (if (string=? pattern "") "repos/:/:" (string-append "repos/:/:/" pattern)) scopes
+(def (define-repo-api! pattern scopes unit handler last?: (last? #f))
+  ((if last? define-api-last! define-api!) "GET" (if (string=? pattern "") "repos/:/:" (string-append "repos/:/:/" pattern)) scopes
     (lambda (c owner name . rest) (enter-repo! c owner name) (when unit (reader! c unit)) (apply handler c rest))))
 
 ;; the same for an address that changes something: somebody signed in, a token that reaches that far, a repository that isn't
@@ -173,13 +178,20 @@
           (else (and (string=? (car p) (car n)) (loop (cdr p) (cdr n) out))))))
 (def (api rq names)
   (let* ((names (if (and (pair? names) (string=? (last names) "")) (reverse (cdr (reverse names))) names)) (method (if (equal? (rq-method rq) "HEAD") "GET" (rq-method rq)))
-         (found (ormap (lambda (r) (let (m (fits (cadr r) names)) (and m (cons r m)))) (filter (lambda (r) (string=? (car r) method)) routes))) (c (who-asks rq)))
+         (found (ormap (lambda (r) (let (m (fits (cadr r) names)) (and m (cons r m)))) (filter (lambda (r) (string=? (car r) method)) (append routes last-routes)))) (c (who-asks rq)))
     (check-account! c) (sudo! c)
     (cond
      ((not (andmap no-nul? (append names (map (lambda (p) (or (cdr p) "")) (rq-query rq))))) (api-error 404 "There is nothing by such a name."))
      (found (check-scopes! c (caddr (car found)))
             (let (a (apply (cadddr (car found)) c (cdr found))) (make-answer (answer-status a) (append (call-headers c) (answer-headers a)) (answer-body a))))
      (else (api-error 404 "There is nothing at this address of the API, or it is not ported yet.")))))
+
+;; the same answers for the pages' own scripts, which ask at another address: names are those of the API, who asks is who has the session.
+;; Only for what is read: a page of another site could send the cookie along
+(def (api-for-page rq names)
+  (let* ((c (make-call rq (rq-user rq) #f 'all #f #f #f 0 [])) (found (ormap (lambda (r) (let (m (fits (cadr r) names)) (and m (cons r m)))) (filter (lambda (r) (string=? (car r) "GET")) (append routes last-routes))))
+         (a (with-catch (lambda (e) (if (answer? e) e (raise e))) (lambda () (apply (cadddr (car found)) c (cdr found))))))
+    (make-answer (answer-status a) (append (call-headers c) (answer-headers a)) (answer-body a))))
 
 ;;; What a change is asked with: JSON. Names in any case, as Go reads them; null is the same as nothing.
 
@@ -222,8 +234,8 @@
 (def (asked-number c name) (let (s (asked c name)) (if (pregexp-match "^[0-9]{1,15}$" s) (string->number s) 0)))
 (def (said-yes? s) (and (member (string-downcase s) '("1" "t" "true" "on" "yes")) #t))
 (def (asked? c name default) (let (s (asked c name)) (if (string=? s "") default (said-yes? s))))
-(def (page-size c)
-  (let (n (asked-number c "limit")) (if (zero? n) (string->number (setting "api.DEFAULT_PAGING_NUM" "30")) (min n (string->number (setting "api.MAX_RESPONSE_ITEMS" "50"))))))
+(def (page-size c)                        ; the search over all repositories has the pages' size
+  (let (n (asked-number c "limit")) (if (zero? n) (string->number (if (using (req (rq-raw (call-rq c)) : Request) (string-suffix? "/repos/issues/search" req.url.path)) (setting "ui.ISSUE_PAGING_NUM" "20") (setting "api.DEFAULT_PAGING_NUM" "30"))) (min n (string->number (setting "api.MAX_RESPONSE_ITEMS" "50"))))))
 (def (page-at c) (max 1 (asked-number c "page")))
 (def (whole-number s) (if (pregexp-match "^[0-9]{1,15}$" s) (string->number s) 0))
 (def (header! c name value) (set! (call-headers c) (append (call-headers c) [(cons name value)])))

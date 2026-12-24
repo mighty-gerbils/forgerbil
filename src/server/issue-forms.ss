@@ -1,7 +1,7 @@
 ;;; issue-forms.ss: the forms and buttons of issues and pull requests, labels and milestones (routers/web/repo/issue*.go,
 ;;; milestone.go). A handler checks who asks, then changes everything in one transaction.
 (import :std/net/http/server :std/string/misc :std/text/pregexp :std/encoding/json
-        "../template/value" "../template/render" "settings" "locale" "helpers" "db" "events" "model" "git" "web" "repo" "markup" "issues" "issue-view" "issue-write")
+        "../template/value" "../template/render" "settings" "locale" "helpers" "db" "files" "events" "model" "git" "web" "repo" "markup" "issues" "issue-view" "issue-write")
 (export #t)
 
 ;;; Answers of the kind the pages' scripts expect
@@ -39,14 +39,17 @@
 (def (mine? u i) (eqv? (id-of u) (hash-ref i 'poster_id)))
 (def (link-to-issue repo i) (issue-link repo (hash-ref i 'index) (pull? i)))
 
+(def (sent-files form) (if (attachments-on?) (uploads-in form "files") []))
+;; after a text was changed; ignore_attachments: only that was meant, a box ticked say
+(def (changed-files! u repo i comment form) (unless (yes? (form-value form "ignore_attachments")) (keep-only! (id-of u) (id-of repo) (id-of i) comment (uploads-in form "files[]"))))
 (define-action! "comments"
   (lambda (rq u repo o mode directory i form rest)
-    (let ((content (form-value form "content")) (status (form-value form "status")) (link (link-to-issue repo i)))
+    (let ((content (form-value form "content")) (files (sent-files form)) (status (form-value form "status")) (link (link-to-issue repo i)))
       (cond
        ((and (on? (hash-ref i 'is_locked)) (not (write? mode repo i)) (not (on? (hash-ref u 'is_admin)))) (json-error "repo.issues.comment_on_locked"))
-       ((and (not (string=? content "")) (blocked-here? u repo i)) (json-error "repo.comment.blocked_by_user"))
+       ((and (or (not (string=? content "")) (pair? files)) (blocked-here? u repo i)) (json-error "repo.comment.blocked_by_user"))
        (else
-        (let* ((id (and (not (string=? content "")) (comment! u repo i content))) (done (if id (string-append link "#issuecomment-" (number->string id)) link))
+        (let* ((id (and (or (not (string=? content "")) (pair? files)) (comment! u repo i content files: files))) (done (if id (string-append link "#issuecomment-" (number->string id)) link))
                (merged? (and (pull? i) (on? (value "SELECT has_merged FROM pull_request WHERE issue_id = ?" (id-of i))))))
           (if (or (not (member status '("close" "reopen"))) merged? (not (or (write? mode repo i) (mine? u i)))) (go-to done)
             (let* ((close? (string=? status "close")) (ready (if (and (pull? i) (not close?) (closed? i)) ((reopen-pull) u repo i directory) #t)))
@@ -71,7 +74,7 @@
   (lambda (rq u repo o mode directory i form rest)
     (cond ((not (or (mine? u i) (write? mode repo i))) (forbidden))
           ((reported? 3 (id-of i)) (plain 501 "This issue was reported; changing it is not ported yet.\n"))
-          ((rewrite! u repo i (form-value form "content") (whole (form-value form "content_version"))) => (lambda (i) (text-answer rq (text (hash-ref i 'content)) (hash-ref i 'content_version) (attachments-of (id-of i) 0))))
+          ((rewrite! u repo i (form-value form "content") (whole (form-value form "content_version"))) => (lambda (i) (changed-files! u repo i 0 form) (text-answer rq (text (hash-ref i 'content)) (hash-ref i 'content_version) (attachments-of (id-of i) 0))))
           (else (json-error (if (pull? i) "repo.pulls.edit.already_changed" "repo.issues.edit.already_changed"))))))
 
 (define-action! "deadline"
@@ -106,8 +109,7 @@
     (cond ((not (at-least? mode 3)) (not-found rq)) ((or (reported? 3 (id-of i)) (value "SELECT r.id FROM abuse_report r JOIN comment c ON c.id = r.content_id WHERE r.content_type = 4 AND c.issue_id = ? LIMIT 1" (id-of i))) (plain 501 "This issue was reported; deleting it is not ported yet.\n"))
           (else
            (when (> (pinned i) 0) (after-pin! i "- 1" (pinned i)))
-           (if (delete-issue! i) (begin ((after-delete) directory i) (redirect (string-append (repo-link repo) (if (pull? i) "/pulls" "/issues"))))
-             (plain 501 "This issue has files; deleting them is not ported yet.\n"))))))
+           (delete-issue! i) ((after-delete) directory i) (redirect (string-append (repo-link repo) (if (pull? i) "/pulls" "/issues")))))))
 
 (def (reaction-blocked? u i comment)
   (blocked? u (hash-ref i 'poster_id) (value "SELECT owner_id FROM repository WHERE id = ?" (hash-ref i 'repo_id)) (if (> comment 0) (value "SELECT poster_id FROM comment WHERE id = ?" comment) (hash-ref i 'poster_id))))
@@ -184,8 +186,8 @@
      ((reported? 4 (id-of c)) (plain 501 "This comment was reported; changing it is not ported yet.\n"))
      ((null? (cdr rest))
       (let (new (rewrite-comment! u repo i c (form-value form "content") (whole (form-value form "content_version"))))
-        (if new (text-answer rq (text (hash-ref new 'content)) (hash-ref new 'content_version) (attachments-of (id-of i) (id-of c))) (json-error "repo.comments.edit.already_changed"))))
-     ((equal? (cdr rest) '("delete")) (if (value "SELECT id FROM attachment WHERE comment_id = ? LIMIT 1" (id-of c)) (plain 501 "This comment has files; deleting them is not ported yet.\n") (begin (delete-comment! u repo c) (make-answer 200 [] (u8vector)))))
+        (if new (begin (changed-files! u repo i (id-of c) form) (text-answer rq (text (hash-ref new 'content)) (hash-ref new 'content_version) (attachments-of (id-of i) (id-of c)))) (json-error "repo.comments.edit.already_changed"))))
+     ((equal? (cdr rest) '("delete")) (delete-comment! u repo c) (make-answer 200 [] (u8vector)))
      (else (not-found rq)))))
 
 ;;; A new issue
@@ -206,7 +208,7 @@
        ((pair? rest) (not-found rq))
        (else
         (put! rq 'Title (tr-text "repo.issues.new") 'PageIsIssueList #t 'NewIssueChooseTemplate #f 'PullRequestWorkInProgressPrefixes (map string-trim (string-split (setting "repository.pull-request.WORK_IN_PROGRESS_PREFIXES" "WIP:,[WIP]") #\,)) 'TitleQuery (query rq "title") 'BodyQuery (query rq "body")
-          'IsProjectsEnabled (can? mode repo 8 1) 'IsOwnerProjectsEnabled #t 'HasIssuesOrPullsWritePermission (can? mode repo 2 2) 'Tags (map (cut hash-ref <> 'tag_name) (rows "SELECT tag_name FROM release WHERE repo_id = ? AND sha1 <> '' ORDER BY created_unix DESC" (id-of repo))))
+          'IsProjectsEnabled (can? mode repo 8 1) 'IsOwnerProjectsEnabled #t 'HasIssuesOrPullsWritePermission (can? mode repo 2 2) 'Tags (map (cut hash-ref <> 'tag_name) (rows "SELECT tag_name FROM release WHERE repo_id = ? AND sha1 <> '' ORDER BY created_unix DESC, id DESC" (id-of repo))))
         (when m (put! rq 'milestone_id (id-of m) 'Milestone (milestone-object (row "SELECT * FROM milestone WHERE id = ?" (id-of m)) (repo-link repo))))
         (upload-context! rq (repo-link repo)) (choices! rq u repo o mode directory refs #f [])
         (page rq 200 "repo/issue/new"))))))
@@ -216,7 +218,7 @@
      ((not (can? mode repo 2 1)) (not-found rq)) ((blank-text? title) (json-error "repo.issues.new.title_empty")) ((longer? title 255) (json-answer 400 (go-map 'errorMessage (string-append "form.Title" (tr-text "form.max_size_error" "255")) 'renderFormat "text")))
      ((not (andmap (cut assignable? repo <>) assignees)) (plain 400 "This user can't be assigned.\n")) ((blocked? u (hash-ref repo 'owner_id)) (json-error "repo.issues.blocked_by_user"))
      ((> (whole (form-value form "project_id")) 0) (plain 501 "Projects are not ported yet.\n"))
-     (else (let (i (new-issue! u repo title (form-value form "content") milestone (chosen "label_ids") assignees (let (ref (form-value form "ref")) (if (and write? (pregexp-match "^refs/(?:heads|tags)/[^\\s]{1,200}$" ref)) ref ""))))
+     (else (let (i (new-issue! u repo title (form-value form "content") milestone (chosen "label_ids") assignees (let (ref (form-value form "ref")) (if (and write? (pregexp-match "^refs/(?:heads|tags)/[^\\s]{1,200}$" ref)) ref "")) files: (sent-files form)))
              (announce-issue! u repo i) (go-to (link-to-issue repo i)))))))
 
 ;;; Where a form goes
@@ -230,7 +232,7 @@
 (def (repo-form rq owner-name repo-name rest)
   (with-repo rq owner-name repo-name
     (lambda (owner repo mode)
-      (let ((u (rq-user rq)) (handler (and (pair? rest) (hash-get forms (car rest)))))
+      (let ((u (rq-user rq)) (handler (and (pair? rest) (or (hash-get forms (car rest)) (hash-get raw-forms (joined rest "/"))))))
         (cond
          ((not handler) (not-found rq)) ((not u) (redirect "/user/login")) ((and (on? (hash-ref repo 'is_archived)) (not (member (car rest) '("settings" "action")))) (not-found rq)) ; those two look at it themselves
          ((hash-get raw-forms (joined rest "/")) => (lambda (handler) (handler rq u repo mode)))
@@ -248,6 +250,7 @@
      ((equal? rest '("move_pin"))
       (let (i (issue-by-id (whole (go-text (form-value form "id"))))) (if (and i (at-least? mode 3) (eqv? (hash-ref i 'repo_id) (id-of repo))) (begin (in-transaction (lambda () (move-pin! i (whole (go-text (form-value form "position")))))) (make-answer 204 [] (u8vector))) (not-found rq))))
      ((and (not at-pulls?) (null? (cdr rest)) (hash-get singles (car rest))) => (lambda (handler) (handler rq u repo o mode directory form)))
+     ((equal? rest '("attachments" "remove")) ((hash-get singles "attachments/remove") rq u repo o mode directory form))
      ((and (null? (cdr rest)) (hash-get batches (car rest)))
       => (lambda (handler) (let (issues (named-issues repo mode form)) (if (and issues (writable? mode repo issues)) (in-transaction (lambda () (handler rq u repo o mode directory issues form))) (not-found rq)))))
      ((and (pair? (cdr rest)) (pregexp-match "^[1-9][0-9]{0,14}$" (car rest)) (hash-get actions (cadr rest)))
@@ -265,6 +268,8 @@
 (define-form! "markup"                      ; the Preview tab
   (lambda (rq u repo o mode directory rest form)
     (let ((s (form-value form "text")) (mode (form-value form "mode")))
-      (cond ((pair? rest) (not-found rq)) ((member mode '("comment" "gfm" "markdown" "")) (html-answer (go-text (marked s rq (and (string=? mode "comment") (reference-names repo u directory)))))) (else (plain 501 "Previews of files are not ported yet.\n"))))))
+      (cond ((pair? rest) (not-found rq)) ((member mode '("comment" "gfm" "markdown" "")) (html-answer (go-text (marked s rq (and (string=? mode "comment") (reference-names repo u directory)))))) ((not (string=? mode "file")) (plain 422 (string-append "Unknown mode: " mode "\n"))) ((string=? s "") (html-answer ""))
+            ((not (string=? (markup-type (form-value form "file_path")) "markdown")) (plain 422 (string-append "Unsupported render extension: " (form-value form "file_path") "\n")))
+            (else (html-answer (go-text (let* ((path (form-value form "file_path")) (cut (string-rindex path #\/))) (or (markdown->html s (make-links (repo-link repo) (form-value form "branch_path") (if cut (substring path 0 cut) "") #t) (reference-names repo u directory)) (html-text s))))))))))
 
 (define-helper! "ExecuteTemplate" (lambda (ctx name data) (html (render templates name data ctx))))

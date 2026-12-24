@@ -38,9 +38,11 @@ def one(w, folder, r):                       # what it says, a line for each fie
     head = {k: "signed" if "ignature" in k and v else "id" if k.endswith("Delivery") else v for k, v in sorted((q.get("headers") or {}).items())}
     return [f"{r['event_type']} succeeded {r['is_succeed']} status {a.get('status')} {re.sub('[?/](payload=|txn)?[^?/]{40,}', '/…', q.get('url', 'nothing asked'))} {q.get('http_method')}", *lines(even(w, folder, head), "header"), *lines(even(w, folder, parsed(body)))] + (["payload" + x for x in lines(even(w, folder, parsed(r["payload_content"])))] if r["hook_id"] == 900 else [])
 def stale(l):                                # another milestone is chosen, labels are cleared: Forgejo still names what was there before
+    l = [x for x in l if not re.match(r"(payload)?\.(issue|comment)\.assets\b", x)]   # files: Forgejo names those of an issue as they were, or only the one just added, and none of a comment's; we those there are
     if "_milestone " in l[0]: return [x.replace("First release", "Long done") for x in l if not re.match(r"(payload)?\.(issue|pull_request)\.milestone\b", x)]
     if "_label " in l[0] and any("label_cleared" in x or "abels cleared" in x for x in l): return [x for x in l if not re.match(r"(payload)?\.(issue|pull_request)\.labels\b|\.body\.3\b", x)]
     if '.action: "synchronized"' in l: return [x for x in l if not re.match(r"(payload)?\.pull_request\.(additions|deletions|changed_files|merge_base)\b", x)]   # it is told before it looks again
+    if '.action: "edited"' in l and l[0].startswith("issues "): return [x for x in l if not re.match(r"(payload)?\.repository\.permissions\.", x)]   # files changed by the API: likewise
     if '.action: "reviewed"' in l: return [x for x in l if not re.match(r"(payload)?\.repository\.permissions\.", x)]          # by the API with a visitor's rights
     return [x for x in l if ".changes.ref.from" not in x]    # another branch to merge into: Forgejo says the new one for the old one
 def kind_of(r): return KINDS[r["hook_id"] - 900][0] if r["hook_id"] - 900 < len(KINDS) else "copied"

@@ -1,6 +1,6 @@
 ;;; events.ss: what has happened, told to whoever listens (webhooks.ss does): services/notify of Forgejo. What changes something
 ;;; says so here, inside its transaction, so that what is made of it stays or goes with the change.
-(export tell! listen!)
+(export tell! listen! post! on-post!)
 
 (def listener #f)
 (def (listen! f) (set! listener f))
@@ -10,3 +10,10 @@
 ;; (tell! u repo 'create ref id), 'delete ref, 'push ref old new commits head compare (ids or #f; commits as git has them)
 ;; (tell! u repo 'repository "created"), 'fork new-repo, 'release row "published"
 (def (tell! u repo kind . more) (when listener (listener u repo kind more)))
+
+;; What people get mails about (letters.ss), told apart from the above, for Forgejo's mails follow rules of their own. what: an issue's row,
+;; with kind new, comment, close, reopen, merge, review, dismissed, ready, push, assigned, asked or mentioned; a release's (release), or a user's (offer, collaborator)
+;; named: ids of who is mentioned, or whom it is for; commit: what closed it, in: the repository that has it
+(def poster #f)
+(def (on-post! f) (set! poster f))
+(def (post! u repo what kind (comment 0) (named []) commit: (commit "") in: (where #f)) (when poster (poster u repo what kind comment named commit where)))

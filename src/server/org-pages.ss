@@ -5,7 +5,8 @@
         (only-in "pulls" ref-name?) "../template/value" "settings" "locale" "helpers" "db" "git" "model" "web" "page" "markup" "language" "activity" "orgs" (only-in "repo" text? lines-of) (only-in "accounts" words site? site-schemes)
         (only-in "issues" set-field! label-object like unique append-map*) (only-in "issue-write" insert! id-of) (only-in "issue-forms" go-to json-answer whole yes? longer? sign-in-first) (only-in "issue-sets" fault colour-of change-label! delete-label! label-sets label-set)
         (only-in "settings-pages" try-to told sent-on wrong!) "hook-pages" (only-in "api" make-call found-page) (only-in "api-orgs" team-json) (only-in "api-objects" null))
-(export org-object team-object units-shown org-home org-follow org-page create-org-page may-create-orgs?)
+(export filters! list-params repos-found! usual-order orders order-asked show-profile! marked-text page-number size-of following?
+        ctx-row ctx-teams with-org with-team org-object team-object units-shown org-home org-follow org-page create-org-page may-create-orgs?)
 
 ;;; Which organisation, and who asks
 
@@ -80,7 +81,7 @@
   '(("newest" . "created_unix DESC") ("oldest" . "created_unix") ("recentupdate" . "updated_unix DESC") ("leastupdate" . "updated_unix") ("reversealphabetically" . "owner_name DESC, name DESC") ("alphabetically" . "owner_name, name") ("reversesize" . "size DESC") ("size" . "size")
     ("reversegitsize" . "git_size DESC") ("gitsize" . "git_size") ("reverselfssize" . "lfs_size DESC") ("lfssize" . "lfs_size") ("moststars" . "num_stars DESC") ("feweststars" . "num_stars") ("mostforks" . "num_forks DESC") ("fewestforks" . "num_forks")))
 (def (order-asked rq default) (let (s (query rq "sort")) (if (assoc s orders) s default)))
-(def (order-by sort) (string-append (cdr (or (assoc sort orders) (car orders))) ", id"))
+(def (order-by sort) (let (order (cdr (or (assoc sort orders) (car orders)))) (string-append order (if (string-suffix? "_unix DESC" order) ", id DESC" ", id"))))
 (def (asked-flag rq name)                   ; => #t, #f or none, as an object of Go's kind
   (let (s (query rq name)) (if (string=? s "") (values 'none (new-object 'OptionalBool 'ValueOrZeroValue #f 'ValueOrDefault (lambda (d) d))) (let (v (or (yes? s) (string=? (string-downcase s) "on"))) (values v (new-object 'OptionalBool 'ValueOrZeroValue v 'ValueOrDefault (lambda (d) v)))))))
 (def flags '(("archived" IsArchived "is_archived") ("fork" IsFork "is_fork") ("mirror" IsMirror "is_mirror") ("template" IsTemplate "is_template") ("private" IsPrivate "is_private")))
@@ -95,28 +96,39 @@
   (let ((x (repo-object r owner [])) (language (value "SELECT language FROM language_stat WHERE repo_id = ? AND is_primary = 1" (id-of r))) (size (lambda (k) (or (hash-ref r k) 0))))
     (set-field! x 'Topics (repo-topic-names r)) (set-field! x 'PrimaryLanguage (if language (new-object 'LanguageStat 'Language language 'Color (color language)) (void))) (set-field! x 'GitSize (size 'git_size)) (set-field! x 'LFSSize (size 'lfs_size)) (set-field! x 'UpdatedUnix (hash-ref r 'updated_unix)) x))
 (def (repo-topic-names r) (map (cut hash-ref <> 'name) (rows "SELECT topic.name AS name FROM topic JOIN repo_topic ON repo_topic.topic_id = topic.id WHERE repo_topic.repo_id = ? ORDER BY topic.name" (id-of r))))
+;; what a list of repositories is asked for: put where its page looks for it, => (values words language flags), flags: ((name column on?) …)
+(def (filters! rq sort)
+  (let ((q (string-trim (query rq "q"))) (language (string-trim (query rq "language"))))
+    (put! rq 'SortType sort 'Keyword q 'Language language)
+    (values q language (filter-map (lambda (f) (let-values (((v object) (asked-flag rq (car f)))) (put! rq (cadr f) object) (and (not (eq? v 'none)) [(car f) (caddr f) v]))) flags))))
+(def (list-params sort q more set) (joined (append [(string-append "sort=" (query-escape sort)) (string-append "q=" (query-escape q))] more (map (lambda (f) (string-append (car f) "=" (if (caddr f) "true" "false"))) set)) "&"))
+;; those that me may read, with what is wanted: ((condition value …) …). => how many
+(def (repos-found! rq me wanted sort q language set size at (topic? #f))
+  (let-values (((seen values*) (readable-condition me)))
+    (let* ((wanted (append wanted [(cons (string-append "(" seen ")") values*)] (map (lambda (f) [(string-append (cadr f) (if (caddr f) " = 1" " = 0"))]) set)
+                           (if (string=? language "") [] [["id IN (SELECT repo_id FROM language_stat WHERE language = ? AND is_primary = 1)" language]])
+                           (if (string=? q "") []
+                             [(append-conditions (map (lambda (word) (if topic? ["id IN (SELECT rt.repo_id FROM repo_topic rt JOIN topic t ON t.id = rt.topic_id WHERE t.name = ?)" (string-downcase word)] (word-condition word q))) (string-split q #\,)))])))
+           (condition (string-append " FROM repository WHERE " (joined (map car wanted) " AND "))) (given (append-map* cdr wanted)) (total (apply value (string-append "SELECT count(*)" condition) given)) (owners (make-hash-table)))
+      (put! rq 'Total total 'Repos (map (lambda (r) (listed-repo r (kept! owners (hash-ref r 'owner_id) (lambda () (user-by-id (hash-ref r 'owner_id))))))
+                                        (apply rows (string-append "SELECT *" condition " ORDER BY " (order-by sort) " LIMIT ? OFFSET ?") (append given [size (* size (- at 1))]))))
+      total)))
+(def (usual-order) (setting "ui.EXPLORE_PAGING_DEFAULT_SORT" "recentupdate"))
 (def (org-home rq name)
   (with-org rq name 'anyone
     (lambda (o)
-      (let* ((r (ctx-row o)) (id (id-of r)) (x (assign-org! rq o)) (sort (order-asked rq (setting "ui.EXPLORE_PAGING_DEFAULT_SORT" "recentupdate"))) (q (string-trim (query rq "q"))) (language (string-trim (query rq "language"))) (size (size-of "ui.user.REPO_PAGING_NUM" "15")) (at (page-number rq))
-             (set (filter-map (lambda (f) (let-values (((v object) (asked-flag rq (car f)))) (put! rq (cadr f) object) (and (not (eq? v 'none)) [(car f) (caddr f) v]))) flags)))
-        (let-values (((seen values*) (readable-condition (ctx-me o))))
-          (let* ((wanted (append [["owner_id = ?" id] (cons (string-append "(" seen ")") values*)]
-                                 (map (lambda (f) [(string-append (cadr f) (if (caddr f) " = 1" " = 0"))]) set)
-                                 (if (string=? language "") [] [["id IN (SELECT repo_id FROM language_stat WHERE language = ? AND is_primary = 1)" language]])
-                                 (if (string=? q "") [] [(append-conditions (map (cut word-condition <> q) (string-split q #\,)))])))
-                 (condition (string-append " FROM repository WHERE " (joined (map car wanted) " AND "))) (given (append-map* cdr wanted)) (total (apply value (string-append "SELECT count(*)" condition) given)) (people (members-of o 25 1)))
-            (put! rq 'PageIsUserProfile #t 'Title (field x 'DisplayName []) 'OpenGraphTitle (field x 'DisplayName []) 'OpenGraphType "profile" 'OpenGraphImageURL (field x 'AvatarLink [(void)]) 'OpenGraphURL (field x 'HTMLURL []) 'OpenGraphDescription (text (hash-ref r 'description))
-              'SortType sort 'Keyword q 'Language language 'Repos (map (cut listed-repo <> r) (apply rows (string-append "SELECT *" condition " ORDER BY " (order-by sort) " LIMIT ? OFFSET ?") (append given [size (* size (- at 1))]))) 'Total total
-              'Members (map user-object people) 'Teams (map team-object (ctx-teams o)) 'DisableNewPullMirrors (setting-on? "mirror.DISABLE_NEW_PULL" #f) 'PageIsViewRepositories #t 'ShowMemberAndTeamTab (or (ctx-member? o) (pair? people))
-              'Page (pagination total size at 5 (joined (append [(string-append "sort=" (query-escape sort)) (string-append "q=" (query-escape q)) (string-append "language=" (query-escape language))] (map (lambda (f) (string-append (car f) "=" (if (caddr f) "true" "false"))) set)) "&")))
-            (when (ctx-member? o) (put! rq 'DoerIsMember (in-which o)))
-            (show-profile! rq o) (page rq 200 "org/home")))))))
+      (let* ((r (ctx-row o)) (x (assign-org! rq o)) (sort (order-asked rq (usual-order))) (size (size-of "ui.user.REPO_PAGING_NUM" "15")) (at (page-number rq)))
+        (let*-values (((q language set) (filters! rq sort)) ((total) (repos-found! rq (ctx-me o) [["owner_id = ?" (id-of r)]] sort q language set size at)) ((people) (members-of o 25 1)))
+          (put! rq 'PageIsUserProfile #t 'Title (field x 'DisplayName []) 'OpenGraphTitle (field x 'DisplayName []) 'OpenGraphType "profile" 'OpenGraphImageURL (field x 'AvatarLink [(void)]) 'OpenGraphURL (field x 'HTMLURL []) 'OpenGraphDescription (text (hash-ref r 'description))
+            'Members (map user-object people) 'Teams (map team-object (ctx-teams o)) 'DisableNewPullMirrors (setting-on? "mirror.DISABLE_NEW_PULL" #f) 'PageIsViewRepositories #t 'ShowMemberAndTeamTab (or (ctx-member? o) (pair? people))
+            'Page (pagination total size at 5 (list-params sort q [(string-append "language=" (query-escape language))] set)))
+          (when (ctx-member? o) (put! rq 'DoerIsMember (in-which o)))
+          (show-profile! rq (ctx-row o) (ctx-me o)) (page rq 200 "org/home"))))))
 (def (in-which o) (ids->map (map (lambda (t) (cons (id-of t) (in-team? (id-of (ctx-me o)) t))) (ctx-teams o))))
 ;; the README of its public repository `.profile`
-(def (show-profile! rq o)
-  (let* ((owner (ctx-row o)) (repo (repo-by-name owner ".profile")))
-    (when (and repo (not (on? (hash-ref repo 'is_fork))) (not (on? (hash-ref repo 'is_private))) (not (on? (hash-ref repo 'is_empty))) (can? (access-mode (ctx-me o) owner repo) repo 1 1))
+(def (show-profile! rq owner me)            ; => is there one
+  (let* ((repo (repo-by-name owner ".profile")))
+    (when (and repo (not (on? (hash-ref repo 'is_fork))) (not (on? (hash-ref repo 'is_private))) (not (on? (hash-ref repo 'is_empty))) (can? (access-mode me owner repo) repo 1 1))
       (let* ((directory (repo-path repo)) (branch (text (hash-ref repo 'default_branch))) (id (and (ref-name? branch) (commit-id directory (string-append "refs/heads/" branch)))) (found (and id (profile-readme directory id))))
         (when found
           (let (bytes (blob directory (cdr found)))

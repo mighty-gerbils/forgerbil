@@ -4,7 +4,7 @@
 ;;; `fault-of-repo` (repositories.ss). Rows and folders change together or not at all: folders move last, and back when anything fails.
 (import :std/string/misc :std/text/pregexp :std/encoding/hex :std/encoding/json (only-in :std/crypto/random random-bytes)
         (only-in "issue-view" issue-by-id) "../template/value" "settings" "helpers" "db" "events" "git" "model" "web" "issues" "issue-write" "pushes" (only-in "merges" merging) "orgs" "repositories"
-        (only-in "accounts" key-line-of fingerprint-of) (only-in "releases" file-path) (only-in "pulls" branch-commit))
+        (only-in "accounts" key-line-of fingerprint-of) (only-in "files" file-path) (only-in "git" branch-commit))
 (export #t)
 
 ;;; Rows and folders together
@@ -183,7 +183,8 @@
     (run! "UPDATE repository SET status = 2 WHERE id = ?" id)
     (insert! "repo_transfer" 'doer_id (id-of doer) 'recipient_id (id-of to) 'repo_id id 'team_i_ds (go-json (map id-of teams)) 'created_unix at 'updated_unix at)
     (for-each (lambda (uid) (insert! "notification" 'user_id uid 'repo_id id 'status 1 'source 4 'issue_id 0 'comment_id 0 'created_unix at 'updated_unix at))
-              (if (organization? to) (map (cut hash-ref <> 'uid) (rows "SELECT DISTINCT team_user.uid FROM team_user JOIN team ON team.id = team_user.team_id WHERE team.org_id = ? AND (team.authorize = 4 OR team.can_create_org_repo = 1) ORDER BY team_user.uid" (id-of to))) [(id-of to)]))))
+              (if (organization? to) (map (cut hash-ref <> 'uid) (rows "SELECT DISTINCT team_user.uid FROM team_user JOIN team ON team.id = team_user.team_id WHERE team.org_id = ? AND (team.authorize = 4 OR team.can_create_org_repo = 1) ORDER BY team_user.uid" (id-of to))) [(id-of to)]))
+    (post! doer repo to 'offer)))
 (def (accept-transfer! u repo)              ; => its row at the new place
   (let (new (with-moves
              (lambda (move!)

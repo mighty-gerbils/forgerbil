@@ -112,7 +112,7 @@
       (in-transaction
        (lambda ()
          (when (> (pinned i) 0) (after-pin! i "- 1" (pinned i)))
-         (unless (delete-issue! i) (stop 501 "This has files; deleting them is not ported yet."))
+         (delete-issue! i)
          ((after-delete) (repo-path (call-repo c)) i)))
       (nothing 204))))
 
@@ -246,7 +246,6 @@
     (of-issue! i index)
     (when (eqv? (hash-ref m 'type) kind)
       (unreported! 4 (row-id m))
-      (when (value "SELECT id FROM attachment WHERE comment_id = ? LIMIT 1" (row-id m)) (stop 501 "This comment has files; deleting them is not ported yet."))
       (in-transaction (lambda () (delete-comment! (call-user c) (call-repo c) m))))
     (nothing 204)))
 (def (of-issue! i index) (when (and index (not (eqv? (whole-number index) (hash-ref i 'index)))) (missing)))

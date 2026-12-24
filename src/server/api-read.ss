@@ -1,7 +1,7 @@
 ;;; api-read.ss: what the API can be asked for: the server, users, repositories, code, issues, pull requests.
 ;;; The addresses and scopes are those of routers/api/v1/api.go.
-(import :std/error :std/io :std/string/misc :std/text/pregexp
-        "../template/value" "settings" "helpers" "db" "model" "web" "git" "repo" "diff" "issues" "issue-view" "pulls" "commits" "api" "api-objects")
+(import :std/error :std/io (only-in :std/net/http/server Request) :std/string/misc :std/text/pregexp
+        "../template/value" "settings" "helpers" "db" "files" "model" "web" "git" "repo" "diff" "issues" "issue-view" "pulls" "commits" "api" "api-objects")
 (export #t)
 
 (def (ok v) (json 200 v))
@@ -22,8 +22,8 @@
   (lambda (c) (ok (vector "mirrors_disabled" (not (setting-on? "mirror.ENABLED" #t)) "http_git_disabled" (setting-on? "repository.DISABLE_HTTP_GIT" #f) "migrations_disabled" (setting-on? "repository.DISABLE_MIGRATIONS" #f) "stars_disabled" (setting-on? "repository.DISABLE_STARS" #f)
                      "forks_disabled" (setting-on? "repository.DISABLE_FORKS" #f) "time_tracking_disabled" (not (setting-on? "service.ENABLE_TIMETRACKING" #t)) "lfs_disabled" (not (setting-on? "server.LFS_START_SERVER" #f))))))
 (define-api! "GET" "settings/attachment" []
-  (lambda (c) (ok (vector "enabled" (setting-on? "attachment.ENABLED" #t)
-                     "allowed_types" (setting "attachment.ALLOWED_TYPES" ".avif,.cpuprofile,.csv,.dmp,.docx,.fodg,.fodp,.fods,.fodt,.gif,.gz,.jpeg,.jpg,.json,.jsonc,.log,.md,.mov,.mp4,.odf,.odg,.odp,.ods,.odt,.patch,.pdf,.png,.pptx,.svg,.tgz,.txt,.webm,.webp,.xls,.xlsx,.zip")
+  (lambda (c) (ok (vector "enabled" (attachments-on?)
+                     "allowed_types" (types-for-issues)
                      "max_size" (amount "attachment.MAX_SIZE" "2048") "max_files" (amount "attachment.MAX_FILES" "5")))))
 
 ;;; Users
@@ -43,7 +43,12 @@
            (order (assoc (asked c "sort") user-orders)))
       (let-values (((l total) (found-page c "user" (car found) (cdr found) (if order (cdr order) "name"))))
         (listed! c (vector "data" (map (cut user-for c <>) l) "ok" #t) total)))))
-(def (user-named c name) (let (u (user-by-name name)) (if (and u (sees-user? c u)) u (stop 404 (string-append "user redirect does not exist [name: " name "]")))))
+(def (user-named c name)                     ; by a name somebody had once, who may see them is sent on
+  (let* ((u (user-by-name name)) (rq (call-rq c)) (now (and (not u) (member (rq-method rq) '("GET" "HEAD")) (user-moved name))))
+    (when (and now (sees-user? c now))
+      (using (req (rq-raw rq) : Request)
+        (raise (make-answer 301 (list (cons "Location" (string-append (let on ((l (rq-path rq))) (cond ((null? l) "") ((string=? (car l) name) (apply string-append "/" (path-escape (hash-ref now 'name)) (map (lambda (n) (string-append "/" (path-escape n))) (cdr l)))) (else (string-append "/" (path-escape (car l)) (on (cdr l)))))) (if req.url.query (string-append "?" req.url.query) "")))) (u8vector)))))
+    (if (and u (sees-user? c u)) u (stop 404 (string-append "user redirect does not exist [name: " name "]")))))
 (define-api! "GET" "users/:" ["user"] (lambda (c name) (ok (user-for c (user-named c name)))))
 
 ;;; Repositories
@@ -141,6 +146,8 @@
 (define-repo-api! "git/commits/:" code 1
   (lambda (c sha)
     (unless (pregexp-match "^[^\\s:?*\\[\\\\]+$" sha) (stop 422 (string-append "no valid ref or sha: " sha)))
+    (let (m (pregexp-match "^(.+)\\.(diff|patch)$" sha))
+      (when m (let (found (named-commit (directory-of c) (cadr m))) (unless found (missing-as (cadr m))) (raise (raw-diff (call-rq c) (directory-of c) (car found) (read-commit (directory-of c) (car found)) (caddr m))))))
     (let (found (named-commit (directory-of c) sha)) (unless found (missing-as sha)) (ok (commit-json c (call-repo c) (car found))))))
 
 (def (clean-path names) (let (l (filter (lambda (n) (not (member n '("" ".")))) names)) (if (ormap (lambda (n) (or (string=? n "..") (string-ci=? n ".git"))) l) (missing) l)))
@@ -155,7 +162,7 @@
 (define-repo-api! "contents/*" code 1 contents)
 
 ;; a file as it is; where ?ref= isn't given the path may begin with a branch, a tag or a whole id
-(define-repo-api! "raw/*" code 1
+(def raw-by-path
   (lambda (c path)
     (when (empty? c) (missing "repository is empty"))
     (let* ((directory (directory-of c)) (ref (string-trim (asked c "ref"))) (refs (all-refs directory)) (names (string-split path #\/))
@@ -166,6 +173,8 @@
       (let ((kind (if (equal? (entry-mode e) "120000") "symlink" "file")) (a (raw-file directory e)))
         (header! c "X-Gitea-Object-Type" kind) (header! c "X-Forgejo-Object-Type" kind) (header! c "Cache-Control" "private, max-age=300") (header! c "Access-Control-Expose-Headers" "Content-Disposition")
         (header! c "Content-Disposition" (named-inline (entry-name e))) a))))
+(define-repo-api! "raw/*" code 1 raw-by-path)
+(define-repo-api! "media/*" code 1 raw-by-path)
 (define-repo-api! "languages" code 1
   (lambda (c) (ok (list->vector (apply append (map (lambda (r) [(hash-ref r 'language) (hash-ref r 'size)]) (rows "SELECT language, size FROM language_stat WHERE repo_id = ? ORDER BY size DESC" (row-id (call-repo c)))))))))
 
@@ -226,6 +235,8 @@
     (let* ((m (or (row "SELECT * FROM comment WHERE id = ?" (id-of id)) (missing (string-append "comment does not exist [id: " id ", issue_id: 0]")))) (i (issue-by-id (hash-ref m 'issue_id))))
       (unless (and i (eqv? (hash-ref i 'repo_id) (row-id (call-repo c))) (reads? c (if (on? (hash-ref i 'is_pull)) 3 2))) (missing))
       (if (eqv? (hash-ref m 'type) 0) (ok (comment-json m i (call-repo c))) (make-answer 204 (cdr api-headers) (u8vector))))))
+(def (pinned-ones c pull?) (rows "SELECT * FROM issue WHERE repo_id = ? AND is_pull = ? AND pin_order > 0 ORDER BY pin_order, id" (row-id (call-repo c)) (if pull? 1 0)))
+(define-repo-api! "issues/pinned" talk 2 (lambda (c) (ok (map (cut issue-json c <> (call-repo c)) (pinned-ones c #f)))))
 (define-repo-api! "issues/:" talk #f (lambda (c index) (ok (issue-json c (the-issue c index) (call-repo c)))))
 (define-repo-api! "issues/:/comments" talk #f
   (lambda (c index)
@@ -249,6 +260,11 @@
 (def (ends-of c pr)                         ; (base . head), ids: what the request changes is between them
   (let* ((directory (directory-of c)) (head (commit-id directory (head-ref pr))) (old (commit-id* directory (text (hash-ref pr 'merge_base)))) (branch (and (not (on? (hash-ref pr 'has_merged))) (branch-commit directory (text (hash-ref pr 'base_branch))))) (base (or (and head branch (merge-base directory branch head)) old)))
     (if (and head base) (cons base head) (missing "the commits of this pull request are gone"))))
+(define-repo-api! "pulls/pinned" code 3 (lambda (c) (ok (map (lambda (i) (pull-json c (row "SELECT * FROM pull_request WHERE issue_id = ?" (row-id i)) i (call-repo c))) (pinned-ones c #t)))))
+(define-repo-api! "new_pin_allowed" code #f
+  (lambda (c)
+    (let (room? (lambda (pull?) (< (length (pinned-ones c pull?)) (or (string->number (setting "repository.issue.MAX_PINNED" "3")) 3))))
+      (ok (vector "issues" (room? #f) "pull_requests" (room? #t))))))
 (define-repo-api! "pulls/:" code 3
   (lambda (c index)
     (let (m (pregexp-match "^([0-9]{1,15})\\.(diff|patch)$" index))

@@ -78,7 +78,12 @@ def answers(base, o, steps):                # what one server says to each; a st
     cs = {}; out = []
     for step in steps:
         if callable(step):
-            try: out.append(step(base))
+            # Forgejo cuts the connection when it refuses without reading what was sent, and then the answer may be lost: asked once more
+            try:
+                try: out.append(step(base))
+                except OSError as e:
+                    if base != REF or "ConnectionResetError" not in repr(e): raise
+                    out.append(step(base))
             except OSError as e: out.append((0, None, None, f"no answer from {base}: {e!r} at {time.time():.2f}"))   # says which one, and goes on
             continue
         who, method, path, fields, kind = step; fields = {k: v(base) if callable(v) else v for k, v in fields.items()} if fields else fields

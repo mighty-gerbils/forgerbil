@@ -111,7 +111,7 @@ def compared():
         n = kinds(b); l[b] = collections.Counter()
         for r in json.loads(hooked.sql(w, b, "SELECT * FROM hook_task ORDER BY id", "-json")):
             q = json.loads(r["response_content"] or "{}"); fine = q.get("status"); h = {k: v for k, v in (q.get("headers") or {}).items() if k not in ("Date", "Server")}
-            l[b][(n.get(r["hook_id"], "gone"), *hooked.one(w, w.FOLDER[b], {**r, "hook_id": 0}), *(hooked.lines(h, "answer") + [q.get("body", "")] if fine else []))] += 1
+            l[b][(n.get(r["hook_id"], "gone"), *hooked.one(w, w.FOLDER[b], {**r, "hook_id": 0}), *(hooked.lines(h, "answer") + [q.get("body", "")] if fine and not re.search(r'packagist\.org|api\.telegram', r["request_content"] or "") else []))] += 1
     only, ours = list((l[w.REF] - l[w.OURS]).elements()), list((l[w.OURS] - l[w.REF]).elements())
     for a in only:
         near = [o for o in ours if o[:2] == a[:2]] or [o for o in ours if o[0] == a[0]]; o = max(near, key=lambda o: len(set(o) & set(a)), default=None); bad += 1

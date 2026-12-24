@@ -3,7 +3,7 @@
 ;;; (routers/web/repo/setting, routers/web/repo/repo.go, topic.go, view.go). Who may is decided here, what happens is in repo-changes.ss.
 ;;; Not here yet, so left out of the pages or said so: mirrors, LFS, Actions, pictures, federation.
 (import :std/net/http/server :std/string/misc :std/text/pregexp
-        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "page" "repo" (only-in "issues" set-field!) (only-in "issue-write" id-of blocked?) (only-in "issue-view" unit-config config-on?)
+        "../template/value" "settings" "locale" "helpers" "db" "events" "model" "web" "page" "repo" (only-in "issues" set-field!) (only-in "issue-write" id-of blocked?) (only-in "issue-view" unit-config config-on?)
         (only-in "pulls" text-of-config styles) "issue-forms" (only-in "settings-pages" told sent-on wrong! try-to) (only-in "accounts" words site? site-schemes key-line-of) "orgs" "repositories" "repo-changes"
         "protection-pages" "hook-pages" (only-in "create-pages" say-why! limit-words) (only-in "org-pages" org-object team-object units-shown) (only-in "api" make-call) (only-in "api-objects" user-for))
 (export candidates outside-url? tracker-format? unit-changes)
@@ -209,7 +209,7 @@
      ((not (memv (hash-ref u 'type) '(0 4 5))) (no "form.user_not_exist")) ((collaborator repo (id-of u)) (no "repo.settings.add_collaborator_duplicate"))
      ((and (organization? owner) (org-owner? (id-of u) (id-of owner))) (no "repo.settings.add_collaborator_owner"))
      ((blocked? u (id-of owner)) (no "repo.settings.add_collaborator_blocked_our")) ((blocked? owner (id-of u)) (no "repo.settings.add_collaborator_blocked_them"))
-     (else (in-transaction (lambda () (set-collaborator! repo (id-of u) 2))) (told rq back "success" (words "repo.settings.add_collaborator_success"))))))
+     (else (in-transaction (lambda () (set-collaborator! repo (id-of u) 2) (post! (rq-user rq) repo u 'collaborator))) (told rq back "success" (words "repo.settings.add_collaborator_success"))))))
 
 (def (new-key! rq repo of)
   (let* ((title (of "title")) (content (of "content")) (back (settings-link repo "/keys"))

@@ -27,15 +27,18 @@
     (apply u8vector-append (reverse parts))))
 
 ;; give: (lambda (stdin) …) writes what git reads, or #f; take: (lambda (stdout) …). => git's exit code and its errors.
-(def (run-git directory args give take env: (env []))
+;; seconds: git is ended when it takes longer
+(def (run-git directory args give take env: (env []) seconds: (seconds #f))
   (using (p (start-process! git-program (cons "git" args) directory: directory environment: (environment env) gxexec: starter? helper: starter) : Process)
+    (def over? #f)
+    (when seconds (spawn (lambda () (thread-sleep! seconds) (unless over? (with-catch void (lambda () (p.signal 9)))))))
     (unwind-protect
      (let ((errors (spawn (lambda () (with-catch (lambda (_) (u8vector)) (lambda () (all-of (p.stderr)))))))
            (feeder (spawn (lambda ()
                             (with-catch void (lambda () (when give (give (p.stdin)))))
                             (with-catch void (lambda () (Closer-close (p.stdin))))))))
        (take (p.stdout))
-       (using (end (p.wait) : ProcessExit) (values (or end.code -1) (utf8->string (thread-join! errors)))))
+       (using (end (p.wait) : ProcessExit) (set! over? #t) (values (or end.code -1) (utf8->string (thread-join! errors)))))
      (p.close))))
 
 (def (git-bytes directory . args)           ; #f when git refuses
@@ -69,6 +72,11 @@
   (let (s (git-text directory "rev-parse" "--verify" "--quiet" "--end-of-options" (string-append revision "^{commit}")))
     (let (id (and s (string-trim s))) (and (object-id? id) id))))
 
+;; a name git takes for a branch or tag, and nothing it would read as something else
+(def (ref-name? s)
+  (and (not (string=? s "")) (not (string-contains s "..")) (not (string-contains s "@{"))
+       (let loop ((i 0)) (or (= i (string-length s)) (let (c (string-ref s i)) (and (char>? c #\space) (not (memv c '(#\^ #\~ #\: #\? #\* #\[ #\\ #\delete))) (loop (+ i 1))))))))
+(def (branch-commit directory name) (and (ref-name? name) (commit-id directory (string-append "refs/heads/" name))))
 (def (split-nul s) (let (parts (string-split s #\nul)) parts))
 
 ;; every branch and tag: (full name . the commit's id), the newest first

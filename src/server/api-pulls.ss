@@ -167,7 +167,7 @@
       (in-transaction
        (lambda ()
          (for-each (lambda (m)
-                     (unreported! 4 (row-id m)) (when (value "SELECT id FROM attachment WHERE comment_id = ? LIMIT 1" (row-id m)) (stop 501 "A comment of this review has files; deleting them is not ported yet."))
+                     (unreported! 4 (row-id m))
                      (delete-comment! (call-user c) (call-repo c) m #f)) ; Forgejo tells nobody of a review's end
                    (rows "SELECT * FROM comment WHERE issue_id = ? AND review_id = ? AND type IN (21, 22, 32)" (row-id i) (row-id r)))
          (run! "DELETE FROM review WHERE id = ?" (row-id r))

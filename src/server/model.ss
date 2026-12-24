@@ -15,7 +15,7 @@
     (cond ((string=? a "") "/assets/img/avatar_default.png")
           ((<= 1 size 128) (string-append "/avatars/" a "?size=" (if (<= size 64) "64" "128")))  ; the sizes kept: 64 and 128
           (else (string-append "/avatars/" a)))))
-(def (visibility n) (new-object 'Visibility 'IsPublic (eqv? n 0) 'IsLimited (eqv? n 1) 'IsPrivate (eqv? n 2) 'String (case n ((1) "limited") ((2) "private") (else "public"))))
+(def (visibility n) (new-object 'Visibility 'Number (or n 0) 'IsPublic (eqv? n 0) 'IsLimited (eqv? n 1) 'IsPrivate (eqv? n 2) 'String (case n ((1) "limited") ((2) "private") (else "public"))))
 
 (def (user-object u)
   (let* ((of (cut hash-ref u <>)) (name (of 'name)) (link (string-append "/" (path-escape name))) (organization? (eqv? (of 'type) 1)))
@@ -99,6 +99,9 @@
 
 (def unit-types '((Code . 1) (Issues . 2) (PullRequests . 3) (Releases . 4) (Wiki . 5) (ExternalWiki . 6) (ExternalTracker . 7) (Projects . 8) (Packages . 9) (Actions . 10)))
 (def (unit-number u) (if (number? u) u (field u 'Value []))) ; templates have numbers, on the page of units objects
+(def (kept! table key make) (or (hash-get table key) (let (v (make)) (hash-put! table key v) v)))   ; what is asked for more than once
+;; who had this name once, by its present row; callers ask who may see them
+(def (user-moved name) (row "SELECT user.* FROM user JOIN user_redirect r ON r.redirect_user_id = user.id WHERE r.lower_name = ?" (string-downcase name)))
 ;; the address a repository or its owner had once => where it is now. Whoever sends somebody on asks first whether they may see it
 (def (repo-moved owner-name repo-name)
   (let* ((owner (or (user-by-name owner-name) (let (r (row "SELECT redirect_user_id FROM user_redirect WHERE lower_name = ?" (string-downcase owner-name))) (and r (user-by-id (hash-ref r 'redirect_user_id)))))))

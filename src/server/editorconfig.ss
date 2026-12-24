@@ -1,0 +1,58 @@
+;;; editorconfig.ss: what a repository's .editorconfig says of a file (https://editorconfig.org): how wide a tab is shown, and what the
+;;; editor is told. Patterns become regular expressions of :std/text/rx, which take time linear in the name, whoever wrote them.
+(import :std/string/misc :std/text/pregexp :std/text/rx)
+(export parse-editorconfig editorconfig-for tab-width-of)
+
+(def (exactly c) (string-append "\\x{" (number->string (char->integer c) 16) "}"))
+;; * all but a slash, ** anything, ? one character but a slash, [abc] [!abc], {this,that}, {1..9}
+(def (pattern->rx s)
+  (let (n (string-length s))
+    (def (until c i) (let loop ((i i)) (cond ((>= i n) #f) ((char=? (string-ref s i) #\\) (loop (+ i 2))) ((char=? (string-ref s i) c) i) (else (loop (+ i 1))))))
+    (let loop ((i 0) (depth 0) (out []))
+      (if (>= i n) (and (zero? depth) (apply string-append (reverse out)))
+        (let* ((c (string-ref s i)) (next (and (< (+ i 1) n) (string-ref s (+ i 1)))) (put (lambda (text to (depth depth)) (loop to depth (cons text out)))))
+          (case c
+            ((#\*) (cond ((not (eqv? next #\*)) (put "[^/]*" (+ i 1)))
+                         ((and (< (+ i 2) n) (char=? (string-ref s (+ i 2)) #\/) (or (= i 0) (char=? (string-ref s (- i 1)) #\/))) (put "(?:.*/)?" (+ i 3))) (else (put ".*" (+ i 2)))))
+            ((#\?) (put "[^/]" (+ i 1)))
+            ((#\\) (if next (put (exactly next) (+ i 2)) (put (exactly c) (+ i 1))))
+            ((#\[)
+             (let (end (until #\] (+ i 1)))
+               (if (or (not end) (= end (+ i 1)) (string-index (substring s i end) #\/)) (put (exactly c) (+ i 1))
+                 (let* ((inside (substring s (+ i 1) end)) (not? (and (> (string-length inside) 1) (memv (string-ref inside 0) '(#\! #\^)))) (inside (if not? (substring inside 1 (string-length inside)) inside)))
+                   (put (string-append (if not? "[^" "[") (apply string-append (map (lambda (c) (if (char=? c #\-) "-" (exactly c))) (string->list inside))) "]") (+ end 1))))))
+            ((#\{)
+             (let* ((end (until #\} (+ i 1))) (inside (and end (substring s (+ i 1) end))) (m (and inside (pregexp-match "^([+-]?[0-9]{1,6})\\.\\.([+-]?[0-9]{1,6})$" inside))))
+               (cond (m (let* ((a (string->number (cadr m))) (b (string->number (caddr m))) (low (min a b)) (high (max a b)))
+                          (if (> (- high low) 1000) (put "[+-]?[0-9]+" (+ end 1)) ; close enough: nobody numbers files so
+                            (put (string-append "(?:" (joined (let number ((k low)) (if (> k high) [] (cons (pregexp-replace "-" (number->string k) "\\\\-") (number (+ k 1))))) "|") ")") (+ end 1)))))
+                     ((and inside (or (string-index inside #\,) (string-index inside #\{))) (put "(?:" (+ i 1) (+ depth 1))) (else (put (exactly c) (+ i 1))))))
+            ((#\}) (if (> depth 0) (put ")" (+ i 1) (- depth 1)) (put (exactly c) (+ i 1))))
+            ((#\,) (put (if (> depth 0) "|" (exactly c)) (+ i 1)))
+            (else (put (exactly c) (+ i 1)))))))))
+(def (joined l between) (if (null? l) "" (apply string-append (car l) (map (lambda (s) (string-append between s)) (cdr l)))))
+(def (matcher selector)
+  (let* ((whole (cond ((string-prefix? "/" selector) selector) ((string-index selector #\/) (string-append "/" selector)) (else (string-append "/**/" selector))))
+         (rx (pattern->rx whole)) (compiled (and rx (< (string-length rx) 20000) (with-catch false (lambda () (compile-rx (string-append "^(?s:" rx ")$")))))))
+    (lambda (name) (and compiled (rx-match? compiled name)))))
+
+;; => ((matches? . ((key . value) …)) …), in the file's order; what can't be read is passed over
+(def (parse-editorconfig text)
+  (let loop ((l (string-split text #\newline)) (current #f) (out []))
+    (def (done) (if current (cons (cons (car current) (reverse (cdr current))) out) out))
+    (if (null? l) (reverse (done))
+      (let (line (string-trim (car l)))
+        (cond
+         ((or (string=? line "") (memv (string-ref line 0) '(#\# #\;))) (loop (cdr l) current out))
+         ((pregexp-match "^\\[(.*)\\]$" line) => (lambda (m) (loop (cdr l) [(matcher (cadr m))] (done))))
+         ((pregexp-match "^([^=:]+?)\\s*[=:]\\s*(.*)$" line)
+          => (lambda (m) (loop (cdr l) (and current (cons (car current) (cons (cons (string-downcase (cadr m)) (string-downcase (pregexp-replace "\\s[#;].*$" (caddr m) ""))) (cdr current)))) out)))
+         (else (loop (cdr l) current out)))))))
+;; what counts for a file: ((key . value) …), the last that fits first
+(def (editorconfig-for sections name)
+  (let* ((name (if (string-prefix? "/" name) name (string-append "/" name))) (all (let loop ((l sections) (out [])) (if (null? l) out (loop (cdr l) (if ((caar l) name) (append (reverse (cdar l)) out) out)))))
+         (of (lambda (k) (let (p (assoc k all)) (and p (not (string=? (cdr p) "unset")) (cdr p))))) (style (of "indent_style")) (width (of "tab_width")) (size (or (of "indent_size") (and (equal? style "tab") "tab")))
+         (width (or (whole width) (whole size))) (size (if (and (equal? size "tab") width) (number->string width) size)) (keep (lambda (k v) (if v [(cons k v)] []))))
+    (append (keep "charset" (of "charset")) (keep "indent_style" style) (keep "indent_size" size) (keep "tab_width" width) (keep "end_of_line" (of "end_of_line")))))
+(def (whole s) (and s (pregexp-match "^[0-9]{1,4}$" s) (string->number s)))
+(def (tab-width-of settings) (let (p (assoc "tab_width" settings)) (and p (cdr p))))

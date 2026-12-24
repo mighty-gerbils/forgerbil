@@ -2,7 +2,7 @@
 ;;; in a thread of their own. What can't be sent is tried twice more, minutes apart, then only said in the log.
 (import :std/error :std/io :std/net/ssl :std/net/smtp :std/os/process :std/string/misc :std/text/pregexp :std/encoding/hex :std/encoding/base64 (only-in :std/crypto/random random-bytes)
         "../template/value" "../template/render" "settings" "locale" "helpers" "git" "model" "smtp" (only-in "web" log-line))
-(export mail-on? mail-confirmed? start-mail! send-mail! mail-user! display-name-of mail-new-user! mail-limited? mail-limit! friendly-minutes mail-date plain-text letter)
+(export mail-on? mail-confirmed? start-mail! send-mail! mail-user! display-name-of letter-name written mail-new-user! mail-limited? mail-limit! friendly-minutes mail-date plain-text letter)
 
 (def (of name (default "")) (setting (string-append "mailer." name) default))
 (def (mail-on?) (setting-on? "mailer.ENABLED" #f))
@@ -56,10 +56,11 @@
             (if (> (+ column size) 75) (begin (display "=\r\n" out) (display piece out) (loop (+ i 1) size)) (begin (display piece out) (loop (+ i 1) (+ column size)))))))))
   (let loop ((l (string-split (pregexp-replace* "\r\n" s "\n") #\newline)) (first? #t)) (unless (null? l) (unless first? (display "\r\n" out)) (put-line (string->utf8 (car l))) (loop (cdr l) #f)))
   (get-output-string out))
-(def (letter to subject body)               ; to: "Name <address>"
+(def (letter to subject body (name #f) (headers [])) ; to: "Name <address>"; name: whom it seems to come from; headers: further ones, or instead
   (let* ((from (from)) (to (address-parts to)) (mark (hex-encode (random-bytes 15))) (prefix (of "SUBJECT_PREFIX")) (text (quoted-printable (plain-text body))) (more (override))
-         (head (list (cons "From" (address-text (car from) (cdr from))) (cons "To" (address-text (car to) (cdr to))) (cons "Subject" (header-text (if (string=? prefix "") subject (string-append prefix " " subject)))) (cons "Date" (mail-date (current-seconds)))
+         (head (list (cons "From" (address-text (or name (car from)) (cdr from))) (cons "To" (address-text (car to) (cdr to))) (cons "Subject" (header-text (if (string=? prefix "") subject (string-append prefix " " subject)))) (cons "Date" (mail-date (current-seconds)))
                      (cons "X-Auto-Response-Suppress" "All") (cons "Message-ID" (string-append "<autogen-" (number->string (current-seconds)) "-" (hex-encode (random-bytes 8)) "@" (setting "server.DOMAIN" "localhost") ">")) (cons "MIME-Version" "1.0")))
+         (head (append (filter (lambda (h) (not (assoc (car h) headers))) head) headers))
          (head (append (filter (lambda (h) (not (ormap (lambda (o) (string=? (string-downcase (car o)) (string-downcase (car h)))) more))) head) more))
          (part (lambda (type s) (string-append "Content-Type: " type "; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n" s "\r\n"))))
     (for-each (lambda (h) (when (or (string-index (cdr h) #\return) (string-index (cdr h) #\newline)) (error "a header of a mail in two lines" (car h)))) head)
@@ -102,12 +103,11 @@
   (when (mail-on?)
     (let* ((how (protocol)) (known? (member how '("smtp" "smtps" "smtp+starttls" "sendmail" "dummy"))))
       (cond ((not known?) (log-line "error: no mail is sent: PROTOCOL = " how " isn't ported")) ((not (safe-address? (cdr (from)))) (log-line "error: no mail is sent: FROM in app.ini's [mailer] isn't an address"))
-            (else (set! sender (spawn (lambda () (let loop () (apply deliver! (thread-receive)) (loop))))) (log-line "forgerbil: mail by " how (if (string-prefix? "smtp" how) (string-append " to " (car (server)) ":" (port)) "")))))
-    (when (setting-on? "service.ENABLE_NOTIFY_MAIL" #f) (log-line "forgerbil: ENABLE_NOTIFY_MAIL: mails about issues and pull requests aren't sent yet"))))
+            (else (set! sender (spawn (lambda () (let loop () (apply deliver! (thread-receive)) (loop))))) (log-line "forgerbil: mail by " how (if (string-prefix? "smtp" how) (string-append " to " (car (server)) ":" (port)) "")))))))
 ;; info: what the log says about it, never the content
-(def (send-mail! to subject body info)
+(def (send-mail! to subject body info (name #f) (headers []))
   (cond ((not sender) (log-line "error: a mail can't be sent (" info "): there is no way to")) ((not (safe-address? (cdr (address-parts to)))) (log-line "error: a mail can't be sent (" info "): not an address"))
-        (else (thread-send sender [(cdr (address-parts to)) (letter to subject body) info 2]))))
+        (else (thread-send sender [(cdr (address-parts to)) (letter to subject body name headers) info 2]))))
 (def (deliver! to bytes info tries)
   (with-catch
    (lambda (e)

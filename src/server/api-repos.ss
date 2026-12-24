@@ -2,7 +2,7 @@
 ;;; A token for some repositories makes none, one for public things only public ones; who can't make some in an organisation makes
 ;;; no fork there either.
 (import :std/net/http/server :std/string/misc
-        "../template/value" "settings" "helpers" "db" "model" "web" "orgs" "api" "api-objects" "api-read" "api-orgs" (only-in "pulls" ref-name?) "repositories")
+        (only-in "git" ref-name?) "../template/value" "settings" "helpers" "db" "model" "web" "orgs" "api" "api-objects" "api-read" "api-orgs" (only-in "pulls" ref-name?) "repositories")
 (export #t)
 
 (def repo-fields '(("name" text) ("description" text) ("private" yes) ("issue_labels" text) ("auto_init" yes) ("template" yes) ("gitignores" text) ("license" text) ("readme" text) ("default_branch" text) ("trust_model" text) ("object_format_name" text)))

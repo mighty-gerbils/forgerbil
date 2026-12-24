@@ -12,7 +12,8 @@
   (set! driver (sqlite-open path))
   (for-each (lambda (p) (rows p)) ["PRAGMA busy_timeout = 5000" "PRAGMA foreign_keys = ON"]))
 
-;; PostgreSQL: connect makes a new connection, or raises; booleans are the columns that are 0 or 1 to us
+;; PostgreSQL: connect makes a new connection, or raises; booleans are the columns that are 0 or 1 to us, but not `source` and `deleted`,
+;; which are numbers in some tables: where those are booleans (watch, tracked_time) queries say TRUE and FALSE
 (def connect #f)
 (def booleans #f)
 (def open-transaction? #f)
@@ -22,7 +23,7 @@
       (set! prepared (make-hash-table-string)) (set! booleans (make-hash-table-string))
       (set! driver (postgres-open host name user password ssl-mode))
       (unless (string=? schema "") (rows "SELECT set_config('search_path', ?, false)" schema))
-      (let (l (rows "SELECT DISTINCT column_name AS name FROM information_schema.columns WHERE data_type = 'boolean' AND table_schema = current_schema()")) (for-each (lambda (r) (hash-put! booleans (hash-ref r 'name) #t)) l))))
+      (let (l (rows "SELECT DISTINCT column_name AS name FROM information_schema.columns WHERE data_type = 'boolean' AND table_schema = current_schema() AND column_name NOT IN (SELECT column_name FROM information_schema.columns WHERE data_type <> 'boolean' AND table_schema = current_schema())")) (for-each (lambda (r) (hash-put! booleans (hash-ref r 'name) #t)) l))))
   (let loop ((left tries))                  ; it may still be starting
     (with-catch (lambda (e) (if (> left 1) (begin (thread-sleep! 3) (loop (- left 1))) (raise e))) connect)))
 (def (forget-connection!) (let (d driver) (set! driver #f) (set! prepared (make-hash-table-string)) (when d (spawn (lambda () (with-catch void (lambda () (Closer-close d)))))))) ; in its own thread: it may still be busy

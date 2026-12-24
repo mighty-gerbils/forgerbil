@@ -1,10 +1,10 @@
 ;;; signing.ss: signing in and out, a new account, the mail that confirms it, and a forgotten password (routers/web/auth/auth.go, password.go).
-;;; and the second factor (2fa.go, webauthn.go). Not here yet: "remember me", other services' accounts.
+;;; and the second factor (2fa.go, webauthn.go). Not here yet: other services' accounts.
 ;;; Stricter than Forgejo: wrong codes are counted; who has only a security key is asked for it after a new password by mail as well; a forgotten password's form doesn't tell which addresses have an account, wrong passwords are counted at the confirmation
 ;;; too, a link stays good until the new password is a right one, and a new password ends every session.
 (import :std/error :std/net/uri :std/string/misc
         "../template/value" "settings" "locale" "helpers" "db" "model" "web" "accounts" "mail" "captcha" "factors" "webauthn" (only-in "security-pages" log-refused) (only-in "issue-forms" go-to json-answer yes?) (only-in "issue-write" id-of) (only-in "issue-sets" fault) (only-in "orgs" refusal? refusal-words) (only-in "settings-pages" settings-page mail-password-changed!))
-(export signing-names signing-page waiting-page)
+(export signing-names signing-page waiting-page fault wrong! typed!)
 
 (def pages (hash ("login" (cons (lambda (rq) (login rq)) (lambda (rq) (login! rq)))) ("logout" (cons #f (lambda (rq) (logout! rq)))) ("sign_up" (cons (lambda (rq) (sign-up rq)) (lambda (rq) (sign-up! rq))))
                  ("activate" (cons (lambda (rq) (activate rq)) (lambda (rq) (activate! rq)))) ("activate_email" (cons (lambda (rq) (confirm-email! rq)) (lambda (rq) (confirm-email! rq))))
@@ -25,13 +25,14 @@
   (let (to (cookie rq "redirect_to")) (when to (set-cookie! rq "redirect_to" "" 0)) (let (to (and to (with-catch false (lambda () (uri-decode to))))) (if (and to (own-path? to)) to "/"))))
 (def (on-way! rq) (redirect (way-back! rq)))
 ;; a password was right, or a mail's code: whoever has a second factor is asked for it, on a cookie that isn't a session
-(def (sign-in! rq u)
-  (if (not (second-factor? u)) (begin (signed-in! rq u) (on-way! rq))
+(def (sign-in! rq u (remember? #f))
+  (if (not (second-factor? u)) (begin (when remember? (remember! rq u)) (signed-in! rq u) (on-way! rq))
     (let (token (new-token))
-      (end-session! (rq-session rq)) (keep-for! token 'owes (cons (id-of u) (hash-ref u 'passwd))) (set-cookie! rq (session-cookie) token #f)
+      (end-session! (rq-session rq)) (keep-for! token 'owes (cons (id-of u) (hash-ref u 'passwd))) (when remember? (keep-for! token 'remember #t)) (set-cookie! rq (session-cookie) token #f)
       (redirect (if (has-security-key? u) "/user/webauthn" "/user/two_factor")))))
 ;; a session for u: every way in ends here, and nobody gets here who still owes something
 (def (signed-in! rq u)
+  (when (kept-for (rq-session rq) 'remember) (remember! rq u))
   (end-session! (rq-session rq)) (set-cookie! rq (session-cookie) (new-session! (id-of u)) #f)
   (run! "UPDATE user SET last_login_unix = ?, updated_unix = ? WHERE id = ?" (current-seconds) (current-seconds) (id-of u)))
 
@@ -82,9 +83,9 @@
     (cond
      ((not (inside?)) (plain 403 "Signing in with a password is switched off here.\n")) ((too-many-tries? name) (too-many))
      ((and (captcha-on?) (asks-at-login?) (not (captcha-right? f))) (again (tr "form.captcha_incorrect") 'Err_Captcha))
-     ((checked-user name password #t) => (lambda (u) (if (on? (hash-ref u 'prohibit_login)) (begin (end-session! (rq-session rq)) (shut-out rq)) (sign-in! rq u))))
+     ((checked-user name password #t) => (lambda (u) (if (on? (hash-ref u 'prohibit_login)) (begin (end-session! (rq-session rq)) (shut-out rq)) (sign-in! rq u (yes? (form-value f "remember"))))))
      (else (wrong-try! name) (again (tr "form.username_password_incorrect"))))))
-(def (logout! rq) (end-session! (rq-session rq)) (set-cookie! rq (session-cookie) "" 0) (redirect "/"))
+(def (logout! rq) (forget-me! rq) (end-session! (rq-session rq)) (set-cookie! rq (session-cookie) "" 0) (redirect "/"))
 (def (shut-out rq) (put! rq 'Title (tr "auth.prohibit_login")) (page rq 200 "user/auth/prohibit_login"))
 
 ;;; Somebody has a session, but may not go on: every address but a few of these pages leads here. why: closed, password or factor

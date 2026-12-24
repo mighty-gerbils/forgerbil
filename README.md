@@ -24,8 +24,13 @@
 | A repository's settings | name, visibility, which parts are on, how to merge, trackers and wikis elsewhere, collaborators and teams, deploy keys, topics, archiving, giving away, deleting; watching and starring; old addresses lead to the new ones |
 | Organisations | their home page with its README, making one, members, teams and their units, repositories, labels, blocked users, following, settings, deleting |
 | REST API | `/api/v1` for users, repositories, code, issues, pull requests, reviews, releases, notifications, organisations and teams, the settings of repositories, to read and to change |
+| People | their pages, followers, stars, activity; explore; one's own issues, pull requests, milestones and notifications over all repositories; feeds |
+| Work on issues | attached files, dependencies, tracked time, stopwatches |
+| Code from the browser | writing, uploading, deleting files, patches, cherry-picks; branches, blame, search, graph, activity |
+| Mails | about issues, pull requests, reviews and releases, to who follows them |
+| Administration | accounts, organisations, repositories, webhooks for all, notices, tasks done by themselves; by page and API |
 
-**Not there yet:** taking repositories over from other servers and mirrors, mails about issues and pull requests, administration pages, people's own pages, checking signatures (a branch that takes signed commits only takes none), commit statuses by the API, Actions, packages, LFS, wikis, projects, code colours, languages other than English. An address it doesn't know is a 404, though Forgejo's pages link to it. [AGENTS.md](AGENTS.md) has the whole list, and every known difference from Forgejo.
+**Not there yet:** wikis, projects, taking repositories over from other servers and mirrors, checking signatures (a branch that takes signed commits only takes none), Actions, packages, LFS, pictures of people, templates for issues, code colours, languages other than English. An address it doesn't know is a 404, though Forgejo's pages link to it. [AGENTS.md](AGENTS.md) has the whole list, and every known difference from Forgejo.
 
 ## Try it
 

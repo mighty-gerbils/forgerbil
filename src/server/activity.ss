@@ -1,6 +1,6 @@
 ;;; activity.ss: what happened, as the dashboard shows it, one's own or an organisation's (models/activities): the feed and the heatmap.
 (import :std/string/misc :std/encoding/json :std/text/pregexp "../template/value" "settings" "locale" "helpers" "db" "model" "page" "web" "repo")
-(export dashboard)
+(export dashboard feed-by show-heatmap! show-feed! day-start infos pushed kind)
 
 (def kinds
   '#("" "create_repo" "rename_repo" "star_repo" "watch_repo" "commit_repo" "create_issue" "create_pull_request" "transfer_repo" "push_tag" "comment_issue" "merge_pull_request" "close_issue" "reopen_issue" "close_pull_request"
@@ -53,6 +53,19 @@
             (let (whose (hash-ref (or org u) 'id)) (append [whose] who (if (on? (hash-ref u 'is_admin)) [] [(hash-ref u 'id) whose]) values*)))))
 
 (def (day-start s) (day-seconds s))
+;; what somebody did, or what happened in an organisation, as viewer (a row or #f) may see it
+(def (feed-by who viewer condition . values*)
+  (let-values (((readable given) (readable-condition viewer)))
+    (let ((id (hash-ref who 'id)) (all? (and viewer (on? (hash-ref viewer 'is_admin)))))
+      (values (string-append " FROM action JOIN repository ON repository.id = action.repo_id WHERE action.user_id = ? AND " readable (if (eqv? (hash-ref who 'type) 1) "" " AND action.act_user_id = action.user_id")
+                             (cond (all? "") (viewer " AND (action.act_user_id IN (?, ?) OR action.act_user_id IN (SELECT id FROM user WHERE keep_activity_private = 0 AND visibility IN (0, 1)))") (else " AND action.act_user_id IN (SELECT id FROM user WHERE keep_activity_private = 0 AND visibility = 0)")) condition)
+              (append [id] given (cond (all? []) (viewer [(hash-ref viewer 'id) (if (eqv? (hash-ref who 'type) 1) id (hash-ref viewer 'id))]) (else [])) values*)))))
+(def (show-heatmap! rq from given)
+  (let (l (apply rows (string-append "SELECT action.created_unix / 900 * 900 AS at, count(action.user_id) AS n" from " GROUP BY at ORDER BY at") given))
+    (put! rq 'HeatmapData (map (lambda (r) (vector "timestamp" (hash-ref r 'at) "contributions" (hash-ref r 'n))) l) 'HeatmapTotalContributions (apply + (map (cut hash-ref <> 'n) l)))))
+(def (show-feed! rq viewer from given size number) ; => how many there are
+  (put! rq 'Feeds (map (cut action-object <> viewer) (apply rows (string-append "SELECT action.*" from " ORDER BY action.created_unix DESC LIMIT ? OFFSET ?") (append given [size (* size (- number 1))]))))
+  (apply value (string-append "SELECT count(*)" from) given))
 ;; org, team: rows; the page's data about them is there already
 (def (dashboard rq (org #f) (team #f) (team-object #f))
   (let* ((in-team (if team (string-append " AND action.repo_id IN (SELECT repo_id FROM team_repo WHERE team_id = " (number->string (hash-ref team 'id)) ")") "")) (u (rq-user rq)) (id (hash-ref u 'id)) (me (hash-ref (rq-data rq) 'SignedUser)) (number (max 1 (or (string->number (query rq "page")) 1))) (number (if (exact-integer? number) number 1)) (date (query rq "date")) (day (day-start date)) (size (string->number (setting "ui.FEED_PAGING_NUM" "20")))

@@ -1,6 +1,6 @@
 ;;; issue-view.ss: the page of one issue or pull request: its comments and what is beside them (ViewIssue in routers/web/repo/issue.go).
 (import :std/string/misc :std/text/pregexp :std/encoding/json
-        "../template/value" "settings" "locale" "helpers" "db" "model" "git" "web" "repo" "markup" "issues")
+        "../template/value" "settings" "locale" "helpers" "db" "files" "model" "git" "web" "repo" "markup" "issues")
 (export #t)
 
 (def (marked s rq names)                    ; Markdown of an issue; names: what @name, #number and commit ids point at
@@ -83,7 +83,7 @@
       'RefRepoID (n 'ref_repo_id) 'RefAction (n 'ref_action) 'RefIsPull (on? (of 'ref_is_pull)) 'RefRepo (if (memv type '(3 5 6)) (let (r (repo-by-id (of 'ref_repo_id))) (if r (new-object 'Repository 'FullName (string-append (hash-ref r 'owner_name) "/" (hash-ref r 'name))) (void))) (void))
       'RefIssueLink (ref (lambda (i) (field i 'Link []))) 'RefIssueTitle (ref (lambda (i) (field i 'Title []))) 'RefIssueIdent (ref (lambda (i) (string-append "#" (number->string (field i 'Index [])))))
       'RefCommentLink (ref (lambda (i) (cond ((zero? (n 'ref_comment_id)) (field i 'Link [])) ((value "SELECT id FROM comment WHERE id = ?" (n 'ref_comment_id)) (comment-link (field i 'Link []) (n 'ref_comment_id))) (else ""))))
-      'DependentIssue (if dependent (brief-issue dependent) (void)) 'CommitSHA (text (of 'commit_sha)) 'Line (count-of (of 'line)) 'TreePath (text (of 'tree_path)) 'Patch (text (of 'patch)) 'Invalidated (on? (of 'invalidated)) 'ReviewID (n 'review_id) 'Review (void) 'TimeID (n 'time_id) 'Time (void)
+      'DependentIssue (if dependent (brief-issue dependent) (void)) 'CommitSHA (text (of 'commit_sha)) 'Line (count-of (of 'line)) 'TreePath (text (of 'tree_path)) 'Patch (text (of 'patch)) 'Invalidated (on? (of 'invalidated)) 'ReviewID (n 'review_id) 'Review (void) 'TimeID (n 'time_id) 'Time (let (t (and time? (> (n 'time_id) 0) (row "SELECT id, deleted FROM tracked_time WHERE id = ?" (n 'time_id)))) (if t (new-object 'TrackedTime 'ID (hash-ref t 'id) 'Deleted (on? (hash-ref t 'deleted))) (void)))
       'CommitsNum 0 'Commits [] 'IsForcePush #f 'OldCommit "" 'NewCommit "" 'ResolveDoerID (n 'resolve_doer_id) 'ResolveDoer (if (> (n 'resolve_doer_id) 0) (user-or-ghost (n 'resolve_doer_id)) (void)) 'IsResolved (not (zero? (n 'resolve_doer_id))))))
 
 ;; the rows someone may see: a pending review is its writer's alone, a reference from a repository they can't read is left out
@@ -131,15 +131,17 @@
 
 ;;; Beside the comments
 
+;; one they may not read: that it is there and can be taken away, not what or where (Forgejo tells who may write here its title)
+(def (nameless-issue i) (new-object 'Issue 'ID (hash-ref i 'id) 'Index 0 'RepoID 0 'Title "" 'IsClosed (on? (hash-ref i 'is_closed)) 'IsPull (on? (hash-ref i 'is_pull)) 'Link "" 'Repo (new-object 'Repository 'FullName "" 'OwnerName "" 'Name "")))
 (def (dependencies sql id repo doer)        ; those they may read, and the others
-  (let* ((l (map (lambda (i) (let (r (repo-by-id (hash-ref i 'repo_id))) (cons (may-read? doer r (on? (hash-ref i 'is_pull))) (let (b (brief-issue i)) (new-object 'DependencyInfo 'Issue b 'DependentIssue b 'RepoID (hash-ref i 'repo_id) 'Repository (field b 'Repo []))))))
+  (let* ((l (map (lambda (i) (let* ((r (repo-by-id (hash-ref i 'repo_id))) (reads? (may-read? doer r (on? (hash-ref i 'is_pull))))) (cons reads? (let (b (if reads? (brief-issue i) (nameless-issue i))) (new-object 'DependencyInfo 'Issue b 'DependentIssue b 'RepoID (hash-ref i 'repo_id) 'Repository (field b 'Repo []))))))
                  (rows sql id))))
     (values (map cdr (filter car l)) (map cdr (filter (lambda (p) (not (car p))) l)))))
 (def (unit-config repo type) (let* ((s (value "SELECT config FROM repo_unit WHERE repo_id = ? AND type = ?" (hash-ref repo 'id) type)) (t (and s (with-catch (lambda (_) #f) (lambda () (string->json s (JSONReadOptions object-as-hash: #t))))))) (if (hash-table? t) t (make-hash-table))))
 (def (config-on? t k default) (let (v (or (hash-get t k) (hash-get t (symbol->string k)))) (cond ((or (hash-key? t k) (hash-key? t (symbol->string k))) (eq? v #t)) (else default))))
 (def (upload-context! rq link (index #f)) ; index: of the issue the files are for
-  (let (types (setting "attachment.ALLOWED_TYPES" ".avif,.cpuprofile,.csv,.dmp,.docx,.fodg,.fodp,.fods,.fodt,.gif,.gz,.jpeg,.jpg,.json,.jsonc,.log,.md,.mov,.mp4,.odf,.odg,.odp,.ods,.odt,.patch,.pdf,.png,.pptx,.svg,.tgz,.txt,.webm,.webp,.xls,.xlsx,.zip"))
-    (put! rq 'IsAttachmentEnabled (setting-on? "attachment.ENABLED" #t) 'UploadUrl (string-append link "/issues/attachments") 'UploadRemoveUrl (string-append link "/issues/attachments/remove") 'UploadLinkUrl (string-append link "/issues/" (if index (string-append (number->string index) "/") "") "attachments") 'UploadAccepts (pregexp-replace* "\\|" types ",")
+  (let (types (types-for-issues))
+    (put! rq 'IsAttachmentEnabled (attachments-on?) 'UploadUrl (string-append link "/issues/attachments") 'UploadRemoveUrl (string-append link "/issues/attachments/remove") 'UploadLinkUrl (string-append link "/issues/" (if index (string-append (number->string index) "/") "") "attachments") 'UploadAccepts (pregexp-replace* "\\|" types ",")
       'UploadMaxFiles (or (string->number (setting "attachment.MAX_FILES" "5")) 5) 'UploadMaxSize (or (string->number (setting "attachment.MAX_SIZE" "2048")) 2048))))
 (def (hidden-types u)
   (let* ((s (and u (value "SELECT setting_value FROM user_setting WHERE user_id = ? AND setting_key = 'issue.hidden_comment_types'" (hash-ref u 'id)))) (n (or (and s (pregexp-match "^[0-9]{1,30}$" s) (string->number s)) 0)))
@@ -181,7 +183,7 @@
       (put! rq 'NumParticipants (length (data rq 'Participants)))
       (when write? (team-mentions! rq repo) (put! rq 'OpenMilestones (milestones repo #f) 'ClosedMilestones (milestones repo #t) 'Assignees (repo-assignees repo u) 'OpenProjects (repo-projects repo #f) 'ClosedProjects (repo-projects repo #t)))
       (when u (read-by! me i))
-      (when tracking? (times! rq u i write?))
+      (when tracking? (times! rq u i (may-track? u repo i mode)))
       (let-values (((by hidden) (dependencies "SELECT issue.* FROM issue JOIN issue_dependency d ON d.dependency_id = issue.id WHERE d.issue_id = ? ORDER BY issue.created_unix DESC, issue.id DESC" id repo u)) ((blocks blocks-hidden) (dependencies "SELECT issue.* FROM issue JOIN issue_dependency d ON d.issue_id = issue.id WHERE d.dependency_id = ? ORDER BY issue.created_unix DESC, issue.id DESC" id repo u)))
         (put! rq 'BlockedByDependencies by 'BlockedByDependenciesNotPermitted hidden 'BlockingDependencies blocks 'BlockingDependenciesNotPermitted blocks-hidden))
       (when pull? ((pull-details!) rq repo o mode directory refs i issue all))
@@ -199,7 +201,16 @@
   (let (id (hash-ref i 'id))
     (when (value "SELECT id FROM issue_user WHERE uid = ? AND issue_id = ? AND is_read = 0" me id) (run! "UPDATE issue_user SET is_read = 1 WHERE uid = ? AND issue_id = ?" me id))
     (when (value "SELECT id FROM notification WHERE user_id = ? AND issue_id = ? AND status = 1 LIMIT 1" me id) (run! "UPDATE notification SET status = 2, updated_unix = ? WHERE user_id = ? AND issue_id = ? AND status = 1" (current-seconds) me id))))
-(def (times! rq u i write?)
+;; may u write down the time they spent on this: mode is theirs here
+(def (tracking-on? repo) (and (setting-on? "service.ENABLE_TIMETRACKING" #t) (memv 2 (repo-units repo)) (config-on? (unit-config repo 2) 'EnableTimetracker #t)))
+(def (may-track? u repo i mode)
+  (and u (tracking-on? repo)
+       (or (not (config-on? (unit-config repo 2) 'AllowOnlyContributorsToTrackTime (setting-on? "service.DEFAULT_ALLOW_ONLY_CONTRIBUTORS_TO_TRACK_TIME" #t)))
+           (can? mode repo (if (on? (hash-ref i 'is_pull)) 3 2) 2) (eqv? (hash-ref u 'id) (hash-ref i 'poster_id))
+           (value "SELECT id FROM issue_assignees WHERE issue_id = ? AND assignee_id = ? LIMIT 1" (hash-ref i 'id) (hash-ref u 'id)))
+       #t))
+(def (times! rq u i may?)
   (let* ((id (hash-ref i 'id)) (running (and u (value "SELECT id FROM stopwatch WHERE user_id = ? AND issue_id = ?" (hash-ref u 'id) id))) (other (and u (not running) (row "SELECT issue.* FROM issue JOIN stopwatch s ON s.issue_id = issue.id WHERE s.user_id = ? LIMIT 1" (hash-ref u 'id)))))
-    (put! rq 'IsStopwatchRunning (and running #t) 'HasUserStopwatch (and other #t) 'OtherStopwatchURL (if other (field (brief-issue other) 'Link []) "") 'CanUseTimetracker (and u write?)
-      'WorkingUsers (map (lambda (r) (vector (user-or-ghost (hash-ref r 'user_id)) (hash-ref r 'n))) (rows "SELECT user_id, sum(time) AS n FROM tracked_time WHERE issue_id = ? AND deleted = 0 GROUP BY user_id" id)))))
+    (put! rq 'IsStopwatchRunning (and running #t) 'HasUserStopwatch (and other #t) 'OtherStopwatchURL (if other (field (brief-issue other) 'Link []) "") 'CanUseTimetracker may?
+      'WorkingUsers (let (l (rows "SELECT user_id, sum(time) AS n FROM tracked_time WHERE issue_id = ? AND deleted = FALSE GROUP BY user_id ORDER BY user_id" id)) ; a map from people to seconds
+                      (if (null? l) [] (make-func (lambda (each) (for-each (lambda (r) (each (user-or-ghost (hash-ref r 'user_id)) (count-of (hash-ref r 'n)))) l))))))))

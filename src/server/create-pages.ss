@@ -2,8 +2,8 @@
 ;;; that looks for a template, the dashboard's list) and the list of forks (routers/web/repo/repo.go, pull.go). How one is made is
 ;;; in repositories.ss; who may is decided here.
 (import :std/net/http/server :std/string/misc :std/text/pregexp
-        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "page" "repo" (only-in "issue-write" id-of) (only-in "issue-view" branch-names) (only-in "git" all-refs)
-        (only-in "issue-sets" label-sets label-set) (only-in "issue-forms" whole yes? longer? sign-in-first) (only-in "settings-pages" wrong!)
+        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "page" "repo" (only-in "issue-write" id-of) (only-in "issue-view" branch-names) (only-in "git" all-refs) (only-in "code-write" sync-fork!)
+        (only-in "issue-sets" label-sets label-set) (only-in "issue-forms" define-form! whole yes? longer? sign-in-first) (only-in "settings-pages" wrong!)
         (only-in "api" make-call call-headers) (only-in "api-objects" null) (only-in "api-read" search-repos) "repositories")
 (export say-why! limit-words create-page repo-search-page fork-by-id fork-page forks-page)
 
@@ -88,10 +88,14 @@
       "has_pull_requests" #f "has_projects" #f "has_releases" #f "has_packages" #f "has_actions" #f "ignore_whitespace_conflicts" #f "allow_merge_commits" #f "allow_rebase" #f "allow_rebase_explicit" #f "allow_squash_merge" #f "allow_fast_forward_only_merge" #f "allow_rebase_update" #f
       "default_delete_branch_after_merge" #f "default_merge_style" "" "default_allow_maintainer_edit" #f "default_update_style" "" "avatar_url" "" "internal" (and (not (flag 'is_private)) (eqv? (hash-ref (user-by-id (of 'owner_id)) 'visibility) 2)) "mirror_interval" "" "object_format_name" ""
       "mirror_updated" no-time "repo_transfer" null "topics" null)))
+;; the worst word on the last commit of its default branch, as Forgejo's cache has it
+(def (status-few r)
+  (let (s (row "SELECT s.state, s.target_url FROM commit_status_summary s JOIN branch b ON b.repo_id = s.repo_id AND b.commit_id = s.sha WHERE b.repo_id = ? AND b.name = ? AND b.is_deleted = 0" (id-of r) (text (hash-ref r 'default_branch))))
+    (if (not s) null (vector "ID" 0 "Index" 0 "RepoID" 0 "Repo" null "State" (hash-ref s 'state) "SHA" "" "TargetURL" (text (hash-ref s 'target_url)) "Description" "" "ContextHash" "" "Context" "" "Creator" null "CreatorID" 0 "CreatedUnix" 0 "UpdatedUnix" 0))))
 (def (repo-search-page rq) (if (rq-user rq) (found-for-pages rq) (sign-in-first rq)))
 (def (found-for-pages rq)
   (let* ((c (make-call rq (rq-user rq) #f 'all #f #f #f 0 [])) (count? (yes? (query rq "count_only")))
-         (a (search-repos c (lambda (words) (raise (plain 422 (string-append words "\n")))) (lambda (c l) (if count? [] (map (lambda (r) (vector "repository" (few-fields r) "latest_commit_status" null "locale_latest_commit_status" "")) l)))))
+         (a (search-repos c (lambda (words) (raise (plain 422 (string-append words "\n")))) (lambda (c l) (if count? [] (map (lambda (r) (vector "repository" (few-fields r) "latest_commit_status" (status-few r) "locale_latest_commit_status" (let (s (status-few r)) (if (eq? s null) "" (tr-text (string-append "repo.commitstatus." (vector-ref s 9))))))) l)))))
          (headers (append (filter (lambda (h) (member (car h) '("X-Total-Count"))) (call-headers c)) '(("Access-Control-Expose-Headers" . "X-Total-Count")))))
     (if count? (json-answer* headers (string->utf8 "{\"ok\":true}\n")) (json-answer* headers (answer-body a)))))
 (def (json-answer* headers bytes) (make-answer 200 (append headers '(("Content-Type" . "application/json;charset=utf-8") ("Cache-Control" . "max-age=0, private, must-revalidate") ("X-Content-Type-Options" . "nosniff") ("X-Frame-Options" . "SAMEORIGIN"))) bytes))
@@ -142,3 +146,14 @@
                  (l (apply rows (string-append "SELECT * " condition " ORDER BY id LIMIT ? OFFSET ?") (append values* [forks-shown (* forks-shown (- at 1))]))))
             (put! rq 'Title (tr-text "repo.forks") 'Forks (map (lambda (r) (repo-object r (user-by-id (hash-ref r 'owner_id)) (repo-units r))) l) 'Page (pagination (apply value (string-append "SELECT count(*) " condition) values*) forks-shown at 5))
             (page rq 200 "repo/forks")))))))
+;; the button that brings a fork's branch up to date
+(define-form! "sync_fork"
+  (lambda (rq u repo o mode directory rest form)
+    (let ((branch (form-value form "branch")) (reads? (lambda (r) (can? (mode-of u (hash-ref r 'id)) r 1 1))))
+      (if (or (pair? rest) (not (>= (unit-mode mode 1) 2)) (on? (hash-ref repo 'is_mirror))) (not-found rq)
+        (let (state (fork-state repo branch reads?))
+          (cond ((not state) (not-found rq))
+                (else
+                 (let (done (if (car state) (sync-fork! u repo branch) #t))
+                   (unless (eq? done #t) (flash! rq "error" (if (string? done) done (tr-text "repo.pulls.merge_out_of_date"))))
+                   (redirect (string-append (repo-link repo) "/src/branch/" (path-escape-segments branch)))))))))))

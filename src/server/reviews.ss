@@ -2,7 +2,7 @@
 ;;; someone has seen (routers/web/repo/pull_review.go, services/pull/review.go, models/issues/review.go).
 ;;; git is asked before a transaction begins.
 (import :std/net/http/server :std/string/misc :std/text/pregexp
-        "../template/value" "settings" "locale" "helpers" "db" "events" "git" "model" "protection" "web" "repo" "markup" "commits" "issues" "issue-view" "issue-write" "issue-forms" "pulls")
+        "../template/value" "settings" "locale" "helpers" "db" "files" "events" "git" "model" "protection" "web" "repo" "markup" "commits" "issues" "issue-view" "issue-write" "issue-forms" "pulls")
 (export pending-review last-review submit! keep-pending! known-id stale-for? pointed-at add-remark! tell-of-remark! may-ask? may-be-asked? ask! ask-no-more! official?)
 
 (def (pending-review u i) (row "SELECT * FROM review WHERE issue_id = ? AND reviewer_id = ? AND type = 0 ORDER BY id LIMIT 1" (id-of i) (id-of u)))
@@ -24,7 +24,7 @@
     (insert! "review" 'type type 'reviewer_id me 'reviewer_team_id 0 'original_author "" 'original_author_id 0 'issue_id id 'content content 'official (if official? 1 0) 'commit_id commit 'stale (if stale? 1 0) 'dismissed 0 'created_unix at 'updated_unix at)))
 
 ;; => the comment that shows it, or #f: nothing is said
-(def (submit! u repo i type content commit stale?)
+(def (submit! u repo i type content commit stale? files: (files []))
   (let* ((pending (pending-review u i)) (lines (if pending (rows "SELECT id, content FROM comment WHERE type = 21 AND review_id = ? ORDER BY id" (id-of pending)) [])) (counts? (memv type '(1 3))))
     (if (and (not (eqv? type 1)) (null? lines) (blank-text? content)) #f
       (let (official (and counts? (official? u repo i)))
@@ -34,11 +34,11 @@
                      (when counts? (run! "DELETE FROM review WHERE reviewer_id = ? AND issue_id = ? AND type = 4" (id-of u) (id-of i)))
                      (run! "UPDATE review SET content = ?, type = ?, official = ?, commit_id = ?, stale = ?, updated_unix = ? WHERE id = ?" content type (if official 1 0) commit (if stale? 1 0) (now) (id-of pending))
                      (id-of pending))))
-          (let* ((comment (add-comment! u repo i 22 'content content 'review_id id)) (named (note-mentions! u repo i content)))
+          (let* ((comment (let (comment (add-comment! u repo i 22 'content content 'review_id id)) (take-files! (id-of u) (id-of repo) (id-of i) comment files) comment)) (named (note-mentions! u repo i content)))
             (for-each (lambda (l) (feed! u repo #t 23 (feed-text i (abridged (text (hash-ref l 'content)))) (id-of l))) lines)
             (unless (and (eqv? type 2) (blank-text? content)) (feed! u repo #t (case type ((1) 21) ((3) 22) (else 23)) (feed-text i (abridged content)) comment))
-            (notify! u repo i comment) (for-each (lambda (to) (notify! u repo i comment to)) named)
-            (for-each (lambda (l) (for-each (lambda (to) (notify! u repo i (id-of l) to)) (note-mentions! u repo i (text (hash-ref l 'content))))) lines)
+            (notify! u repo i comment) (for-each (lambda (to) (notify! u repo i comment to)) named) (post! u repo i 'review comment named)
+            (for-each (lambda (l) (let (named (note-mentions! u repo i (text (hash-ref l 'content)))) (for-each (lambda (to) (notify! u repo i (id-of l) to)) named) (post! u repo i 'mentioned (id-of l) named))) lines)
             (tell! u repo 'issue i "reviewed" review: (cons type content) reviewer: u)
             comment))))))
 
@@ -60,7 +60,7 @@
      ((kept-out u repo mode i) => values)
      (else
       (let* ((stale? (and (memv type '(1 3)) (stale-for? directory (row "SELECT * FROM pull_request WHERE issue_id = ?" (id-of i)) commit)))
-             (id (in-transaction (lambda () (submit! u repo i type (form-value form "content") (or commit "") stale?)))))
+             (id (in-transaction (lambda () (submit! u repo i type (form-value form "content") (or commit "") stale? files: (sent-files form))))))
         (if id (go-to (at-comment repo i id)) (told (tr-text "repo.issues.review.content.empty"))))))))
 
 ;;; A remark on lines
@@ -107,7 +107,7 @@
 (def (add-remark! u repo i review content path extra commit at patch invalidated?) ; => its id
   (add-comment! u repo i 21 'content content 'line at 'extra_lines_count extra 'tree_path path 'commit_sha commit 'review_id review 'patch patch 'invalidated (if invalidated? 1 0)))
 (def (tell-of-remark! u repo i id content (hooks? #t)) ; by the API Forgejo's webhooks don't hear of one
-  (let (named (note-mentions! u repo i content)) (feed! u repo #t 23 (feed-text i (abridged content)) id) (notify! u repo i id) (for-each (lambda (to) (notify! u repo i id to)) named) (when hooks? (tell! u repo 'comment i (comment-row id) "created"))))
+  (let (named (note-mentions! u repo i content)) (feed! u repo #t 23 (feed-text i (abridged content)) id) (notify! u repo i id) (for-each (lambda (to) (notify! u repo i id to)) named) (when hooks? (tell! u repo 'comment i (comment-row id) "created")) (post! u repo i (if hooks? 'comment 'mentioned) id named)))
 (def (line-form rq u repo o mode directory i form)
   (let* ((of (lambda (name) (form-value form name))) (side (of "side")) (line (* (whole (of "line")) (if (string=? side "previous") -1 1))) (extra (whole (of "extra_lines_count"))) (path (of "path")) (content (of "content")) (origin (of "origin")) (pr (row "SELECT * FROM pull_request WHERE issue_id = ?" (id-of i)))
          (reply (whole (of "reply"))) (answered (and (> reply 0) (row "SELECT * FROM review WHERE id = ? AND issue_id = ? AND (type <> 0 OR reviewer_id = ?)" reply (id-of i) (id-of u)))) (pending? (if (> reply 0) (and answered (eqv? 0 (hash-ref answered 'type))) (not (yes? (of "single_review"))))))
@@ -115,7 +115,7 @@
      ((or (not (member origin '("timeline" "diff"))) (not (member side '("previous" "proposed"))) (string=? path "")) (plain 400 "This form is not complete.\n"))
      ((string=? content "") (flash! rq "error" (string-append (tr-text "form.Content") (tr-text "form.require_error"))) (redirect (files-of repo i)))
      ((zero? line) (plain 400 "No such line.\n")) ((not (<= 0 extra 49)) (plain 400 (if (< extra 0) "extra_lines_count must be >= 0\n" "a code comment may span at most 50 lines\n")))
-     ((and (> reply 0) (not answered)) (not-found rq)) ((kept-out u repo mode i) => values) ((positive? (string-length (of "files"))) (plain 501 "Files with a comment are not ported yet.\n"))
+     ((and (> reply 0) (not answered)) (not-found rq)) ((kept-out u repo mode i) => values)
      (else
       (let* ((known? (and (> reply 0) (not pending?) (value "SELECT id FROM comment WHERE issue_id = ? AND tree_path = ? AND line = ? AND type = 21 LIMIT 1" (id-of i) path line))) (review (if known? answered (pending-review u i))) (latest (known-id directory (of "latest_commit_id"))))
         (let-values (((commit at patch invalidated?) (pointed-at directory i pr review path line extra (known-id directory (of "before_commit_id")) latest)))
@@ -124,6 +124,7 @@
                       (lambda ()
                         (let* ((review (if known? answered (pending-review u i))) (in (if review (id-of review) (new-review! u i 0 "" (or latest commit) #f #f)))
                                (id (add-remark! u repo i in content path extra commit at patch invalidated?)))
+                          (take-files! (id-of u) (id-of repo) (id-of i) id (sent-files form))
                           (cond
                            (known? (tell-of-remark! u repo i id content))
                            ((not pending?) (submit! u repo i 2 "" (or latest commit) #f)))
@@ -166,7 +167,7 @@
       (let (official (official? who repo i))
         (when official (unofficial! i (id-of who)))
         (let* ((review (new-review! who i 4 "" "" official #f)) (comment (add-comment! u repo i 27 'assignee_id (id-of who) 'review_id review)))
-          (unless (eqv? (id-of u) (id-of who)) (notify! u repo i comment (id-of who)) (tell! u repo 'issue i "review_requested" reviewer: who)) #t))))))
+          (unless (eqv? (id-of u) (id-of who)) (notify! u repo i comment (id-of who)) (post! u repo i 'asked comment [(id-of who)]) (tell! u repo 'issue i "review_requested" reviewer: who)) #t))))))
 (def (ask-no-more! u repo i who)
   (let (last (last-review i (id-of who) "4"))
     (when last

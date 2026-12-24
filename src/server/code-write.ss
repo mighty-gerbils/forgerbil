@@ -7,7 +7,7 @@
 
 ;; a name git takes for a branch ("heads") or a tag ("tags")
 (def (good-ref? directory kind name)
-  (and (ref-name? name) (not (string-prefix? "-" name)) (not (string-index name #\nul)) (git-text directory "check-ref-format" (string-append "refs/" kind "/" name)) #t))
+  (and (ref-name? name) (not (string-prefix? "-" name)) (not (and (string=? kind "heads") (string=? name "HEAD"))) (not (string-index name #\nul)) (git-text directory "check-ref-format" (string-append "refs/" kind "/" name)) #t))
 
 ;;; Files
 
@@ -62,7 +62,7 @@
                 (if (null? l) (reverse out)
                   (let* ((c (car l)) (path (file-change-path c)) (from (file-change-from c)) (was (at from)) (drop (lambda (p) (string-append "0 " nothing "\t" p "\x0;"))))
                     (if (string=? (file-change-operation c) "delete") (loop (cdr l) (filter (lambda (p) (not (string=? p path))) made) (cons (drop path) out))
-                      (let* ((create? (string=? (file-change-operation c) "create")) (id (string-trim (or (git-fed directory ["hash-object" "-w" "--stdin"] (file-change-bytes c) []) (error "git could not keep a file"))))
+                      (let* ((create? (string=? (file-change-operation c) "create")) (bytes (file-change-bytes c)) (id (if (pair? bytes) (cadr bytes) (string-trim (or (git-fed directory ["hash-object" "-w" "--stdin"] bytes []) (error "git could not keep a file")))))
                              (line (string-append (if (and was (not create?)) (entry-mode was) "100644") " " id "\t" path "\x0;")) (moved? (and was (not (string=? from path)) (not (equal? (entry-type was) "tree")))))
                         (when (and create? (member path made)) (fail 'there "repository file already exists [path: " path "]"))
                         (loop (cdr l) (cons path made) (cons line (if moved? (cons (drop from) out) out)))))))))
@@ -71,10 +71,52 @@
                        (unless (or (not root) (git ["read-tree" root] "")) (error "git could not read a tree"))
                        (unless (git ["update-index" "--add" "-z" "--index-info"] (apply string-append entries)) (fail 'path "git can't keep files by these names."))
                        (string-trim (or (git ["write-tree"] "") (error "git could not write a tree"))))))
+             (_ (for-each (lambda (c) (unless (or (string=? (file-change-operation c) "delete") (entry-at directory tree (names-of (file-change-path c)))) (fail 'path "git doesn't keep a file by this name [path: " (file-change-path c) "]"))) changes)) ; it passes over what other systems take for .git
              (id (new-commit! directory tree (if old [old] []) (string-append (string-trim message) "\n" (if signoff? (string-append "\nSigned-off-by: " (car committer) " <" (cdr committer) ">") "")) author committer author-at committer-at)))
         (let (why (change-refusal u repo new-branch there id)) (when why (fail 'protected why)))
         (unless (move-branch! u repo new-branch there id) (fail 'moved "The branch " new-branch " can't be moved: it changed meanwhile, or another has a name in its way."))
         (values id (map file-change-path changes))))))
+;; A patch made a commit on branch, or on new-branch from there. What it changes is only known afterwards, so a rule is asked of the commit
+;; => (values its id #f), or (values #f [why words]); why: as above, or patch: it doesn't fit
+(def (apply-patch! u repo patch branch new-branch message author committer author-at committer-at signoff? force?)
+  (let/cc return
+    (def (fail why . words) (return #f [why (apply string-append words)]))
+    (let* ((directory (repo-path repo)) (branch (if (string=? branch "") (text (hash-ref repo 'default_branch)) branch)) (new-branch (if (string=? new-branch "") branch new-branch)) (same? (string=? branch new-branch))
+           (old (or (branch-commit directory branch) (fail 'gone "branch does not exist [name: " branch "]"))) (there (if same? old (branch-commit directory new-branch))) (root (commit-tree (read-commit directory old))))
+      (unless same?
+        (unless (good-ref? directory "heads" new-branch) (fail 'path "not a name for a branch: " new-branch))
+        (when (and there (not force?)) (fail 'branch-there "branch already exists [name: " new-branch "]")))
+      (let* ((tree (with-index directory
+                     (lambda (git)
+                       (unless (git ["read-tree" root] "") (error "git could not read a tree"))
+                       (unless (git ["apply" "--cached" "--recount" "--ignore-whitespace" "--whitespace=fix" "--binary" "-3"] patch) (fail 'patch "The patch doesn't fit."))
+                       (string-trim (or (git ["write-tree"] "") (fail 'patch "The patch doesn't fit."))))))
+             (id (new-commit! directory tree [old] (string-append (string-trim message) "\n" (if signoff? (string-append "\nSigned-off-by: " (car committer) " <" (cdr committer) ">") "")) author committer author-at committer-at)))
+        (let (why (change-refusal u repo new-branch there id)) (when why (fail 'protected why)))
+        (unless (move-branch! u repo new-branch there id) (fail 'moved "The branch " new-branch " can't be moved: it changed meanwhile, or another has a name in its way."))
+        (values id #f)))))
+;; What a commit changed made again on branch, or taken back there (against its first parent): as apply-patch!
+(def (pick! u repo commit revert? branch new-branch message author committer author-at committer-at signoff? force?)
+  (let/cc return
+    (def (fail why . words) (return #f [why (apply string-append words)]))
+    (let* ((directory (repo-path repo)) (same? (string=? branch new-branch)) (old (or (branch-commit directory branch) (fail 'gone "branch does not exist [name: " branch "]"))) (there (if same? old (branch-commit directory new-branch)))
+           (parents (commit-parents (read-commit directory commit))) (parent (if (pair? parents) (car parents) (string-trim (or (git-fed directory ["hash-object" "-w" "-t" "tree" "--stdin"] (u8vector) []) (error "git could not keep an empty tree"))))))
+      (unless same?
+        (unless (good-ref? directory "heads" new-branch) (fail 'path "not a name for a branch: " new-branch))
+        (when (and there (not force?)) (fail 'branch-there "branch already exists [name: " new-branch "]")))
+      (let-values (((tree files words) (if revert? (merged-tree directory old parent commit) (merged-tree directory old commit parent))))
+        (unless tree (fail 'patch (if (pair? files) (string-append "conflicts in " (car files)) "it doesn't fit")))
+        (let* ((id (new-commit! directory tree [old] (string-append (string-trim message) "\n" (if signoff? (string-append "\nSigned-off-by: " (car committer) " <" (cdr committer) ">") "")) author committer author-at committer-at)))
+          (let (why (change-refusal u repo new-branch there id)) (when why (fail 'protected why)))
+          (unless (move-branch! u repo new-branch there id) (fail 'moved "The branch " new-branch " can't be moved: it changed meanwhile, or another has a name in its way."))
+          (values id #f))))))
+;; a fork's branch moved on to where the same one is in what it was made from; fork-state (repo.ss) has said that it may. => #t, a text (what a rule says) or moved
+(def (sync-fork! u repo branch)
+  (with-lock merging
+    (lambda ()
+      (let* ((directory (repo-path repo)) (base (row "SELECT * FROM repository WHERE id = ?" (hash-ref repo 'fork_id))) (there (and base (repo-path base))) (old (branch-commit directory branch)) (new (and there (branch-commit there branch))))
+        (cond ((not (and old new (git-text directory "fetch" "--no-tags" "--no-write-fetch-head" "--quiet" "--end-of-options" there (string-append "refs/heads/" branch)) (equal? (merge-base directory old new) old))) 'moved)
+              ((change-refusal u repo branch old new) => values) ((move-branch! u repo branch old new) #t) (else 'moved))))))
 ;; may it be done to what is there? (handleCheckErrors)
 (def (check-change at names-of same? fail c)
   (let* ((operation (file-change-operation c)) (path (file-change-path c)) (from (file-change-from c)) (sha (file-change-sha c)))

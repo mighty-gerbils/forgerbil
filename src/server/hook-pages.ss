@@ -1,9 +1,9 @@
 ;;; hook-pages.ss: webhooks in the settings of a repository, an organisation or one's own account (routers/web/repo/setting/webhook.go and
-;;; the forms of services/webhook). Whoever calls hooks-page has asked who it is. Not here: sourcehut builds, git's hooks, the administrators' pages.
+;;; the forms of services/webhook). Whoever calls hooks-page has asked who it is. Not here: sourcehut builds, git's hooks.
 (import :std/net/http/server :std/string/misc :std/text/pregexp
         "../template/value" "settings" "locale" "helpers" "db" "git" "model" "glob" "web" "page" (only-in "issue-write" id-of) (only-in "issue-forms" whole yes? longer?) (only-in "settings-pages" told sent-on wrong! define-pages-below!) (only-in "pulls" branch-commit)
         "webhooks" (only-in "hook-sender" web-address?))
-(export hooks-page make-hooked check-hook-types slack-channel? meta-of types)
+(export hook-shown handler-object hooks-page make-hooked check-hook-types slack-channel? meta-of types)
 
 ;; type, its icon, what it is told by: 'any (address, method and kind chosen), 'post (POST), 'chat (an address only), or a form of its own
 (def types
@@ -45,8 +45,10 @@
 
 (def (hooks-page rq place rest form)        ; form: #f for a page
   (using (p place : hooked)
-    (def (start! title) (p.start!) (put! rq 'Title title 'PageIsSettingsHooks #t 'BaseLink p.link 'BaseLinkNew p.link 'WebhookList (map handler-object types)))
-    (def (one! t title mark object meta) (start! (tr-text title)) (unless p.repo (put! rq 'EnableFeed #f)) (put! rq mark #t 'HookType (car t) 'WebhookHandler (handler-object t) 'Webhook object 'HookMetadata meta))
+    (def (gone) (unless p.repo (p.start!) (put! rq 'EnableFeed #f)) (not-found rq)) ; its title names the organisation
+    (def for-new (if (string=? p.link "/admin/hooks") (string-append "/admin/" (symbol->string (car p.whose)) "-hooks") p.link))
+    (def (start! title) (p.start!) (put! rq 'Title title 'PageIsSettingsHooks #t 'BaseLink (if (member "new" rest) for-new p.link) 'BaseLinkNew for-new 'WebhookList (map handler-object types)))
+    (def (one! t title mark object meta) (start! (tr-text title)) (unless p.repo (put! rq 'EnableFeed #f 'RepoCount "" 'ProjectCount "" 'PackageCount "")) (put! rq mark #t 'HookType (car t) 'WebhookHandler (handler-object t) 'Webhook object 'HookMetadata meta))
     (def (the id) (let (h (hook-by p.whose (whole id))) h))
     (def (history! h) (put! rq 'History (map task-object (recent-tasks h))))
     (def (again given fault meta) (apply wrong! rq fault) (page rq 422 p.one-page))
@@ -57,27 +59,27 @@
        (let (h (the (form-value form "id"))) (if h (begin (delete-hook! h) (sent-on rq p.link "success" (tr-text "repo.settings.webhook_deletion_success"))) (sent-on rq p.link "error" "There is no such webhook."))))
       ([_ type "new"]
        (let (t (assoc type types))
-         (cond ((not t) (not-found rq)) ((not form) (one! t "repo.settings.add_webhook" 'PageIsSettingsHooksNew new-hook (void)) (page rq 200 p.one-page))
+         (cond ((not t) (gone)) ((not form) (one! t "repo.settings.add_webhook" 'PageIsSettingsHooksNew new-hook (void)) (page rq 200 p.one-page))
                (else (let-values (((given fault) (read-form t form)))
                        (if (not fault) (begin (add-hook! p.whose given) (told rq p.link "success" (tr-text "repo.settings.add_hook_success")))
                          (begin (one! t "repo.settings.add_webhook" 'PageIsSettingsHooksNew (given-object 0 0 given) (meta-object type (hash-ref given 'meta))) (again given fault #f))))))))
       ([_ id . more]
        (let* ((h (the id)) (t (and h (assoc (text (hash-ref h 'type)) types))) (here (and h (string-append p.link "/" (number->string (id-of h))))))
          (cond
-          ((not h) (not-found rq))
+          ((not h) (gone))
           ((and form (equal? more '("test")) p.repo)
            (let* ((directory (repo-path p.repo)) (home (text (hash-ref p.repo 'default_branch))) (id (branch-commit directory home)))
              (in-transaction (lambda () (try-hook! h (rq-user rq) p.repo (string-append "refs/heads/" home) (or id (nothing-there p.repo)) (short-commit p.repo id))))
              (flash! rq "info" (tr-text "repo.settings.webhook.delivery.success")) (make-answer 200 [] (u8vector))))
-          ((and form (= (length more) 2) (string=? (car more) "replay")) (if (replay! h (cadr more)) (told rq here "success" (tr-text "repo.settings.webhook.delivery.success")) (not-found rq)))
-          ((pair? more) (not-found rq))
+          ((and form (= (length more) 2) (string=? (car more) "replay")) (if (replay! h (cadr more)) (told rq here "success" (tr-text "repo.settings.webhook.delivery.success")) (gone)))
+          ((pair? more) (gone))
           ((not t) (told rq p.link "error" "This kind of webhook can't be changed on this server yet."))
           ((not form) (one! t "repo.settings.update_webhook" 'PageIsSettingsHooksEdit (hook-shown h) (meta-object (car t) (text (hash-ref h 'meta)))) (history! h) (page rq 200 p.one-page))
           (else
            (let-values (((given fault) (read-form t form)))
              (if (not fault) (begin (in-transaction (lambda () (change-hook! h given))) (told rq here "success" (tr-text "repo.settings.update_hook_success")))
                (begin (one! t "repo.settings.update_webhook" 'PageIsSettingsHooksEdit (given-object (id-of h) (or (hash-ref h 'last_status) 0) given) (meta-object (car t) (hash-ref given 'meta))) (history! h) (again given fault #f))))))))
-      (else (not-found rq)))))
+      (else (gone)))))
 (def (given-object id status given) (let (of (cut hash-ref given <>)) (hook-object id (of 'url) (of 'http_method) (of 'content_type) (of 'secret) (of 'events) (of 'is_active) (of 'type) status (of 'header))))
 
 ;;; What was typed: => what is kept, and #f or (words mark)

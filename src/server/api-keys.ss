@@ -18,14 +18,14 @@
 (define-api! "GET" "users/:/keys" ["user"] (lambda (c name) (signed! c) (keys-listed c (user-named c name))))
 (define-api! "GET" "user/keys" ["user"] (lambda (c) (signed! c) (keys-listed c (call-user c))))
 (define-api! "GET" "user/keys/:" ["user"] (lambda (c id) (signed! c) (ok (key-json c (mine c id)))))
+(def (key-added c u)                        ; u's; who may has been asked
+  (let* ((given (body c '(("title" text #t) ("key" text #t) ("read_only" yes)))) (title (given "title")))
+    (when (> (string-length title) 50) (stop 422 "[title]: MaxSize"))
+    (let (r (with-catch (lambda (e) (if (refusal? e) e (raise e))) (lambda () (in-transaction (lambda () (add-key! u title (given "key")))))))
+      (if (not (refusal? r)) (json 201 (key-json c r))
+        (stop 422 (case (refusal-words r) ((used) "Key content has been used as non-deploy key") ((named) "Key title has been used") (else (string-append "Invalid key content: " (pregexp-replace* "<[^>]*>" (refusal-words r) "")))))))))
 (define-api! "POST" "user/keys" ["user"]
-  (lambda (c)
-    (signed! c) (unless (eq? (call-how c) 'password) (stop 401 "auth required")) (may-change! c)
-    (let* ((given (body c '(("title" text #t) ("key" text #t) ("read_only" yes)))) (title (given "title")))
-      (when (> (string-length title) 50) (stop 422 "[title]: MaxSize"))
-      (let (r (with-catch (lambda (e) (if (refusal? e) e (raise e))) (lambda () (in-transaction (lambda () (add-key! (call-user c) title (given "key")))))))
-        (if (not (refusal? r)) (json 201 (key-json c r))
-          (stop 422 (case (refusal-words r) ((used) "Key content has been used as non-deploy key") ((named) "Key title has been used") (else (string-append "Invalid key content: " (pregexp-replace* "<[^>]*>" (refusal-words r) ""))))))))))
+  (lambda (c) (signed! c) (unless (eq? (call-how c) 'password) (stop 401 "auth required")) (may-change! c) (key-added c (call-user c))))
 (define-api! "DELETE" "user/keys/:" ["user"]
   (lambda (c id)
     (may-change! c)

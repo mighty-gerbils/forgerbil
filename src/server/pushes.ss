@@ -180,7 +180,7 @@
                     (differs? (or (not base-id) (not (equal? (git-text directory "diff" "--name-only" "-z" new old base-id "--") "")))) (outdated (outdated-comments directory i new)))
                (in-transaction
                 (lambda ()
-                  (notify! u base i (push-comment! u base i forced? ids))
+                  (let (comment (push-comment! u base i forced? ids)) (notify! u base i comment) (post! u base i 'push comment))
                   (when differs?
                     (run! "UPDATE review SET stale = 1 WHERE issue_id = ?" (id-of i))
                     (let (rule (rule-of pr))
@@ -217,8 +217,3 @@
             (else default)))))
 (def (forget-old-branches!)
   (run! "DELETE FROM branch WHERE is_deleted = 1 AND deleted_unix < ?" (- (now) (seconds-of (setting "cron.deleted_branches_cleanup.OLDER_THAN" "24h") 86400))))
-(def (start-forgetting!)
-  (when (setting-on? "cron.deleted_branches_cleanup.ENABLED" #t)
-    (let (try! (lambda () (with-catch (lambda (e) (log-line "error: old branches can't be forgotten: " (call-with-output-string (cut display-exception e <>)))) forget-old-branches!)))
-      (when (setting-on? "cron.deleted_branches_cleanup.RUN_AT_START" #t) (try!))
-      (spawn (lambda () (let loop () (thread-sleep! 86400) (try!) (loop)))))))

@@ -19,6 +19,7 @@ def translated(p):
         elif k == "user": x = '"user"'
         elif k == "like": x = "ILIKE"
         elif k == "instr": x = "strpos"
+        elif k == "group_concat": x = "string_agg"
         elif k == "unixepoch": x = "(SELECT extract(epoch FROM now())::bigint) + 0 * length"; p[i + 2] = "'')"
         elif k == "char" and call: x = "chr"
         elif x in "01" and x:

@@ -1,7 +1,7 @@
 ;;; pulls.ss: a pull request's conversation, commits and files (routers/web/repo/pull.go, services/pull).
 (import :std/string/misc :std/text/pregexp :std/encoding/json :std/io :std/net/http/server
         "../template/value" "settings" "locale" "helpers" "db" "model" "protection" "web" "page" "markup" "repo" "diff" "commits" "issues" "issue-view"
-        (only-in "git" run-git git-text commit-id read-commit commit-message commit-author-name commit-author-email load-commits! remembered drain object-id? entry-at blob text-of entry-type))
+        (only-in "git" ref-name? branch-commit run-git git-text commit-id read-commit commit-message commit-author-name commit-author-email load-commits! remembered drain object-id? entry-at blob text-of entry-type))
 (export #t)
 
 (def (review-icon n) (case n ((1) "check") ((3) "diff") ((4) "dot-fill") (else "comment")))
@@ -20,10 +20,6 @@
 
 (def (head-ref pr) (string-append "refs/pull/" (number->string (hash-ref pr 'index)) "/head"))
 ;; what git allows in a name, so that none is read as more than a name (main^, main:file, main@{1})
-(def (ref-name? s)
-  (and (not (string=? s "")) (not (text-at s "..")) (not (text-at s "@{"))
-       (let loop ((i 0)) (or (= i (string-length s)) (let (c (string-ref s i)) (and (char>? c #\space) (not (memv c '(#\^ #\~ #\: #\? #\* #\[ #\\ #\delete))) (loop (+ i 1))))))))
-(def (branch-commit directory name) (and (ref-name? name) (commit-id directory (string-append "refs/heads/" name))))
 (def (merge-base directory a b) (remembered [directory 'base a b] (lambda () (let (s (git-text directory "merge-base" "--" a b)) (and s (let (l (string-split s #\newline)) (and (pair? l) (object-id? (car l)) (car l))))))))
 (def (commits-between directory from to)
   (remembered [directory 'between from to] (lambda () (filter object-id? (string-split (or (git-text directory "log" "--format=%H" (string-append from ".." to) "--") "") #\newline)))))
@@ -55,7 +51,6 @@
     (and from (make-found from head commits))))
 
 ;; what other programs said of its last commit, and what the branch's rule wants to hear
-(def (status-object s) (new-object 'CommitStatus 'State (state-of s) 'Context (text (hash-ref s 'context)) 'Description (text (hash-ref s 'description)) 'TargetURL (text (hash-ref s 'target_url))))
 (def (statuses! rq repo pr head)
   (let* ((rule (rule-of pr)) (asks? (and rule (on? (hash-ref rule 'enable_status_check)) #t)) (l (if head (statuses-of (hash-ref repo 'id) head) [])) (said (map (lambda (s) (text (hash-ref s 'context))) l))
          (fits? (lambda (wanted context) (or (string=? wanted context) (let (m (matcher wanted "")) (and m (m context)))))))
@@ -135,11 +130,11 @@
 
 ;;; The conversation
 
-(def (pushed-commits! c directory)
+(def (pushed-commits! c directory repo-id)
   (let* ((t (with-catch (lambda (_) #f) (lambda () (string->json (field c 'Content []) (JSONReadOptions object-as-hash: #t))))) (get (lambda (k) (and (hash-table? t) (or (hash-get t k) (hash-get t (symbol->string k)))))) (ids (let (l (get 'commit_ids)) (if (list? l) (filter object-id? l) []))) (force? (eq? #t (get 'is_force_push))))
     (set-field! c 'IsForcePush force?)
     (if (and force? (= (length ids) 2)) (begin (set-field! c 'OldCommit (car ids)) (set-field! c 'NewCommit (cadr ids)) (set-field! c 'Commits (map (lambda (_) (new-object 'SignCommitWithStatuses 'Status (void) 'Statuses [])) ids)))
-      (let (l (listed directory (filter (lambda (id) (commit-id directory id)) ids))) (set-field! c 'Commits l) (set-field! c 'CommitsNum (length l))))))
+      (let (l (listed directory repo-id (filter (lambda (id) (commit-id directory id)) ids))) (set-field! c 'Commits l) (set-field! c 'CommitsNum (length l))))))
 
 ;; who may ask for reviews (CanDoerChangeReviewRequests): who opened it, the repository's owner, collaborators, teams that see its pull requests
 (def (asks-reviewers? me repo poster)
@@ -173,7 +168,7 @@
                           (or (not merged?) (not (value "SELECT p.id FROM pull_request p JOIN issue i ON i.id = p.issue_id WHERE p.head_repo_id = ? AND p.head_branch = ? AND p.has_merged = 0 AND i.is_closed = 0 LIMIT 1" (hash-ref head-repo 'id) head-branch))))))
     (for-each (lambda (c)
                 (case (field c 'Type [])
-                  ((29) (pushed-commits! c directory))
+                  ((29) (pushed-commits! c directory (hash-ref repo 'id)))
                   ((22 32)
                    (let (r (or (review-by-id (field c 'ReviewID [])) (new-object 'Review 'ID 0 'Type 2 'Dismissed #f 'CodeComments (void) 'OriginalAuthor "" 'Reviewer (field c 'Poster []))))
                      (when (> (field r 'ID []) 0) (set-field! r 'CodeComments (table-of (map (lambda (p) (cons (car p) (table-of (by (cut field <> 'DisplayLine []) (cdr p))))) (by (cut field <> 'TreePath []) (line-comments issue rq repo owner names (field r 'ID []) #t))))))
@@ -215,7 +210,7 @@
      (let (f (assign-pull! rq repo o mode directory refs i issue))
        (cond
         ((not f) (not-found rq))
-        ((null? rest) (put! rq 'PageIsPullCommits #t 'Commits (listed directory (found-commits f)) 'CommitCount (length (found-commits f)) 'Username (hash-ref repo 'owner_name) 'Reponame (hash-ref repo 'name)) (page rq 200 "repo/pulls/commits"))
+        ((null? rest) (put! rq 'PageIsPullCommits #t 'Commits (listed directory (hash-ref repo 'id) (found-commits f)) 'CommitCount (length (found-commits f)) 'Username (hash-ref repo 'owner_name) 'Reponame (hash-ref repo 'name)) (page rq 200 "repo/pulls/commits"))
         ((and (null? (cdr rest)) (member (car rest) (found-commits f))) (files-page rq repo o mode directory i issue f (car rest) (car rest) #t))
         (else (not-found rq)))))))
 (define-one-issue-page! "files"
@@ -325,6 +320,6 @@
       (hash-put! (rq-page-data rq) 'prReview (go-map 'numberOfFiles (field (data rq 'DiffMetadata) 'TotalNumberOfFiles []) 'numberOfViewedFiles seen)))
     (when (eq? one? #t)
       (let (c (read-commit directory to))
-        (put! rq 'CommitID to 'Commit (known-commit to c) 'Author (or (author c) (void)) 'Verification (verification-of c) 'CommitStatus (void) 'CommitStatuses [])
+        (put! rq 'CommitID to 'Commit (known-commit to c) 'Author (or (author c) (void)) 'Verification (verification-of c)) (put-statuses! rq to 'CommitStatus 'CommitStatuses)
         (when previous (put! rq 'PrevCommitLink (string-append link "/commits/" previous))) (when next (put! rq 'NextCommitLink (string-append link "/commits/" next))) (note! rq directory to)))
     (page rq 200 "repo/pulls/files")))

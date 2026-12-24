@@ -1,6 +1,6 @@
 ;;; api-releases.ss: releases and their files in the API (routers/api/v1/repo/release.go, release_tags.go, release_attachment.go).
 (import :std/io :std/net/uri :std/net/http/server :std/string/misc :std/text/pregexp
-        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "multipart" "web" "repo" "issues" "issue-write" "code-write" "releases" "archives" "api" "api-objects"
+        "../template/value" "settings" "locale" "helpers" "db" "files" "git" "model" "multipart" "web" "repo" "issues" "issue-write" "code-write" "releases" "archives" "api" "api-objects"
         (only-in "api-read" code ok listed! every-of like empty? home-of) (only-in "api-write" nothing refuse))
 (export #t)
 
@@ -66,9 +66,9 @@
 (define-repo-change! "POST" "releases/:/assets" code 4
   (lambda (c id)
     (releases-writer! c)
-    (unless (setting-on? "attachment.ENABLED" #t) (missing "Attachment is not enabled"))
+    (unless (attachments-on?) (missing "Attachment is not enabled"))
     (let* ((rq (call-rq c)) (r (release-by-id c id)) (type (or (header rq "Content-Type") "")) (boundary (multipart-boundary type)) (name (asked c "name")) (url (asked c "external_url")) (kept #f) (sent-name "") (twice? #f) (done? #f)
-           (checked (lambda (name) (cond ((string=? name "") (stop 400 "Missing 'name' parameter")) ((not (file-allowed? name)) (stop 400 "This file's type is not allowed in releases here.")) (else name)))) (too-large (lambda () (stop 413 (string-append "A file may have " (setting "attachment.MAX_SIZE" "2048") " MB at most.")))))
+           (checked (lambda (name (uuid #f)) (cond ((string=? name "") (stop 400 "Missing 'name' parameter")) ((not (file-allowed? (types-for-releases) name uuid)) (stop 400 "This file's type is not allowed in releases here.")) (else name)))) (too-large (lambda () (stop 413 (string-append "A file may have " (setting "attachment.MAX_SIZE" "2048") " MB at most.")))))
       (when (and (not boundary) (string-prefix? "multipart/" (string-downcase type))) (stop 400 "a form in parts without its boundary"))
       (unwind-protect
         (using (req (rq-raw rq) : Request)
@@ -91,10 +91,10 @@
             (cond ((and twice? (not (string=? url ""))) (stop 400 "'attachment' and 'external_url' are mutually exclusive")) ((not (or twice? (not (string=? url "")))) (stop 400 "One of 'attachment' or 'external_url' is required"))))
            ((not (string=? url "")) (stop 400 "'attachment' and 'external_url' are mutually exclusive"))
            (else
-            (checked name) (set! twice? #t)
+            (set! twice? #t)
             (set! kept (keep-file! (lambda (take) (drain req.body (lambda (b n) (take b 0 n))))))
             (unless kept (too-large))))
-          (let (a (if twice? (add-file! (call-user c) (call-repo c) r (checked (if (string=? name "") sent-name name)) kept "")
+          (let (a (if twice? (add-file! (call-user c) (call-repo c) r (checked (if (string=? name "") sent-name name) (car kept)) kept "")
                       (begin (unless (web-address? url) (stop 400 (string-append "Invalid external URL: '" url "'"))) (add-file! (call-user c) (call-repo c) r (if (string=? name "") (address-name url) name) #f url))))
             (set! done? twice?) (json 201 (file-json a))))
         (when (and kept (not done?)) (delete-file (file-path (car kept))))))))
@@ -105,8 +105,8 @@
     (releases-writer! c)
     (let* ((given (body c '(("name" text) ("browser_download_url" text)))) (a (the-file c release-id id)) (old (text (hash-ref a 'external_url))) (name (given "name" "")) (url (given "browser_download_url" "")))
       (unless (string=? url "") (when (string=? old "") (stop 400 "existing attachment is not external")) (unless (web-address? url) (stop 400 (string-append "Invalid external URL: '" url "'"))))
-      (unless (or (string=? name "") (file-allowed? name)) (stop 400 "This file's type is not allowed in releases here."))
-      (run! "UPDATE attachment SET name = ?, external_url = ? WHERE id = ?" (if (string=? name "") (hash-ref a 'name) name) (if (string=? url "") old url) (id-of a))
+      (unless (or (string=? name "") (file-allowed? (types-for-releases) name (and (string=? old "") (hash-ref a 'uuid)))) (stop 400 "This file's type is not allowed in releases here."))
+      (run! "UPDATE attachment SET name = ?, external_url = ? WHERE id = ?" (if (string=? name "") (hash-ref a 'name) (short-name name)) (if (string=? url "") old url) (id-of a))
       (json 201 (file-json (the-file c release-id id))))))
 (define-repo-change! "DELETE" "releases/:/assets/:" code 4
   (lambda (c release-id id) (releases-writer! c) (let (a (the-file c release-id id)) (run! "DELETE FROM attachment WHERE id = ?" (id-of a)) (drop-file! a) (nothing 204))))

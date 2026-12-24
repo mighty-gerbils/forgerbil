@@ -1,8 +1,8 @@
 ;;; accounts.ss: what somebody can change about their own account, as rows: SSH keys, access tokens, the password, e-mail addresses,
 ;;; preferences (models/asymkey, models/auth/access_token.go, services/user). Callers know who asks and hold the transaction.
 ;;; What can't be done is raised as a `refusal`; its words are HTML, ready to be shown.
-(import :std/error :std/io :std/os/process :std/string/misc :std/text/pregexp :std/encoding/hex :std/encoding/base64 (only-in :std/crypto/random random-bytes) (only-in :std/crypto/digest sha256 sha1)
-        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "password" "outside" "mail" (only-in "web" good-key log-line) (only-in "orgs" draw-picture! refusal refusal? refusal-words make-refusal) (only-in "issue-write" insert! id-of))
+(import :std/error :std/io :std/os/process :std/string/misc :std/text/pregexp :std/encoding/hex :std/encoding/base64 (only-in :std/net/uri uri-encode uri-decode) (only-in :std/crypto/random random-bytes) (only-in :std/crypto/digest sha256 sha1)
+        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "password" "outside" "mail" (only-in "web" good-key log-line cookie set-cookie! new-session! session-cookie) (only-in "orgs" draw-picture! refusal refusal? refusal-words make-refusal) (only-in "issue-write" insert! id-of))
 (export #t)
 
 (def (words key . args) (safe-text (apply tr key args)))
@@ -222,12 +222,12 @@
 (def (good-name? s) (and (pregexp-match (if (setting-on? "service.ALLOW_DOTS_IN_USERNAMES" #t) "^[0-9a-zA-Z][-._0-9a-zA-Z]*$" "^[0-9a-zA-Z][-_0-9a-zA-Z]*$") s) (not (pregexp-match "[-._][-._]|[-._]$" s))))
 (def (whole-name name) (let (prefix (setting "service.USERNAME_PREFIX" "")) (if (string-prefix? prefix name) name (string-append prefix name))))
 ;; why somebody can't have this name and address, as [words mark-of-the-field], or #f
-(def (sign-up-fault name email)
+(def (sign-up-fault name email any-domain?: (any-domain? #f)) ; any-domain?: an administrator makes it
   (let* ((name (whole-name name)) (lower (string-downcase name)) (domain (address? email)) (days (or (string->number (setting "service.USERNAME_COOLDOWN_PERIOD" "0")) 0)) (was (and (> days 0) (value "SELECT created_unix FROM user_redirect WHERE lower_name = ?" lower))) (until (and was (+ was (* 86400 days)))))
     (cond ((or (not (good-name? name)) (> (string-length name) 40)) [(words "user.form.name_chars_not_allowed" name) 'Err_UserName]) ((member lower reserved-names) [(words "user.form.name_reserved" lower) 'Err_UserName])
           ((ormap (lambda (end) (and (string-suffix? end lower) end)) '(".keys" ".gpg" ".rss" ".atom" ".png")) => (lambda (end) [(words "user.form.name_pattern_not_allowed" (string-append "*" end)) 'Err_UserName]))
           ((and until (> until (current-seconds))) [(words "form.username_claiming_cooldown" (mail-date until)) 'Err_UserName])
-          ((not (and domain (allowed-domain? domain))) [(words "form.email_invalid") 'Err_Email])
+          ((not (and domain (or any-domain? (allowed-domain? domain)))) [(words "form.email_invalid") 'Err_Email])
           ((value "SELECT id FROM user WHERE lower_name = ?" lower) [(words "form.username_been_taken") 'Err_UserName])
           ((or (value "SELECT id FROM email_address WHERE lower_email = ?" (string-downcase email)) (value "SELECT id FROM user WHERE lower(email) = ? LIMIT 1" (string-downcase email))) [(words "form.email_been_used") 'Err_Email])
           (else #f))))
@@ -248,9 +248,9 @@
 ;;; What a mail's link is good for: "lookup:validator". The table keeps only the validator's hash; purpose: user_activation, password_reset, or email_activation:<address>
 
 (def (code-minutes) (or (string->number (setting "service.ACTIVE_CODE_LIVE_MINUTES" "180")) 180))
-(def (new-code! u purpose)
+(def (new-code! u purpose (seconds (* 60 (code-minutes))))
   (let ((lookup (hex-encode (random-bytes 32))) (validator (random-bytes 32)))
-    (insert! "forgejo_auth_token" 'uid (id-of u) 'lookup_key lookup 'hashed_validator (hex-encode (sha256 validator)) 'purpose purpose 'expiry (+ (current-seconds) (* 60 (code-minutes))))
+    (insert! "forgejo_auth_token" 'uid (id-of u) 'lookup_key lookup 'hashed_validator (hex-encode (sha256 validator)) 'purpose purpose 'expiry (+ (current-seconds) seconds))
     (string-append lookup ":" (hex-encode validator))))
 (def (code-row code purpose)                ; => its row, or #f: unknown, too old, or for something else
   (let* ((m (pregexp-match "^([0-9a-f]{64}):([0-9a-f]{64})$" code)) (t (and m (row "SELECT * FROM forgejo_auth_token WHERE lookup_key = ? AND purpose = ?" (cadr m) purpose))))
@@ -267,6 +267,23 @@
   (run! "UPDATE email_address SET is_primary = (lower_email = ?) WHERE uid = ?" (string-downcase s) (id-of u))
   (run! "DELETE FROM forgejo_auth_token WHERE uid = ?" (id-of u))
   (run! "DELETE FROM email_address WHERE uid = ? AND is_primary = 0 AND lower_email = ?" (id-of u) (string-downcase (hash-ref u 'email))))
+
+;;; "Remember me": the same kind of code in a cookie of its own. It leads to a new session when there is none any more (sessions are gone
+;;; when the server starts anew); it ends with a new password, another main address, or signing out
+
+(def (remember-cookie) (setting "security.COOKIE_REMEMBER_NAME" "persistent"))
+(def long-term "long_term_authorization")
+(def (remember! rq u)
+  (let (seconds (* 86400 (max 1 (or (string->number (setting "security.LOGIN_REMEMBER_DAYS" "31")) 31))))
+    (set-cookie! rq (remember-cookie) (uri-encode (in-transaction (lambda () (new-code! u long-term seconds)))) seconds)))
+(def (remembered-code rq) (let (c (cookie rq (remember-cookie))) (and c (< 0 (string-length c) 200) (let (s (with-catch false (lambda () (uri-decode c)))) (and s (code-row s long-term))))))
+(def (forget-me! rq) (when (cookie rq (remember-cookie)) (let (t (remembered-code rq)) (when t (forget-code! t))) (set-cookie! rq (remember-cookie) "" 0)))
+;; => a new session's name for who has such a cookie, or #f; a cookie that is no good goes. Who may not sign in is stopped after it, like with any session
+(def (session-again! rq)
+  (and (cookie rq (remember-cookie))
+       (let* ((t (remembered-code rq)) (u (and t (user-by-id (hash-ref t 'uid)))))
+         (if (not u) (begin (set-cookie! rq (remember-cookie) "" 0) #f)
+           (let (token (new-session! (id-of u))) (set-cookie! rq (session-cookie) token #f) token)))))
 
 ;; The mails about an account that need a code
 (def (mail-code! u purpose template subject . more) (apply mail-user! u template (tr-text subject) 'Code (in-transaction (lambda () (new-code! u purpose))) more))

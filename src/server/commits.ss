@@ -1,7 +1,7 @@
 ;;; commits.ss: a branch's history and a commit's page (routers/web/repo/commit.go and compare.go).
 (import :std/error :std/io :std/net/http/server :std/string/misc :std/text/pregexp
         "../template/value" "settings" "locale" "helpers" "db" "model" "git" "web" "page" "repo" "diff" "sanitize")
-(export listed git-answer set-view! show-outdated! assign-diff! totals verification-of first-of note! number-of flag-of author)
+(export listed raw-diff git-answer set-view! show-outdated! assign-diff! totals verification-of first-of note! number-of flag-of author named? define-commits-page!)
 
 (def (number-of rq name (otherwise 0)) (let (m (pregexp-match "^[0-9]{1,9}$" (query rq name))) (if m (string->number (car m)) otherwise)))
 (def (flag-of rq name) (and (member (query rq name) '("1" "t" "T" "true" "TRUE" "True")) #t))
@@ -14,13 +14,13 @@
 (def (user-with-email email) (row "SELECT u.* FROM user u JOIN email_address e ON e.uid = u.id WHERE e.lower_email = ? AND e.is_activated = 1" (string-downcase email)))
 (def not-signed (new-object 'Verification 'Verified #f 'Warning #f 'Reason "gpg.error.not_signed_commit"))
 
-(def (listed directory ids)
+(def (listed directory repo-id ids)          ; repo-id: whose statuses they are shown with
   (load-commits! directory ids)
-  (let (known (make-hash-table-string))
+  (let ((known (make-hash-table-string)) (said (statuses-said repo-id ids)))
     (map (lambda (id)
            (let* ((c (read-commit directory id)) (o (known-commit id c)) (email (commit-author-email c)) (u (hash-ref known email none)))
              (when (eq? u none) (set! u (or (author c) (void))) (hash-put! known email u))
-             (for-each (lambda (k v) (hash-put! (object-fields o) k v)) '(User Verification Status Statuses) [u not-signed (void) []])
+             (let-values (((worst all) (said id))) (for-each (lambda (k v) (hash-put! (object-fields o) k v)) '(User Verification Status Statuses) [u not-signed worst all]))
              o))
          ids)))
 (def (tags-of repo ids)                     ; a commit's id => its tags and releases
@@ -31,20 +31,25 @@
     table))
 (def (show-commits rq repo directory ids count)
   (unless (hash-get (rq-data rq) 'FileName) (put! rq 'PageIsCommits #t 'PageIsViewCode #t))
-  (put! rq 'Commits (listed directory ids) 'CommitCount count 'Username (field (hash-ref (rq-data rq) 'Owner) 'Name []) 'Reponame (hash-ref repo 'name))
+  (put! rq 'Commits (listed directory (hash-ref repo 'id) ids) 'CommitCount count 'Username (field (hash-ref (rq-data rq) 'Owner) 'Name []) 'Reponame (hash-ref repo 'name))
   (page rq 200 "repo/commits"))
 
 (def page-size 50)
+(def commits-pages (make-hash-table-string)) ; /commits/name => (rq repo o mode directory refs home)
+(def (define-commits-page! name handler) (hash-put! commits-pages name handler))
 (define-repo-page! "commits"
   (lambda (rq repo o mode directory refs home rest)
-    (if (not (and (pair? rest) (pair? (cdr rest)) (member (car rest) '("branch" "tag" "commit")))) (not-found rq)
+    (cond
+     ((and (= (length rest) 1) (hash-get commits-pages (car rest))) => (lambda (handler) (handler rq repo o mode directory refs home)))
+     ((not (and (pair? rest) (pair? (cdr rest)) (member (car rest) '("branch" "tag" "commit")))) (not-found rq))
+     (else
       (let-values (((type name id names) (resolve directory refs (string->symbol (car rest)) (cdr rest))))
         (cond
          ((not type) (not-found rq))
          ((equal? names '("search")) (assign-ref! rq repo o mode directory refs type name id names) (put! rq 'TreeNames []) (search rq repo directory id))
          (else
           (assign-ref! rq repo o mode directory refs type name id names)
-          (if (null? names) (history rq repo directory id) (file-history rq repo o directory id names))))))))
+          (if (null? names) (history rq repo directory id) (file-history rq repo o directory id names)))))))))
 
 (def (history rq repo directory id)
   (let* ((at (max 1 (number-of rq "page"))) (size (let (n (number-of rq "limit")) (if (<= 1 n 200) n page-size))) (count (commit-count directory id))
@@ -155,8 +160,9 @@
   (set-view! rq)
   (let* ((parents (commit-parents c)) (parent (and (pair? parents) (car parents))) (message (commit-message c)) (title (string-append (first-line message) " · " (substring id 0 10))) (rest (string-index message #\newline)))
     (assign-diff! rq repo directory parent id)
-    (put! rq 'PageIsDiff #t 'CommitID id 'Commit (known-commit id c) 'Parents parents 'Author (or (author c) (void)) 'CommitStatus (void) 'CommitStatuses [] 'Title title 'Verification (verification-of c)
+    (put! rq 'PageIsDiff #t 'CommitID id 'Commit (known-commit id c) 'Parents parents 'Author (or (author c) (void)) 'Title title 'Verification (verification-of c)
       'OpenGraphTitle title 'OpenGraphURL (string-append (field o 'HTMLURL []) "/commit/" id) 'OpenGraphDescription (if rest (substring message (+ rest 1) (string-length message)) ""))
+    (put-statuses! rq id 'CommitStatus 'CommitStatuses)
     (note! rq directory id)
     (page rq 200 "repo/commit_page")))
 (def (append-map* f l) (apply append (map f l)))

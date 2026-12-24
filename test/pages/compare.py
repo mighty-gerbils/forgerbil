@@ -34,13 +34,19 @@ class Pieces(HTMLParser):
         data = " ".join(data.split())
         if data: self.out.append(data)
 
+class Inside(urllib.request.HTTPRedirectHandler):     # badges lead to another site: that isn't asked, where it leads is what counts
+    def redirect_request(self, req, fp, code, msg, headers, to):
+        if re.match(r"https?://(?!localhost:\d+/)", to): raise Outside(to)
+        return super().redirect_request(req, fp, code, msg, headers, to)
+class Outside(Exception): pass
 def opener(base, user=None):
-    o = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+    o = urllib.request.build_opener(Inside, urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
     if user: o.open(base + "/user/login", urllib.parse.urlencode({"user_name": user[0], "password": user[1]}).encode(), timeout=30).read()
     return o
 def fetch(o, base, path):
     try: r = o.open(urllib.request.Request(base + path, headers={"Accept": "text/html"}), timeout=30)
     except urllib.error.HTTPError as e: r = e
+    except Outside as e: return 303, "text/plain", str(e).encode()
     return r.status, r.headers.get("Content-Type"), r.read()
 def pieces(kind, body):
     if "+xml" in (kind or ""):               # feeds: white space in the Markdown in them doesn't count
@@ -99,10 +105,45 @@ def repo_settings_pages():   # the settings of repositories (-e), who stars and 
 def repo_left_out(b):   # mirrors aren't there yet
     return re.sub(r'(?s)<h4 class="ui top attached header">\s*Mirror settings.*?(?=<h4 class="ui top attached header">)', "", b.decode("utf8", "replace")).encode()
 
+def people_pages():    # people, what everybody may look through, one's own lists (-p)
+    q = ["", "?tab=repositories", "?tab=activity", "?tab=stars", "?tab=watching", "?tab=followers", "?tab=following", "?tab=overview", "?tab=nothing", "?q=a", "?q=nothing&sort=oldest", "?page=9", "?tab=activity&date=2026-12-22", "?sort=alphabetically&language=Go"]
+    own = [f"/{k}{x}" for k in ("issues", "pulls") for x in ("", "?type=your_repositories", "?type=assigned", "?type=created_by", "?type=mentioned", "?type=review_requested", "?type=reviewed_by", "?state=closed", "?sort=oldest", "?q=a", "?type=your_repositories&page=2", "?type=your_repositories&sort=mostcomment&state=closed", "?labels=1")]
+    return [f"/{u}{x}" for u in ("drew", "robin", "kim", "DREW") for x in q] + [f"/{u}{e}" for u in ("drew", "robin", "guild", "nobody") for e in (".rss", ".atom", ".keys", ".gpg", ".png")] + ["/avatar/nothing", "/user/avatar/drew/64"] \
+      + ["/explore", "/explore/repos", "/explore/repos?q=a", "/explore/repos?sort=oldest", "/explore/repos?sort=moststars", "/explore/repos?sort=alphabetically&page=2", "/explore/repos?only_show_relevant=true", "/explore/repos?topic=1&q=x", "/explore/users", "/explore/users?q=ro", "/explore/users?sort=oldest", "/explore/users?sort=reversealphabetically", "/explore/organizations", "/explore/organizations?sort=alphabetically", "/explore/topics/search?q=a", "/explore/code", "/sitemap.xml", "/explore/users/sitemap-1.xml", "/explore/repos/sitemap-1.xml"] \
+      + own + ["/milestones", "/milestones?state=closed", "/milestones?q=a", "/milestones?sort=furthestduedate", "/notifications", "/notifications?q=read", "/notifications?page=2", "/notifications/subscriptions", "/notifications/subscriptions?state=closed", "/notifications/watching", "/notifications/new", "/notifications?div-only=true", "/org/guild/issues", "/org/guild/pulls", "/org/guild/milestones", "/org/guild/issues?state=closed", "/org/cellar/issues", "/user/stopwatches"]
+def code_pages():      # branches, who wrote which line, searching, finding a file, the graph, activity, feeds (-c)
+    at = ["/branches", "/branches?q=a", "/branches?page=2", "/blame/branch/main/README.md", "/find/branch/main", "/tree-list/branch/main", "/search", "/search?q=a", "/search?q=the&mode=regexp", "/search?q=nothingatall", "/graph", "/graph?mode=monochrome", "/activity", "/activity/daily", "/activity/monthly", "/activity/yearly", "/activity/contributors", "/activity/code-frequency", "/activity/recent-commits", "/rss/branch/main", "/atom/branch/main", "/rss/branch/main/README.md", ".rss", ".atom",
+      "/badges/issues.svg", "/badges/issues/open.svg", "/badges/issues/closed.svg", "/badges/pulls/open.svg", "/badges/release.svg", "/badges/stars.svg", "/badges/topics/nothing.svg", "/_edit/main/README.md", "/_new/main/", "/_new/main/docs/x.txt", "/_delete/main/README.md", "/_upload/main/", "/_diffpatch/main/", "/_edit/main/nothing.txt", "/_edit/nowhere/README.md", "/issues/new/choose", "/contributors", "/nothing"]
+    more = ["/drew/diffs/blame/branch/main/numbers.txt", "/drew/diffs/blame/branch/main/words.txt", "/drew/diffs/blame/branch/main/docs", "/drew/diffs/blame/branch/main/nosuch.txt", "/drew/diffs/blame/commit/0123456789", "/drew/diffs/blame/tag/v1/numbers.txt", "/drew/diffs/graph?page=2", "/drew/diffs/graph?branch=refs/heads/side", "/drew/diffs/graph?branch=refs/heads/nothing", "/drew/diffs/search?q=line&page=2", "/drew/diffs/search?q=line&path=docs", "/drew/diffs/find/tag/v1", "/drew/diffs/tree-list/tag/v1", "/drew/sample/branches/list", "/drew/diffs/branches/list"]
+    return [f"/{r}{p}" for r in ("drew/sample", "drew/diffs", "drew/talk", "drew/shelf", "guild/closed", "drew/empty") for p in at] + more
+def code_left_out(b):   # what the editor can show beforehand comes in any order there, and here it is Markdown only; when the page was made; the name in the title of a page that isn't there
+    t = re.sub(r' data-previewable-extensions="[^"]*"', "", b.decode("utf8", "replace"))
+    t = re.sub(r'(<absolute-date date="[^"]{11})[^"]*', r"\1", t)
+    return re.sub(r"(?s)^(.*?<title>Page not found).*?</title>.*?</head>", r"\1", t).encode()
+def wiki_pages():      # wikis (-w), made by test/data/make-wiki.py
+    q = ["", "/", "/Home", "/Second-Page", "/second-page", "/with-dash", "/with-dash.-", "/100%25+Free+%26+%3Cb%3E", "/Notes%2F2026", "/Notes/2026", "/2000-01-02+meeting.-", "/page.md.-", "/page.md", "/Home.md", "/gr%C3%B6%C3%9Fe-%E2%98%82", "/page10", "/page-9-moved", "/page9", "/_Sidebar", "/_Footer", "/Nowhere", "/../Home", "/a%2F..%2FHome",
+         "?action=_pages", "?action=_new", "?action=_new&title=A+%3Cb%3E", "?action=nothing", "/Second-Page?action=_revision", "/page-9-moved?action=_revision", "/Second-Page?action=_revision&page=2", "/Second-Page?action=_edit", "/_Sidebar?action=_edit", "/Nowhere?action=_edit", "/Nowhere?action=_revision",
+         "/search", "/search?q=needle", "/search?q=another+moved", "/search?q=nothingatall", "/search?q=%25", "/raw/Home", "/raw/Home.md", "/raw/Second-Page", "/raw/nothing.png", "/raw/", "/commit/0123456789", "/commit/nothex"]
+    return [f"/{r}/wiki{x}" for r in ("drew/sample", "drew/shelf", "guild/closed") for x in q] + [f"/{r}/wiki{x}" for r in ("drew/talk", "drew/secret", "drew/empty", "hall/table", "cellar/safe", "drew/nowhere") for x in ("", "/Home", "?action=_pages", "?action=_new", "/Home?action=_edit", "/raw/x", "/search?q=a")] \
+      + ["/drew/sample.wiki", "/drew/sample.wiki/Home", "/drew/sample", "/drew/shelf", "/guild/closed"] + [f"/drew/sample/wiki/commit/{c}{e}" for c in wiki_commits() for e in ("", ".diff", ".patch", "?style=split")]
+def wiki_commits():
+    d = json.load(urllib.request.urlopen(REF + "/api/v1/repos/drew/sample/wiki/revisions/Second-Page")); h = json.load(urllib.request.urlopen(REF + "/api/v1/repos/drew/sample/wiki/revisions/page-9-moved"))
+    return [d["commits"][0]["sha"], d["commits"][-1]["sha"], h["commits"][0]["sha"][:12]]
+def admin_pages():     # administration (-a): only drew may
+    at = ["", "/self_check", "/users", "/users?q=ro", "/users?status_filter[is_admin]=1", "/users?status_filter[is_2fa_enabled]=0&sort=oldest", "/users?sort=reverselastlogin", "/users?page=9", "/users/new", "/users/1", "/users/2", "/users/2/edit", "/users/1/edit", "/users/8", "/users/999", "/orgs", "/orgs?q=gu", "/orgs?sort=newest", "/repos", "/repos?q=sam", "/repos?sort=gitsize", "/repos/unadopted", "/emails", "/emails?q=ro", "/emails?is_primary=true&sort=reverseemail", "/notices", "/hooks", "/system-hooks/forgejo/new", "/default-hooks/slack/new", "/system-hooks/999", "/config", "/config/settings", "/monitor/cron", "/monitor/stats", "/monitor/queue", "/monitor/stacktrace", "/auths", "/packages", "/applications", "/actions/runners", "/nothing"]
+    return ["/admin" + p for p in at]
+def admin_left_out(b):   # packages, applications and Actions aren't there yet; how the servers do and what they are is each its own
+    t = b.decode("utf8", "replace")
+    t = re.sub(r'(?s)<details class="item toggleable-item"[^>]*>\s*<summary>Integrations</summary>.*?(<a class="(?:active )?item" href="/admin/hooks">.*?</a>).*?</details>', r"\1", t)
+    t = re.sub(r'(?s)<a class="item" href="/admin/(?:system|default)-hooks/sourcehut_builds/new">.*?</a>', "", t)
+    t = re.sub(r'(?s)<details class="item toggleable-item"[^>]*>\s*<summary>Actions</summary>.*?</details>', "", re.sub(r'(?s)<a class="(?:active )?item" href="/admin/packages">.*?</a>', "", t))
+    t = re.sub(r'(<absolute-date date="[^"]{11})[^"]*', r"\1", t)                             # signing in for this very test
+    return re.sub(r'(?s)<dl class="admin-dl-horizontal".*?</dl>', "", t).encode()
+
 def main():
-    quiet = "-q" in sys.argv; paths = [a for a in sys.argv[1:] if a.startswith("/")] or (MARKDOWN if "-m" in sys.argv else diff_pages() if "-d" in sys.argv else issue_pages() if "-i" in sys.argv else release_pages() if "-r" in sys.argv else org_pages() if "-o" in sys.argv else own_org_pages() if "-g" in sys.argv else settings_pages() if "-s" in sys.argv else repo_settings_pages() if "-e" in sys.argv else PAGES)
+    quiet = "-q" in sys.argv; paths = [a for a in sys.argv[1:] if a.startswith("/")] or (MARKDOWN if "-m" in sys.argv else diff_pages() if "-d" in sys.argv else issue_pages() if "-i" in sys.argv else release_pages() if "-r" in sys.argv else org_pages() if "-o" in sys.argv else own_org_pages() if "-g" in sys.argv else settings_pages() if "-s" in sys.argv else repo_settings_pages() if "-e" in sys.argv else wiki_pages() if "-w" in sys.argv else people_pages() if "-p" in sys.argv else code_pages() if "-c" in sys.argv else admin_pages() if "-a" in sys.argv else PAGES)
     jobs = []
-    for who, user in (("visitor", None), ("drew", ("drew", "reference-Pass1"))) + ((("robin", ("robin", "reference-Pass1")), ("kim", ("kim", "reference-Pass1"))) if {"-o", "-s", "-g", "-e"} & set(sys.argv) else ()):
+    for who, user in (("visitor", None), ("drew", ("drew", "reference-Pass1"))) + ((("robin", ("robin", "reference-Pass1")), ("kim", ("kim", "reference-Pass1"))) if {"-o", "-s", "-g", "-e", "-p", "-c", "-a", "-w"} & set(sys.argv) else ()):
         if "-v" in sys.argv and user and "-u" not in sys.argv: continue
         a, b = opener(REF, user), opener(OURS, user)
         jobs += [(who, p, a, b) for p in paths if user or not p.startswith("/user/search_candidates")]   # Forgejo tells a visitor too who has an account
@@ -112,6 +153,8 @@ def main():
         if "-s" in sys.argv: x, y = ((*r[:2], without_left_out(r[2])) for r in (x, y))
         if "-g" in sys.argv: x, y = ((*r[:2], org_left_out(who, p, r[2])) for r in (x, y))
         if "-e" in sys.argv: x, y = ((*r[:2], re.sub(rb'"last_login":"[^"]*"', b"", repo_left_out(r[2]))) for r in (x, y))
+        if "-c" in sys.argv: x, y = ((*r[:2], code_left_out(r[2])) for r in (x, y))
+        if "-a" in sys.argv: x, y = ((*r[:2], admin_left_out(r[2])) for r in (x, y))
         d = [l for l in difflib.unified_diff(pieces(x[1], x[2]), pieces(y[1], y[2]), "forgejo", "port", lineterm="", n=1)][2:]
         return who, p, x, y, d
     bad = 0

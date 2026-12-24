@@ -174,8 +174,15 @@
       (set-cookie! rq "flash" "" 0)
       (unless (hash-get (rq-data rq) 'Flash)
         (let (l (filter-map (lambda (p) (let (kind (assoc (car p) flash-kinds)) (and kind [(cdr kind) (or (cdr p) "")]))) (decoded-query s))) (when (pair? l) (put! rq 'Flash (apply flash (apply append l)))))))))
+;; the clock that somebody has running on an issue, for the top of every page
+(def (running-clock u)
+  (let (w (row "SELECT s.created_unix, issue.\"index\" AS n, issue.is_pull, r.owner_name, r.name FROM stopwatch s JOIN issue ON issue.id = s.issue_id JOIN repository r ON r.id = issue.repo_id WHERE s.user_id = ? LIMIT 1" (hash-ref u 'id)))
+    (and w (let ((path (string-append "/" (path-escape (hash-ref w 'owner_name)) "/" (path-escape (hash-ref w 'name)))) (n (hash-ref w 'n)))
+             (new-object 'StopwatchTmplInfo 'IssueLink (string-append path (if (on? (hash-ref w 'is_pull)) "/pulls/" "/issues/") (number->string n)) 'RepoSlug (string-append (hash-ref w 'owner_name) "/" (hash-ref w 'name)) 'IssueIndex n
+               'Seconds (+ 1 (max 0 (- (current-seconds) (hash-ref w 'created_unix)))))))))
 (def (page rq status name)
   (take-flash! rq)
+  (when (rq-user rq) (let (clock (running-clock (rq-user rq))) (when clock (put! rq 'ActiveStopwatch clock))))
   (let ((missing (make-hash-table)) (start (milliseconds)))
     (put! rq 'TemplateLoadTimes (make-func (lambda () (since start))))
     (let (bytes (parameterize ((current-missing (if show-missing? (lambda (type name) (hash-put! missing (cons type name) #t)) void)))

@@ -3,7 +3,7 @@
 ;;; so it stays or goes with the change. A fault here never harms the change (attempt). hook-sender.ss sends, afterwards.
 (import :std/string/misc :std/encoding/json
         "../template/value" "settings" "helpers" "db" "events" "git" "model" "glob" "sealed" (only-in "factors" secret-key) (only-in "web" log-line) (only-in "issue-view" issue-by-id unit-config config-on?) (only-in "issue-write" insert! id-of now)
-        (only-in "pulls" text-of-config branch-commit) (only-in "releases" new-uuid) (only-in "api" make-call call-repo call-owner call-mode call-user) "api-objects" (only-in "api-releases" release-json))
+        (only-in "pulls" text-of-config) (only-in "git" branch-commit) (only-in "files" new-uuid) (only-in "api" make-call call-repo call-owner call-mode call-user) "api-objects" (only-in "api-releases" release-json))
 (export #t)
 
 (def (webhooks-off?) (setting-on? "security.DISABLE_WEBHOOKS" #f))
@@ -43,9 +43,9 @@
 (def (seal-header id header) (and (not (string=? header "")) (seal (secret-key) "webhook" "header_authorization_encrypted" id header)))
 ;; the header Authorization that is sent along, "" when there is none; #f: it was sealed with another SECRET_KEY
 (def (header-of h) (let (s (hash-ref h 'header_authorization_encrypted)) (if (and (u8vector? s) (> (u8vector-length s) 0)) (unseal (secret-key) "webhook" "header_authorization_encrypted" (id-of h) s) "")))
-;; whose: (repo . id), (owner . id), (default) or (system). => a condition, its values
+;; whose: (repo . id), (owner . id), (default): all that are nobody's, (default only): those that are copied into new repositories, or (system). => a condition, its values
 (def (whose-condition whose)
-  (case (car whose) ((repo) ["repo_id = ?" (cdr whose)]) ((owner) ["owner_id = ? AND repo_id = 0" (cdr whose)]) ((system) ["repo_id = 0 AND owner_id = 0 AND is_system_webhook = 1"]) (else ["repo_id = 0 AND owner_id = 0"])))
+  (case (car whose) ((repo) ["repo_id = ?" (cdr whose)]) ((owner) ["owner_id = ? AND repo_id = 0" (cdr whose)]) ((system) ["repo_id = 0 AND owner_id = 0 AND is_system_webhook = 1"]) (else [(if (pair? (cdr whose)) "repo_id = 0 AND owner_id = 0 AND is_system_webhook = 0" "repo_id = 0 AND owner_id = 0")])))
 (def (hooks-of whose) (let (c (whose-condition whose)) (apply rows (string-append "SELECT * FROM webhook WHERE " (car c) " ORDER BY id") (cdr c))))
 (def (hook-by whose id) (let (c (whose-condition whose)) (apply row (string-append "SELECT * FROM webhook WHERE " (car c) " AND id = ?") (append (cdr c) [id]))))
 ;; given: a hash of columns: url http_method content_type secret events is_active type meta, and header

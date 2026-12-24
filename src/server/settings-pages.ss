@@ -4,7 +4,7 @@
 (import :std/error :std/net/http/server :std/string/misc :std/text/pregexp
         "../template/value" "settings" "locale" "helpers" "db" "model" "web" "page" "accounts" "mail" (only-in "issues" set-field!) (only-in "issue-write" id-of) (only-in "issue-sets" fault)
         (only-in "issue-forms" go-to json-answer whole yes? longer? sign-in-first) (only-in "orgs" refusal? refusal-words unblock!))
-(export settings-page try-to mail-password-changed! define-page! define-post! define-pages-below! link-to told sent-on told-by-mail! wrong!)
+(export settings-page try-to mail-password-changed! define-page! define-post! define-pages-below! link-to told sent-on told-by-mail! wrong! themes)
 (def (bad text) (make-answer 400 '(("Content-Type" . "text/plain; charset=utf-8") ("X-Content-Type-Options" . "nosniff")) (string->utf8 text)))
 
 (def base "/user/settings")
@@ -100,7 +100,7 @@
        ((password-fault new) => (cut told rq at "error" <>))
        (else ; whoever else is signed in with the old one isn't any more (they stay so in Forgejo), and this session gets another name
         (in-transaction (lambda () (set-password! u new))) (mail-password-changed! u)
-        (end-other-sessions! (id-of u) #f) (set-cookie! rq (session-cookie) (new-session! (id-of u)) #f) (log-line "password changed: " name)
+        (end-other-sessions! (id-of u) #f) (set-cookie! rq (session-cookie) (new-session! (id-of u)) #f) (when (cookie rq (remember-cookie)) (remember! rq u)) (log-line "password changed: " name)
         (told rq at "success" (words "settings.change_password_success")))))))
 (define-post! "account/email"
   (lambda (rq u f)

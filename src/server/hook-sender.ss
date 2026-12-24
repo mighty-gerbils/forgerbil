@@ -5,7 +5,7 @@
 (import :std/error :std/io :std/string/misc :std/text/pregexp :std/net/http/client (only-in :std/net/http/client/request http-connect) :std/net/url :std/net/uri :std/net/address :std/net/ssl
         :std/crypto/hmac (only-in :std/crypto/digest sha256) :std/encoding/hex :std/encoding/base64
         "../template/value" "settings" "helpers" "db" "git" "model" "glob" (only-in "web" log-line) (only-in "issue-write" id-of now) (only-in "pushes" seconds-of) "webhooks" "hook-formats")
-(export start-sending! allowed-address? address-bytes request-for web-address? parts-of)
+(export cleanup! start-sending! allowed-address? address-bytes request-for web-address? parts-of)
 
 ;;; Which addresses
 
@@ -149,7 +149,7 @@
 (def (table-of headers)
   (let (t (make-hash-table-eq)) (for-each (lambda (h) (let* ((k (string->symbol (car h))) (had (hash-get t k))) (hash-put! t k (if had (string-append had "," (cdr h)) (cdr h))))) headers) t))
 (def (redacted s) (cond ((string-prefix? "Bearer " s) "Bearer ******") ((string-prefix? "Basic " s) "Basic ******") (else "******")))
-(def (why e) (let (s (if (Error? e) (call-with-output-string (lambda (out) (display (Error-message e) out) (for-each (lambda (x) (display " " out) (display x out)) (Error-irritants e)))) (call-with-output-string (cut display-exception e <>)))) (string-trim s)))
+(def (why e) (let (s (if (Error? e) (call-with-output-string (lambda (out) (display (Error-message e) out) (for-each (lambda (x) (when (or (string? x) (symbol? x) (number? x)) (display " " out) (display x out))) (Error-irritants e)))) (call-with-output-string (cut display-exception e <>)))) (string-trim s)))
 (def (deliver! id)
   (let* ((t (row "SELECT * FROM hook_task WHERE id = ?" id)) (h (and t (row "SELECT * FROM webhook WHERE id = ?" (hash-ref t 'hook_id)))))
     (when (and t (not (on? (hash-ref t 'is_delivered))))
@@ -169,7 +169,7 @@
           (in-transaction
            (lambda ()
              (run! "UPDATE hook_task SET is_succeed = ?, delivered = ?, request_content = ?, response_content = ? WHERE id = ?" (if fine? 1 0) (nanoseconds) (if asked (go-json asked) "") (go-json answered) id)
-             (run! "UPDATE webhook SET last_status = ? WHERE id = ?" (if fine? 1 2) (id-of h)))))))))
+             (run! "UPDATE webhook SET last_status = ?, updated_unix = ? WHERE id = ?" (if fine? 1 2) (current-seconds) (id-of h)))))))))
 (def (proper-name s) (joined (map (lambda (w) (if (string=? w "") w (string-append (string-upcase (substring w 0 1)) (string-downcase (substring w 1 (string-length w)))))) (string-split s #\-)) "-"))
 ;; f: (keep!) => status headers (lambda () bytes). All of it, also reading the answer, has to be over in time
 (def (in-time f)
@@ -218,9 +218,4 @@
     (spawn/name 'hooks
       (lambda ()
         (with-catch (lambda (e) (log-line "error: what webhooks were still to be told couldn't be read: " (why e)))
-          (lambda () (let loop ((from from)) (when (<= from last-one) (for-each (lambda (t) (send! (hash-ref t 'hook_id) (id-of t))) (rows "SELECT id, hook_id FROM hook_task WHERE id >= ? AND id < ? AND id <= ? AND is_delivered = 0 ORDER BY id" from (+ from 200) last-one)) (thread-sleep! .01) (loop (+ from 200))))))
-        (when (setting-on? "cron.cleanup_hook_task_table.ENABLED" #t)
-          (let loop ()
-            (thread-sleep! (- 86400 (modulo (now) 86400)))
-            (with-catch (lambda (e) (log-line "error: old deliveries of webhooks couldn't be removed: " (why e))) cleanup!)
-            (loop)))))))
+          (lambda () (let loop ((from from)) (when (<= from last-one) (for-each (lambda (t) (send! (hash-ref t 'hook_id) (id-of t))) (rows "SELECT id, hook_id FROM hook_task WHERE id >= ? AND id < ? AND id <= ? AND is_delivered = 0 ORDER BY id" from (+ from 200) last-one)) (thread-sleep! .01) (loop (+ from 200))))))))))

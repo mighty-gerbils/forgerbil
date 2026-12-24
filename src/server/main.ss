@@ -1,6 +1,6 @@
 ;;; main.ss: Forgerbil's server. FORGERBIL_LISTEN (inet4:127.0.0.1:3018), FORGERBIL_CONFIG (Forgejo's app.ini), FORGERBIL_ASSETS.
 (import :std/error :std/interface :std/io :std/log :std/net/http/server :std/net/uri :std/string/misc :std/text/pregexp :std/time/timeout
-        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "repo" "commits" "issues" "issue-view" "pulls" "issue-forms" "issue-sets" "pushes" "merges" "reviews" "activity" (only-in "api" api as-caller!) (only-in "ssh" start-ssh! ssh-call) (only-in "protection" start-hooks! push-answer hooks) (only-in "release-pages" archive-page) (prefix-in "api-read" read/) (prefix-in "api-write" write/) (prefix-in "api-pulls" pulls/) (prefix-in "api-code" code/) (prefix-in "api-releases" releases/) (prefix-in "api-notify" notify/) (prefix-in "api-orgs" orgs/) (prefix-in "api-keys" keys/) (prefix-in "api-protection" rules/) (prefix-in "api-repo-settings" set/) (prefix-in "api-hooks" hooks/) (only-in "hook-sender" start-sending!) (only-in "protection-pages" save-rule!) (only-in "repo-settings" candidates) "create-pages" (only-in "org-pages" org-home org-follow org-page create-org-page) (only-in "api-repos" taken) (only-in "settings-pages" settings-page) (only-in "releases" attachment-page) (only-in "mail" start-mail!) (only-in "captcha" captcha-page) "signing")
+        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "repo" "commits" "issues" "issue-view" "pulls" "issue-forms" "issue-sets" "pushes" "merges" "reviews" "activity" (only-in "api" api api-for-page as-caller!) (only-in "ssh" start-ssh! ssh-call) (only-in "protection" start-hooks! push-answer hooks) (only-in "release-pages" archive-page) (only-in "admin-pages" admin-page) (only-in "tasks" start-tasks!) (prefix-in "keeping" keeping/) (prefix-in "api-admin" admin/) (prefix-in "api-people" people/) (prefix-in "api-read" read/) (prefix-in "api-write" write/) (prefix-in "api-pulls" pulls/) (prefix-in "api-code" code/) (prefix-in "api-releases" releases/) (prefix-in "api-files" files/) (prefix-in "api-notify" notify/) (prefix-in "api-orgs" orgs/) (prefix-in "api-keys" keys/) (prefix-in "api-protection" rules/) (prefix-in "api-repo-settings" set/) (prefix-in "api-hooks" hooks/) (prefix-in "api-git" git/) (prefix-in "editor-pages" editor/) (prefix-in "api-issue-work" work/) (prefix-in "code-pages" more/) (only-in "accounts" session-again!) (only-in "hook-sender" start-sending!) (only-in "protection-pages" save-rule!) (only-in "repo-settings" candidates) "create-pages" (only-in "org-pages" org-page create-org-page) (only-in "own-pages" overview-page org-overview notifications-page notifications-form) (only-in "letters" start-letters!) (only-in "people-pages" name-page name-form explore-page avatar-by-name avatar-by-hash whole-sitemap) (only-in "api-repos" taken) (only-in "settings-pages" settings-page) (only-in "releases" attachment-page) (only-in "mail" start-mail!) (only-in "captcha" captcha-page) "signing")
 (export main)
 
 (def (home rq)
@@ -51,9 +51,19 @@
       (["user" "settings" "change_password"] (redirect "/")) ; only for who must, who doesn't get this far
       (["captcha" name] (if get? (captcha-page rq name) (not-found rq)))
       (["user" "settings" . rest] (if (or get? post?) (settings-page rq rest) (not-found rq)))
+      (["admin" . rest] (if (or get? post?) (admin-page rq rest) (not-found rq)))
       (["org" "create"] (if (or get? post?) (create-org-page rq) (not-found rq)))
+      (["org" name (? (cut member <> '("issues" "pulls" "milestones")) kind) . rest] (if get? (org-overview rq name kind rest) (not-found rq)))
       (["org" name . rest] (org-page rq name rest))
-      ([name] (cond (get? (org-home rq name)) (post? (org-follow rq name)) (else (not-found rq)))) ; people's own pages aren't there yet
+      ([(? (cut member <> '("issues" "pulls" "milestones")) kind)] (if get? (overview-page rq kind) (not-found rq)))
+      (["issues" "search"] (if get? (api-for-page rq '("repos" "issues" "search")) (not-found rq)))
+      (["user" "stopwatches"] (cond ((not get?) (not-found rq)) ((rq-user rq) (api-for-page rq names)) (else (sign-in-first rq))))
+      (["notifications" . rest] (cond (get? (notifications-page rq rest)) (post? (notifications-form rq rest)) (else (not-found rq))))
+      (["explore" . rest] (if get? (explore-page rq rest) (not-found rq)))
+      (["user" "avatar" name size] (if get? (avatar-by-name rq name size) (not-found rq)))
+      (["avatar" hash] (if get? (avatar-by-hash rq hash) (not-found rq)))
+      (["sitemap.xml"] (if get? (whole-sitemap rq) (not-found rq)))
+      ([name] (cond (get? (name-page rq name)) (post? (name-form rq name)) (else (not-found rq))))
       (["api" "healthz"] (plain 200 "ok\n"))
       (["assets" . rest] (asset rq rest))
       ([(? (cut member <> '("avatars" "repo-avatars")) kind) name] (avatar rq kind name))
@@ -63,9 +73,12 @@
       ([owner repo "fork"] (if (or get? post?) (fork-page rq owner repo) (not-found rq))) ; of an archived one too
       ([owner repo "forks"] (if get? (forks-page rq owner repo) (not-found rq)))
       (["attachments" id] (if get? (attachment-page rq id) (not-found rq)))
+      ([owner repo "issues" "search"] (if get? (api-for-page rq ["repos" owner repo "issues"]) (not-found rq)))
       ([owner repo "info" "refs"] (git-request rq owner repo "info/refs"))
       ([owner repo (? (cut member <> '("git-upload-pack" "git-receive-pack")) action)] (git-request rq owner repo action))
       ([owner repo "archive" . rest] (if (or get? post?) (archive-page rq owner repo rest) (not-found rq)))
+      ([owner (? (lambda (n) (or (string-suffix? ".rss" n) (string-suffix? ".atom" n))) name)]
+       (let* ((atom? (string-suffix? ".atom" name)) (name (substring name 0 (- (string-length name) (if atom? 5 4))))) (if get? (more/repo-feed rq owner name atom?) (not-found rq))))
       ([owner repo . rest] (if get? (settings-or-page rq owner repo (if (and (pair? rest) (equal? (last rest) "")) (take-off-last rest) rest)) (if (or post? (equal? (rq-method rq) "DELETE")) (repo-form rq owner repo rest) (not-found rq))))
       (else (not-found rq)))))
 (def (settings-or-page rq owner repo rest)   ; whoever isn't signed in is asked to, whether there is such a repository or not
@@ -97,7 +110,7 @@
                  (else
                   (let (token (cookie rq (session-cookie)))
                     (set! (rq-session rq) token)
-                    (let-values (((u why) (session-holder token)))
+                    (let*-values (((u why) (session-holder token)) ((again) (and (not u) (not why) (not (for-everybody? (rq-path rq))) (not (from-elsewhere? rq)) (session-again! rq))) ((u why) (if again (begin (set! (rq-session rq) again) (session-holder again)) (values u why))))
                       (set! (rq-user rq) (and (not why) u)) (prepare! rq)
                       (cond ((from-elsewhere? rq) (plain 403 "This request came from another site.\n")) ((and why (not (for-everybody? (rq-path rq)))) (waiting-page rq u why)) (else (route rq)))))))))))
     (unless (string-prefix? "/api/internal/" req.url.path) (log-line req.method " " req.url.path " " (answer-status a) " " (- (milliseconds) start) "ms"))
@@ -138,5 +151,5 @@
       (server.start!)
       (log-line "forgerbil: listening on " address)
       (unless (start-hooks! address) (log-line "error: nobody can push: there is no hook that can be run at " hooks))
-      (start-ssh!) (start-mail!) (start-forgetting!)
+      (start-ssh!) (start-mail!) (start-letters!) (start-tasks!)
       (thread-sleep! +inf.0))))

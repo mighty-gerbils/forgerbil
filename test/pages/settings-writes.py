@@ -30,7 +30,7 @@ def api(who, method, path, body=None, password=w.PASS, meant=None):
         if meant: return (0, None, None, "as meant" if r.status == meant[base == w.OURS] else f"not as meant {r.status} {t[:200]}")
         if r.status >= 400: return r.status, None, None, ""
         x = json.loads(t) if t else None
-        def plain(x): return [plain(i) for i in x] if isinstance(x, list) else {k: ("a time" if k.endswith("_at") or k in ("last_login", "created") else plain(v)) for k, v in x.items()} if isinstance(x, dict) else w.norm(x.encode()) if isinstance(x, str) else x
+        def plain(x): return [plain(i) for i in x] if isinstance(x, list) else {k: ("a time" if k.endswith("_at") or k in ("last_login", "created") else "eight" if k == "token_last_eight" and v else plain(v)) for k, v in x.items()} if isinstance(x, dict) else w.norm(x.encode()) if isinstance(x, str) else x
         return r.status, None, r.headers.get("X-Total-Count"), json.dumps(plain(x))
     step.__doc__ = f"{who} {method} {path} {str(body)[:60]}"; return step
 def id_of(table, where): return lambda base: m.ask(base, f"SELECT max(id) FROM {table} WHERE {where}") or "0"
