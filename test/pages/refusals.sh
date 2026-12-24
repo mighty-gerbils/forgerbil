@@ -55,7 +55,7 @@ sql "DELETE FROM protected_branch"; sql "UPDATE repository SET is_archived = 1 W
 is "no push to an archived one" 1 "$(git -C a push origin main 2>&1 | grep -c 403)"
 sql "UPDATE repository SET is_archived = 0 WHERE id = 1"
 sql "INSERT INTO two_factor (uid, created_unix) VALUES (1, 1)"
-is "a password alone isn't enough with a second factor" 403 "$(code -d 'user_name=drew&password=reference-Pass1' $B/user/login)"
+is "a password alone isn't enough with a second factor" "303 $B/user/two_factor 303" "$(curl -s -o /dev/null -c half -w '%{http_code} %{redirect_url}' -d 'user_name=drew&password=reference-Pass1' $B/user/login) $(code -b half $B/user/settings)"
 is "nor for git" 401 "$(code -u drew:reference-Pass1 "$B/drew/secret.git/info/refs?service=git-upload-pack")"
 sql "DELETE FROM two_factor"; sql "UPDATE user SET prohibit_login = 1 WHERE id = 1"
 is "an account that may not sign in" 401 "$(code -u drew:reference-Pass1 "$B/drew/secret.git/info/refs?service=git-upload-pack")"

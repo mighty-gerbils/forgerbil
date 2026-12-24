@@ -51,7 +51,7 @@ for _ in range(12): r = v.ask("/user/activate", {"code": one, "password": "wrong
 is_("nor may it be guessed", 429, r[0])
 # a reset: what it ends, and for whom
 is_("somebody else's reset", False, "reset" in str(d.ask("/user/recover_account", {"code": reset, "password": "taken-Pass-1"})[1])); is_("still kim's password", True, Who().login("kim", w.PASS))
-db("INSERT INTO two_factor (uid, created_unix, updated_unix) VALUES (7, 1, 1)", True); r = v.ask("/user/recover_account", {"code": reset, "password": "taken-Pass-1"}); is_("not past a second factor", (True, False), ("second factor" in r[2], v.inside())); db("DELETE FROM two_factor WHERE uid = 7", True)
+db("INSERT INTO two_factor (uid, created_unix, updated_unix) VALUES (7, 1, 1)", True); r = v.ask("/user/recover_account", {"code": reset, "password": "taken-Pass-1"}); is_("not past a second factor", (True, False), ("passcode is incorrect" in r[2], v.inside())); db("DELETE FROM two_factor WHERE uid = 7", True)
 db("UPDATE user SET prohibit_login = 1 WHERE id = 7", True); x = Who(); x.ask("/user/recover_account", {"code": reset, "password": "fresh-Pass-1"}); is_("who is shut out stays out", (False, False), (x.inside(), k.inside())); db("UPDATE user SET prohibit_login = 0 WHERE id = 7", True)
 is_("a reset ends the other sessions", False, k.inside()); is_("the old password too", (False, 401), (Who().login("kim", w.PASS), basic("kim", w.PASS))); is_("its code is used up", True, bad_code in Who().ask("/user/recover_account", {"code": reset, "password": "taken-Pass-1"})[2])
 # nobody learns who has an account, nor sends a flood of mails

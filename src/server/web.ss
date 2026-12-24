@@ -55,7 +55,8 @@
 (def sessions (make-hash-table-string))
 (def session-lock (make-mutex 'sessions))
 (def (session-life) (string->number (setting "session.SESSION_LIFE_TIME" "86400")))
-;; => (values user why): why they may not go on as themselves yet, or #f: closed (to be activated, or shut out by an administrator), password (a new one has to be chosen)
+;; => (values user why): why they may not go on as themselves yet, or #f: closed (to be activated, or shut out by an administrator), password (a new one has to be chosen),
+;; factor (app.ini asks them for a second one, and they have none)
 (def (session-holder token)
   (let (id (and token (with-lock session-lock
                         (lambda ()
@@ -63,15 +64,28 @@
                             (cond ((not s) #f) ((> (- (current-seconds) (cdr s)) (session-life)) (hash-remove! sessions token) #f)
                                   (else (hash-put! sessions token (cons (car s) (current-seconds))) (car s))))))))
     (let (u (and id (user-by-id id)))
-      (values u (cond ((not u) #f) ((or (not (on? (hash-ref u 'is_active))) (on? (hash-ref u 'prohibit_login))) 'closed) ((on? (hash-ref u 'must_change_password)) 'password) (else #f))))))
+      (values u (cond ((not u) #f) ((or (not (on? (hash-ref u 'is_active))) (on? (hash-ref u 'prohibit_login))) 'closed) ((on? (hash-ref u 'must_change_password)) 'password) ((lacks-second-factor? u) 'factor) (else #f))))))
+(def (new-token) (hex-encode (random-bytes 16)))
 (def (new-session! id)
-  (let (token (hex-encode (random-bytes 16)))
+  (let (token (new-token))
     (with-lock session-lock
       (lambda ()
         (hash-for-each (lambda (t s) (when (> (- (current-seconds) (cdr s)) (session-life)) (hash-remove! sessions t))) (hash-copy sessions))
         (hash-put! sessions token (cons id (current-seconds)))))
     token))
-(def (end-session! token) (when token (with-lock session-lock (lambda () (hash-remove! sessions token)))))
+(def (end-session! token) (when token (with-lock session-lock (lambda () (hash-remove! sessions token) (hash-remove! notes token)))))
+;; what is remembered for a quarter of an hour with a session's name, on the server only: a question a security key has to answer, a secret
+;; that isn't confirmed yet, or, for a name that isn't a session, who gave the right password and still owes the second factor
+(def notes (make-hash-table-string))        ; token => ((what since . value) …)
+(def (fresh l) (filter (lambda (n) (< (- (current-seconds) (cadr n)) 900)) l))
+(def (keep-for! token what value)
+  (with-lock session-lock
+    (lambda ()
+      (hash-for-each (lambda (t l) (when (null? (fresh l)) (hash-remove! notes t))) (hash-copy notes))
+      (hash-put! notes token (cons (cons* what (current-seconds) value) (filter (lambda (n) (not (eq? (car n) what))) (fresh (hash-ref notes token []))))))))
+(def (kept-for token what) (and token (with-lock session-lock (lambda () (let (n (assq what (fresh (hash-ref notes token [])))) (and n (cddr n)))))))
+(def (take-kept! token what)                ; it counts once
+  (and token (with-lock session-lock (lambda () (let* ((l (fresh (hash-ref notes token []))) (n (assq what l))) (when n (hash-put! notes token (filter (lambda (x) (not (eq? x n))) l))) (and n (cddr n)))))))
 ;; every session of someone's, but not this one
 (def (end-other-sessions! id token)
   (with-lock session-lock (lambda () (for-each (lambda (p) (when (and (eqv? (cadr p) id) (not (equal? (car p) token))) (hash-remove! sessions (car p)))) (hash->list sessions)))))
@@ -94,7 +108,7 @@
                  (for-each (lambda (p) (when (>= (- now (cdr p)) 300) (hash-remove! good-ones (car p)))) (hash->list good-ones))
                  (when (< (hash-length good-ones) 1000) (hash-put! good-ones key now)) #t))))))
 
-;; a name and a password, or #f. A second factor isn't ported: such an account can't sign in here. any?: also who isn't active or may not sign in, for the page that tells them so
+;; a name and a password, or #f. Whether there is a second factor to ask for is the caller's to see to. any?: also who isn't active or may not sign in, for the page that tells them so
 (def (checked-user name password (any? #f))
   (let* ((u (if (string-index name #\@) (row "SELECT u.* FROM user u JOIN email_address e ON e.uid = u.id WHERE e.lower_email = ? AND e.is_activated = 1" (string-downcase name)) (user-by-name name))))
     (cond
@@ -102,15 +116,18 @@
      ((not (right-password? password u)) #f)
      ((and (not any?) (not (and (on? (hash-ref u 'is_active)) (not (on? (hash-ref u 'prohibit_login)))))) #f)
      (else u))))
-(def (lacks-second-factor? u)              ; where app.ini asks for one
-  (let (needed (setting "security.GLOBAL_TWO_FACTOR_REQUIREMENT" "none")) (and (or (string=? needed "all") (and (string=? needed "admin") (on? (hash-ref u 'is_admin)))) (not (second-factor? u)))))
-(def (second-factor? u)
-  (or (value "SELECT count(*) FROM two_factor WHERE uid = ? HAVING count(*) > 0" (hash-ref u 'id)) (value "SELECT count(*) FROM webauthn_credential WHERE user_id = ? HAVING count(*) > 0" (hash-ref u 'id))))
+(def (needs-second-factor? u)              ; app.ini says so
+  (let (needed (setting "security.GLOBAL_TWO_FACTOR_REQUIREMENT" "none")) (or (string=? needed "all") (and (string=? needed "admin") (on? (hash-ref u 'is_admin))))))
+(def (lacks-second-factor? u) (and (needs-second-factor? u) (not (second-factor? u))))
+(def (has-codes? u) (and (value "SELECT id FROM two_factor WHERE uid = ?" (hash-ref u 'id)) #t))
+(def (has-security-key? u) (and (value "SELECT id FROM webauthn_credential WHERE user_id = ? LIMIT 1" (hash-ref u 'id)) #t))
+(def (second-factor? u) (or (has-codes? u) (has-security-key? u)))
 
 ;; so many wrong passwords from one name in ten minutes, and it has to wait
 (def tries (make-hash-table-string))
 (def (too-many-tries? name)
   (let (t (filter (lambda (at) (< (- (current-seconds) at) 600)) (hash-ref tries (string-downcase name) []))) (hash-put! tries (string-downcase name) t) (>= (length t) 10)))
+(def (code-tries u) (string-append "\ncode " (hash-ref u 'name))) ; wrong codes are counted by themselves: no name has a newline
 (def (wrong-try! name) (hash-update! tries (string-downcase name) (cut cons (current-seconds) <>) []))
 
 (def (registration-open?) (not (or (setting-on? "service.DISABLE_REGISTRATION" #f) (setting-on? "service.ALLOW_ONLY_EXTERNAL_REGISTRATION" #f))))

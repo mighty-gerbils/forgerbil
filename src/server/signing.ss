@@ -1,14 +1,16 @@
 ;;; signing.ss: signing in and out, a new account, the mail that confirms it, and a forgotten password (routers/web/auth/auth.go, password.go).
-;;; Not here yet: a second factor (such an account can't sign in, nor choose a new password by mail), "remember me", other services' accounts.
-;;; Stricter than Forgejo: a forgotten password's form doesn't tell which addresses have an account, wrong passwords are counted at the confirmation
+;;; and the second factor (2fa.go, webauthn.go). Not here yet: "remember me", other services' accounts.
+;;; Stricter than Forgejo: wrong codes are counted; who has only a security key is asked for it after a new password by mail as well; a forgotten password's form doesn't tell which addresses have an account, wrong passwords are counted at the confirmation
 ;;; too, a link stays good until the new password is a right one, and a new password ends every session.
 (import :std/error :std/net/uri :std/string/misc
-        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "accounts" "mail" "captcha" (only-in "issue-write" id-of) (only-in "issue-sets" fault) (only-in "orgs" refusal? refusal-words) (only-in "settings-pages" mail-password-changed!))
+        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "accounts" "mail" "captcha" "factors" "webauthn" (only-in "security-pages" log-refused) (only-in "issue-forms" go-to json-answer yes?) (only-in "issue-write" id-of) (only-in "issue-sets" fault) (only-in "orgs" refusal? refusal-words) (only-in "settings-pages" settings-page mail-password-changed!))
 (export signing-names signing-page waiting-page)
 
 (def pages (hash ("login" (cons (lambda (rq) (login rq)) (lambda (rq) (login! rq)))) ("logout" (cons #f (lambda (rq) (logout! rq)))) ("sign_up" (cons (lambda (rq) (sign-up rq)) (lambda (rq) (sign-up! rq))))
                  ("activate" (cons (lambda (rq) (activate rq)) (lambda (rq) (activate! rq)))) ("activate_email" (cons (lambda (rq) (confirm-email! rq)) (lambda (rq) (confirm-email! rq))))
-                 ("forgot_password" (cons (lambda (rq) (forgotten rq)) (lambda (rq) (forgotten! rq)))) ("recover_account" (cons (lambda (rq) (recover rq)) (lambda (rq) (recover! rq))))))
+                 ("forgot_password" (cons (lambda (rq) (forgotten rq)) (lambda (rq) (forgotten! rq)))) ("recover_account" (cons (lambda (rq) (recover rq)) (lambda (rq) (recover! rq))))
+                 ("two_factor" (cons (lambda (rq) (code-page rq)) (lambda (rq) (code! rq)))) ("two_factor/scratch" (cons (lambda (rq) (scratch-page rq)) (lambda (rq) (scratch! rq))))
+                 ("webauthn" (cons (lambda (rq) (key-page rq)) #f)) ("webauthn/assertion" (cons (lambda (rq) (key-question rq)) (lambda (rq) (key! rq))))))
 (def signing-names (hash-keys pages))
 (def (signing-page rq name)
   (let* ((p (hash-ref pages name)) (handler (cond ((member (rq-method rq) '("GET" "HEAD")) (car p)) ((equal? (rq-method rq) "POST") (cdr p)) (else #f)))) (if handler (handler rq) (not-found rq))))
@@ -19,15 +21,52 @@
 
 ;; where somebody wanted to go before they had to sign in
 (def (wanted! rq) (let (to (query rq "redirect_to")) (when (own-path? to) (set-cookie! rq "redirect_to" (uri-encode to) #f))))
-(def (on-way! rq)
-  (let (to (cookie rq "redirect_to")) (when to (set-cookie! rq "redirect_to" "" 0)) (let (to (and to (with-catch false (lambda () (uri-decode to))))) (redirect (if (and to (own-path? to)) to "/")))))
-;; a session for u: every way in ends here. A second factor can't be asked for yet, so whoever has one stays out
+(def (way-back! rq)
+  (let (to (cookie rq "redirect_to")) (when to (set-cookie! rq "redirect_to" "" 0)) (let (to (and to (with-catch false (lambda () (uri-decode to))))) (if (and to (own-path? to)) to "/"))))
+(def (on-way! rq) (redirect (way-back! rq)))
+;; a password was right, or a mail's code: whoever has a second factor is asked for it, on a cookie that isn't a session
 (def (sign-in! rq u)
-  (if (second-factor? u) (plain 403 "This account needs a second factor, which this server can't ask for yet.\n")
-    (begin
-      (end-session! (rq-session rq)) (set-cookie! rq (session-cookie) (new-session! (id-of u)) #f)
-      (run! "UPDATE user SET last_login_unix = ? WHERE id = ?" (current-seconds) (id-of u))
-      (on-way! rq))))
+  (if (not (second-factor? u)) (begin (signed-in! rq u) (on-way! rq))
+    (let (token (new-token))
+      (end-session! (rq-session rq)) (keep-for! token 'owes (cons (id-of u) (hash-ref u 'passwd))) (set-cookie! rq (session-cookie) token #f)
+      (redirect (if (has-security-key? u) "/user/webauthn" "/user/two_factor")))))
+;; a session for u: every way in ends here, and nobody gets here who still owes something
+(def (signed-in! rq u)
+  (end-session! (rq-session rq)) (set-cookie! rq (session-cookie) (new-session! (id-of u)) #f)
+  (run! "UPDATE user SET last_login_unix = ?, updated_unix = ? WHERE id = ?" (current-seconds) (current-seconds) (id-of u)))
+
+;;; The second factor
+
+;; who gave the right password a moment ago, if it is still theirs
+(def (owing rq) (let* ((owes (kept-for (rq-session rq) 'owes)) (u (and owes (user-by-id (car owes))))) (and u (equal? (hash-ref u 'passwd) (cdr owes)) (not (on? (hash-ref u 'prohibit_login))) u)))
+(def (for-owing rq then) (let (u (owing rq)) (cond (u (then u)) ((rq-user rq) (on-way! rq)) (else (redirect "/user/login")))))
+(def (too-many-codes) (plain 429 "Too many wrong codes. Try again in ten minutes.\n"))
+(def (show-code rq) (put! rq 'Title (tr "twofa")) (page rq 200 "user/auth/twofa"))
+(def (show-scratch rq) (put! rq 'Title (tr "twofa_scratch")) (page rq 200 "user/auth/twofa_scratch"))
+(def (code-page rq) (for-owing rq (lambda (_) (show-code rq))))
+(def (scratch-page rq) (for-owing rq (lambda (_) (show-scratch rq))))
+(def (code! rq)
+  (for-owing rq
+    (lambda (u)
+      (cond ((too-many-tries? (code-tries u)) (too-many-codes)) ((use-code! u (form-value (form rq) "passcode")) (signed-in! rq u) (on-way! rq))
+            (else (wrong-try! (code-tries u)) (wrong! rq (tr "auth.twofa_passcode_incorrect")) (show-code rq))))))
+(def (scratch! rq)
+  (for-owing rq
+    (lambda (u)
+      (cond ((too-many-tries? (code-tries u)) (too-many-codes)) ((use-scratch! u (form-value (form rq) "token")) (after-scratch rq u))
+            (else (wrong-try! (code-tries u)) (wrong! rq (tr "auth.twofa_scratch_token_incorrect")) (show-scratch rq))))))
+(def (after-scratch rq u) (signed-in! rq u) (log-line "a scratch code was used: " (hash-ref u 'name)) (flash! rq "info" (words "auth.twofa_scratch_used")) (redirect "/user/settings/security"))
+
+(def (key-page rq) (for-owing rq (lambda (u) (if (has-security-key? u) (begin (put! rq 'Title (tr "twofa") 'HasTwoFactor (has-codes? u)) (page rq 200 "user/auth/webauthn")) (redirect "/user/two_factor")))))
+(def (nobody-owes) (plain 403 "Sign in with your password first.\n"))
+(def (key-question rq)                      ; for the page's script
+  (let* ((u (owing rq)) (ids (if u (map (cut hash-ref <> 'credential_id) (keys-of-user u)) [])))
+    (if (null? ids) (nobody-owes) (let (challenge (new-challenge)) (keep-for! (rq-session rq) 'asserting challenge) (json-answer 200 (asserting-options challenge ids))))))
+(def (key! rq)
+  (let* ((u (owing rq)) (challenge (and u (take-kept! (rq-session rq) 'asserting))))
+    (cond ((not challenge) (nobody-owes))
+          ((let (f (form rq)) (with-catch (lambda (e) (log-refused u "a security key's answer was" e) #f) (lambda () (use-security-key! u f challenge)))) (signed-in! rq u) (go-to (way-back! rq)))
+          (else (plain 403 "This security key's answer isn't right.\n")))))
 
 ;;; In and out
 
@@ -48,13 +87,16 @@
 (def (logout! rq) (end-session! (rq-session rq)) (set-cookie! rq (session-cookie) "" 0) (redirect "/"))
 (def (shut-out rq) (put! rq 'Title (tr "auth.prohibit_login")) (page rq 200 "user/auth/prohibit_login"))
 
-;;; Somebody has a session, but may not go on: every address but a few of these pages leads here. why: closed or password
+;;; Somebody has a session, but may not go on: every address but a few of these pages leads here. why: closed, password or factor
 
 (def (waiting-page rq u why)
   (let* ((names (rq-path rq)) (here? (lambda l (member names l))))
     (def (as-them) (set! (rq-user rq) u) (put! rq 'IsSigned #t 'SignedUserID (id-of u) 'SignedUser (user-object u))) ; for what the page says; nothing else is reached
     (cond
      ((eq? why 'password) (if (here? '("user" "settings" "change_password")) (begin (as-them) (choose-password rq u)) (begin (when (equal? (rq-method rq) "GET") (set-cookie! rq "redirect_to" (uri-encode (current-url rq)) #f)) (redirect "/user/settings/change_password"))))
+     ((eq? why 'factor)
+      (if (and (> (length names) 2) (equal? (list (car names) (cadr names) (caddr names)) '("user" "settings" "security")))
+        (begin (as-them) (put! rq 'MustEnableTwoFactor #t 'HideNavbarLinks #t) (settings-page rq (cddr names))) (redirect "/user/settings/security")))
      ((on? (hash-ref u 'prohibit_login)) (as-them) (shut-out rq))
      ((here? '("user" "activate") '("user" "activate_email") '("user" "forgot_password") '("user" "recover_account")) (as-them) (signing-page rq (cadr names)))
      ((not (mail-confirmed?)) (as-them) (shut-out rq))
@@ -162,9 +204,8 @@
 (def (recovering rq code)
   (let-values (((u t) (code-user code "password_reset")))
     (put! rq 'Title (tr "auth.reset_password") 'Code code 'IsResetForm #t) (when (rq-user rq) (put! rq 'user_signed_in #t))
-    (when u (put! rq 'user_email (hash-ref u 'email)))
+    (when u (put! rq 'user_email (hash-ref u 'email)) (when (has-codes? u) (put! rq 'has_two_factor #t 'scratch_code (yes? (query rq "scratch_code")))))
     (values u (cond ((not u) (words "auth.invalid_code_forgot_password" "/user/forgot_password")) ((not (local? u)) (words "auth.non_local_account"))
-                    ((second-factor? u) "This account has a second factor, which this server can't ask for yet: its password can't be changed by mail here.")
                     ((and (rq-user rq) (not (eqv? (id-of u) (id-of (rq-user rq))))) (words "auth.reset_password_wrong_user" (hash-ref (rq-user rq) 'email) (hash-ref u 'email))) (else #f)))))
 (def (recover-page rq) (page rq 200 "user/auth/reset_passwd"))
 (def (recover rq) (let-values (((u why) (recovering rq (query rq "code")))) (when why (wrong! rq why)) (recover-page rq)))
@@ -173,7 +214,13 @@
     (let-values (((u why) (recovering rq code)))
       (cond
        (why (wrong! rq why) (put! rq 'IsResetForm #f) (recover-page rq))
-       ((or (fault f (list (list "password" (tr-text "form.Password") 255))) (password-fault new)) => (lambda (why) (wrong! rq why 'Err_Password) (recover-page rq)))
+       ((or (fault f (list (list "password" (tr-text "form.Password") 255))) (password-fault new)) => (lambda (why) (if (yes? (form-value f "scratch_code")) (put! rq 'scratch_code #t)) (wrong! rq why 'Err_Password) (recover-page rq)))
+       ((and (has-codes? u) (too-many-tries? (code-tries u))) (too-many-codes))
+       ((and (has-codes? u) (yes? (form-value f "scratch_code")) (not (use-scratch! u (form-value f "token"))))
+        (wrong-try! (code-tries u)) (put! rq 'scratch_code #t) (wrong! rq (tr "auth.twofa_scratch_token_incorrect") 'Err_Token) (recover-page rq))
+       ((and (has-codes? u) (not (yes? (form-value f "scratch_code"))) (not (use-code! u (form-value f "passcode"))))
+        (wrong-try! (code-tries u)) (wrong! rq (tr "auth.twofa_passcode_incorrect") 'Err_Passcode) (recover-page rq))
        (else ; with the password go the code itself, "remember me" everywhere, and every session
         (in-transaction (lambda () (set-password! u new))) (end-other-sessions! (id-of u) #f) (mail-password-changed! u) (log-line "password set anew by mail: " (hash-ref u 'name))
-        (sign-in! rq (user-by-id (id-of u))))))))
+        (let (u (user-by-id (id-of u)))
+          (cond ((not (has-codes? u)) (sign-in! rq u)) ((yes? (form-value f "scratch_code")) (after-scratch rq u)) (else (signed-in! rq u) (on-way! rq)))))))))

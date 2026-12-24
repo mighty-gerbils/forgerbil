@@ -2,7 +2,7 @@
 ;;; in a thread of their own. What can't be sent is tried twice more, minutes apart, then only said in the log.
 (import :std/error :std/io :std/net/ssl :std/net/smtp :std/os/process :std/string/misc :std/text/pregexp :std/encoding/hex :std/encoding/base64 (only-in :std/crypto/random random-bytes)
         "../template/value" "../template/render" "settings" "locale" "helpers" "git" "model" "smtp" (only-in "web" log-line))
-(export mail-on? mail-confirmed? start-mail! send-mail! mail-user! mail-new-user! mail-limited? mail-limit! friendly-minutes mail-date plain-text letter)
+(export mail-on? mail-confirmed? start-mail! send-mail! mail-user! display-name-of mail-new-user! mail-limited? mail-limit! friendly-minutes mail-date plain-text letter)
 
 (def (of name (default "")) (setting (string-append "mailer." name) default))
 (def (mail-on?) (setting-on? "mailer.ENABLED" #f))

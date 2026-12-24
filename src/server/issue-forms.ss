@@ -221,7 +221,7 @@
 
 ;;; Where a form goes
 
-(def (sign-in-first rq) (set-cookie! rq "redirect_to" (query-escape (current-url rq)) 0) (redirect "/user/login"))
+(def (sign-in-first rq) (when (equal? (rq-method rq) "GET") (set-cookie! rq "redirect_to" (query-escape (current-url rq)) #f)) (redirect "/user/login"))
 (def forms (make-hash-table-string))        ; the first name below a repository => (rq u repo o mode directory rest form)
 (def (define-form! name handler) (hash-put! forms name handler))
 ;; one that reads what is sent by itself, a file say: the whole path below the repository => (rq u repo mode)

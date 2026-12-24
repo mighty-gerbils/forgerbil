@@ -1,7 +1,7 @@
 ;;; captcha.ss: is it a person: a picture with six digits (code.forgejo.org/go-chi/captcha, by Dmitry Chestnykh, MIT), or one of four services
 ;;; elsewhere that app.ini names (services/context/captcha.go). A captcha counts once, right or wrong, and for ten minutes.
-(import :std/string/misc :std/encoding/json :std/encoding/zlib (only-in :std/crypto/random random-bytes) :std/crypto/hmac
-        "../template/value" "settings" "helpers" "outside" "web")
+(import :std/string/misc :std/encoding/json (only-in :std/crypto/random random-bytes) :std/crypto/hmac
+        "../template/value" "settings" "helpers" "outside" "png" "web")
 (export captcha-on? captcha-data! captcha-right? captcha-page captcha-digits new-captcha)
 
 ;;; Which digits: id => (since . digits). Two tables: when the newer is full or ten minutes old, it takes the place of the older
@@ -109,16 +109,7 @@
     (for-each (lambda (_) (let* ((colour (int 1 19)) (r (int 1 dot))) (let* ((x (int r (- width r))) (y (int r (- height r)))) (circle x y r colour)))) (iota 20))
     (let (rows (make-u8vector (* height (+ width 1)) 0))
       (for-each (lambda (y) (for-each (lambda (x) (u8vector-set! rows (+ (* y (+ width 1)) 1 x) (u8vector-ref pixels (+ (* y width) (- width x 1))))) (iota width))) (iota height))
-      (png width height colours rows))))
-
-;; colours: lists of red, green, blue; the first is see-through. rows: each with a 0 before it, then the number of a colour for each point
-(def (png width height colours rows)
-  (let (part (lambda (name data) (let (named (u8vector-append (string->utf8 name) data)) (u8vector-append (four (u8vector-length data)) named (four (crc named))))))
-    (u8vector-append '#u8(137 80 78 71 13 10 26 10) (part "IHDR" (u8vector-append (four width) (four height) '#u8(8 3 0 0 0))) (part "PLTE" (list->u8vector (apply append colours))) (part "tRNS" '#u8(0)) (part "IDAT" (compress rows)) (part "IEND" '#u8()))))
-(def (four n) (u8vector (bitwise-and (arithmetic-shift n -24) 255) (bitwise-and (arithmetic-shift n -16) 255) (bitwise-and (arithmetic-shift n -8) 255) (bitwise-and n 255)))
-(def crcs (list->vector (map (lambda (n) (let loop ((c n) (k 8)) (if (zero? k) c (loop (if (odd? c) (bitwise-xor #xEDB88320 (arithmetic-shift c -1)) (arithmetic-shift c -1)) (- k 1))))) (iota 256))))
-(def (crc bytes)
-  (let loop ((i 0) (c #xFFFFFFFF)) (if (= i (u8vector-length bytes)) (bitwise-xor c #xFFFFFFFF) (loop (+ i 1) (bitwise-xor (vector-ref crcs (bitwise-and (bitwise-xor c (u8vector-ref bytes i)) 255)) (arithmetic-shift c -8))))))
+      (png width height colours rows see-through?: #t))))
 
 ;; the digits 0 to 9: 18 rows of 11 dots each, as the bits of a number
 (def font

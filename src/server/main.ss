@@ -36,6 +36,7 @@
     (match names
       ([] (if get? (home rq) (not-found rq)))
       (["user" (? (cut member <> signing-names) name)] (signing-page rq name))
+      (["user" (? (cut member <> '("two_factor" "webauthn")) name) more] (let (name (string-append name "/" more)) (if (member name signing-names) (signing-page rq name) (not-found rq))))
       (["user" "settings" "change_password"] (redirect "/")) ; only for who must, who doesn't get this far
       (["captcha" name] (if get? (captcha-page rq name) (not-found rq)))
       (["user" "settings" . rest] (if (or get? post?) (settings-page rq rest) (not-found rq)))
@@ -89,10 +90,17 @@
 (implement ServerMux one-handler (request-handler (lambda (self req) self.it)))
 
 (def hour (IOTimeout 3600))
-(def (check-version!)                       ; another Forgejo's tables aren't touched: these are 17.0's numbers
+;; Another Forgejo's tables aren't touched. Since Forgejo 14 the two numbers stay as they are, and what was changed is written down by
+;; name: every name of 17.0.4 (data/migrations.txt) has to be there, and none it doesn't know.
+(def (check-version!)
+  (def (stop why) (error (string-append "This database isn't Forgejo 17.0's (" why "): start Forgejo 17.0.4 on it once, then Forgerbil. Nothing was changed")))
   (let ((gitea (value "SELECT version FROM version")) (forgejo (value "SELECT version FROM forgejo_version")))
-    (unless (and (eqv? gitea 305) (eqv? forgejo 44))
-      (error "This database isn't Forgejo 17.0's (its versions have to be 305 and 44): start Forgejo 17.0.4 on it once, then Forgerbil" gitea forgejo))))
+    (unless (and (eqv? gitea 305) (eqv? forgejo 44)) (stop (string-append "its versions are " (object->string gitea) " and " (object->string forgejo) ", not 305 and 44"))))
+  (let* ((known (filter (lambda (l) (not (string=? l ""))) (string-split (read-text (string-append (assets) "/data/migrations.txt")) #\newline)))
+         (done (map (lambda (r) (hash-ref r 'id)) (rows "SELECT id FROM forgejo_migration")))
+         (lacking (filter (lambda (n) (not (member n done))) known)) (strange (filter (lambda (n) (not (member n known))) done)))
+    (when (pair? strange) (error (string-append "This database is of a newer Forgejo than 17.0.4 (" (car strange) "): Forgerbil can't use it. Nothing was changed")))
+    (when (pair? lacking) (stop (string-append "it lacks " (number->string (length lacking)) " changes of the tables, first " (car lacking))))))
 (def (main . args)
   (load-settings! (getenv "FORGERBIL_CONFIG" "/etc/gitea/app.ini"))
   (load-locale!)

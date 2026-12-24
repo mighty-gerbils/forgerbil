@@ -1,6 +1,6 @@
 ;;; postgres.ss: Forgejo's database when it is a PostgreSQL. The queries of this program are written once, as SQLite takes them;
 ;;; here is what they are for PostgreSQL, and how values go there and come back. db.ss does the rest.
-(import :std/error :std/actor :std/db/interface :std/db/postgresql :std/net/address/types (only-in :std/string/misc string-prefix?) :std/text/pregexp (only-in :std/db/postgresql-driver start-postgresql-driver!))
+(import :std/error :std/actor :std/db/interface :std/db/postgresql :std/net/address/types (only-in :std/string/misc string-prefix?) :std/text/pregexp :std/encoding/hex (only-in :std/db/postgresql-driver start-postgresql-driver!))
 (export postgres-open postgres-ended? postgres-sql postgres-arguments)
 
 ;; host: "name", "name:port", "[::1]:port" or the folder of a socket, as Forgejo's HOST. ssl-mode: PostgreSQL's words
@@ -54,9 +54,10 @@
 
 ;;; Values
 
-;; 0 and 1 come back for booleans, as from SQLite; json, uuid … are text
+;; 0 and 1 come back for booleans, bytes for bytea, as from SQLite; json, uuid … are text
 (defcatalog-default
-  ((16) (lambda (x) (if (member x '(#t 1)) "t" "f")) (lambda (s) (if (string=? s "t") 1 0))))
+  ((16) (lambda (x) (if (member x '(#t 1)) "t" "f")) (lambda (s) (if (string=? s "t") 1 0)))
+  ((17) identity (lambda (s) (hex-decode (substring s 2 (string-length s))))))  ; bytes: "\\x" and two letters for each
 
 (def ranges '((21 . 32767) (23 . 2147483647) (20 . 9223372036854775807)))
 (def no-uuid "00000000-0000-0000-0000-000000000000")
@@ -68,6 +69,7 @@
     (map (lambda (type x)
            (cond
             ((not x) #f)
+            ((u8vector? x) (if (= type 17) (string-append "\\x" (hex-encode x)) (error "bytes for a column that takes none")))
             ((eq? x #t) "1")
             ((assv type ranges)
              => (lambda (p)

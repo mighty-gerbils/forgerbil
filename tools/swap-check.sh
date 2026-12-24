@@ -11,9 +11,10 @@ bad=0; n() { c=$(q "$db" "SELECT count(*) FROM $1") || c="?"; [ "$c" = 0 ] || { 
 db=$1; [ "$(q "$db" "SELECT 1")" = 1 ] || { echo "the database can't be read: is the address right, the password in PGPASSWORD, psql or sqlite3 installed?" >&2; exit 2; }
 v=$(q "$db" "SELECT (SELECT version FROM version) || '/' || (SELECT version FROM forgejo_version)")
 [ "$v" = 305/44 ] || { echo "STOP: the tables are version ${v:-unknown}, Forgerbil needs 305/44. Start Forgejo 17.0.4 on it once."; bad=1; }
+# since Forgejo 14 those two stay as they are; the changes are written down by name: 45 up to 17.0.4, of which 7 are 17's
+m=$(q "$db" "SELECT (SELECT count(*) FROM forgejo_migration) || '/' || (SELECT count(*) FROM forgejo_migration WHERE id LIKE 'v17a%')")
+[ "$v" != 305/44 ] || [ "$m" = 45/7 ] || { echo "STOP: the tables aren't Forgejo 17.0.4's (changes of the tables, all and 17's own: ${m:-unknown}, not 45/7). Start Forgejo 17.0.4 on it once."; bad=1; }
 echo "Not served yet, and used here:"
-n "two_factor" "accounts with a second factor: can't sign in"
-n "webauthn_credential" "security keys"
 n "\"user\" WHERE type = 0 AND passwd <> '' AND passwd_hash_algo NOT LIKE 'pbkdf2\$%'" "accounts whose password is kept another way than pbkdf2: can't sign in until they did so once on Forgejo"
 n "login_source WHERE is_active" "other ways to sign in (LDAP, OAuth, ...)"
 n "public_key WHERE type = 3" "SSH certificates (principals): refused; ordinary and deploy keys work"

@@ -67,13 +67,14 @@ def org_pages():       # guild, hall and cellar, made by test/data/make-orgs.py:
 
 def settings_pages():  # one's own account; keys come from make-keys.py, tokens from make-tokens.py
     s = "/user/settings"; new = s + "/applications/tokens/new"
-    return [s + p for p in ("", "/account", "/appearance", "/applications", "/keys", "/organization", "/organization?page=2", "/repos", "/repos?page=2", "/blocked_users", "/nothing")] + [new + q for q in ("", "?name=a&resource=all&scope=read:issue&scope=write:user", "?set_page=2&scope=&resource=public-only", "?set_page=1&repo_search=a", "?repo_search=drew/s&scope=read:misc", "?repo_search=%25", "?resource=repo-specific&add_selected_repo=drew/sample&scope=read:issue",
+    return [s + p for p in ("", "/account", "/appearance", "/applications", "/keys", "/organization", "/organization?page=2", "/repos", "/repos?page=2", "/blocked_users", "/security", "/security/two_factor/enroll", "/nothing")] + [new + q for q in ("", "?name=a&resource=all&scope=read:issue&scope=write:user", "?set_page=2&scope=&resource=public-only", "?set_page=1&repo_search=a", "?repo_search=drew/s&scope=read:misc", "?repo_search=%25", "?resource=repo-specific&add_selected_repo=drew/sample&scope=read:issue",
       "?selected_repo=drew/talk&selected_repo=drew/sample&remove_selected_repo=drew/talk&page=1", "?selected_repo=nobody/nothing", "?selected_repo=x", "?selected_repo=drew/secret")]
 # what the port leaves out on purpose there: GPG keys, OAuth2 applications, deleting an account
 LEFT_OUT = [r'<h4 class="ui top attached header">\s*Manage GPG keys.*?(?=(?:</div>\s*){5}<footer)', r'<h4 class="ui top attached header">\s*Authorized OAuth2 applications.*?(?=</div>\s*<div class="ui g-modal-confirm delete modal" id="regenerate-token")', r'<h4 class="ui top attached error header">\s*Delete your account.*?(?=</div>\s*<div class="ui g-modal-confirm delete modal" id="delete-email")']
 def without_left_out(b):
     t = b.decode("utf8", "replace")
     for x in LEFT_OUT: t = re.sub("(?s)" + x, "", t)
+    t = re.sub(r'<img src="data:image/png;base64,[^"]*" alt="[A-Z2-7]{64}"', '<img alt="SECRET"', re.sub(r'(Or enter the secret: )[A-Z2-7]{64}', r'\1SECRET', t))  # each enrolment its own; the picture is read in factor-writes.py
     return re.sub(r'value="[0-9a-f]{64}"', 'value="TEXT TO SIGN"', t).encode()
 
 def main():

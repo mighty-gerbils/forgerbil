@@ -2,7 +2,7 @@
 ;;; the token may do, rights in a repository, errors, pages of a list. A SECURITY BOUNDARY: routers/api/v1/permissions,
 ;;; services/auth and services/authz of Forgejo.
 (import :std/error :std/io :std/net/http/server :std/string/misc :std/encoding/base64 :std/encoding/json :std/text/pregexp
-        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "password")
+        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "password" (only-in "factors" code-right?))
 (export #t)
 
 ;; user: a row or #f; scope: a list of names, or #f when no token was used; only: 'all, 'public (public repositories only) or
@@ -36,7 +36,7 @@
     (cond
      (bearer (let (t (token-row bearer)) (or (and t (by-token rq t)) (refused))))
      ((and (pair? words) (string=? (string-downcase (car words)) "basic") (>= (string-length h) 6))
-      (let (c (by-basic rq h)) (if (call? c) c (case c ((tries) (stop 429 "Too many wrong passwords. Try again in ten minutes.")) ((factor) (stop 401 "This account has a second factor: a token is needed.")) (else (refused))))))
+      (let (c (by-basic rq h)) (if (call? c) c (case c ((tries) (stop 429 "Too many wrong passwords. Try again in ten minutes.")) ((factor) (stop 401 "This account has a second factor: a token is needed, or the right one-time code in X-Forgejo-OTP.")) (else (refused))))))
      (else (make-call rq #f #f 'all #f #f #f 0 [])))))
 (def (refused) (stop 401 "The token or the password is not right.\n"))
 (def (by-token rq t)                        ; => a call, or #f: its owner is gone
@@ -52,11 +52,15 @@
       (let* ((name (car pair)) (password (cdr pair)) (t (token-row (if (member password '("" "x-oauth-basic")) name password))))
         (cond
          (t (or (by-token rq t) 'wrong)) ((not (setting-on? "service.ENABLE_BASIC_AUTHENTICATION" #t)) 'wrong) ((too-many-tries? name) 'tries)
-         (else (let (u (checked-user name password)) (cond ((not u) (wrong-try! name) 'wrong) ((second-factor? u) 'factor) (else (make-call rq u #f 'all 'password #f #f 0 []))))))))))
+         (else (let (u (checked-user name password)) (cond ((not u) (wrong-try! name) 'wrong) ((second-factor-fault rq u) => identity) (else (make-call rq u #f 'all 'password #f #f 0 []))))))))))
+;; a password isn't enough for who has a second factor: a one-time code has to come with it (X-Forgejo-OTP), and who has security keys needs a token
+(def (second-factor-fault rq u)             ; => #f, or why not
+  (cond ((has-security-key? u) 'factor) ((not (has-codes? u)) #f) ((too-many-tries? (code-tries u)) 'tries)
+        (else (let (said (or (header rq "X-Forgejo-OTP") (header rq "X-Gitea-OTP") "")) (cond ((string=? said "") 'factor) ((code-right? u said) #f) (else (wrong-try! (code-tries u)) 'factor))))))
 ;; who git over HTTP is for: the same names, passwords and tokens, but only as "Basic". => a call, or #f: nobody, or not right
 (def (git-caller rq)
   (let (h (string-trim (or (header rq "Authorization") "")))
-    (and (>= (string-length h) 6) (string=? (string-downcase (substring h 0 6)) "basic ") (let (c (by-basic rq h)) (and (call? c) (not (barred? (call-user c))) c)))))
+    (and (>= (string-length h) 6) (string=? (string-downcase (substring h 0 6)) "basic ") (let (c (by-basic rq h)) (and (call? c) (not (barred? (call-user c))) (not (and (eq? (call-how c) 'password) (second-factor? (call-user c)))) c)))))
 ;; a token's owner may have been shut out since
 (def (barred? u) (or (not (on? (hash-ref u 'is_active))) (on? (hash-ref u 'prohibit_login)) (on? (hash-ref u 'must_change_password)) (lacks-second-factor? u)))
 (def (git-allowed? c push?) (or (not (call-scope c)) (has-scope? (call-scope c) push? "repository")))
@@ -82,7 +86,7 @@
      ((on? (hash-ref u 'prohibit_login)) (stop 403 "This account is prohibited from signing in, please contact your site administrator."))
      ((on? (hash-ref u 'must_change_password)) (stop 403 (string-append "You must change your password. Change it at: " (app-url) "/user/change_password")))
      ((lacks-second-factor? u)
-      (stop 403 "This server asks every account like this one for a second factor.")))))
+      (stop 403 (tr-text "error.must_enable_2fa" (string-append (app-url) "user/settings/security")))))))
 (def (site-admin? c) (and (eq? (call-only c) 'all) (call-user c) (on? (hash-ref (call-user c) 'is_admin))))
 ;; for a page that programs load files from: whoever sends a name or a token is that one, and it has to reach this repository
 (def (as-caller! rq owner-name repo-name)

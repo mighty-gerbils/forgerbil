@@ -4,7 +4,7 @@
 (import :std/error :std/net/http/server :std/string/misc :std/text/pregexp
         "../template/value" "settings" "locale" "helpers" "db" "model" "web" "page" "accounts" "mail" (only-in "issues" set-field!) (only-in "issue-write" id-of) (only-in "issue-sets" fault)
         (only-in "issue-forms" go-to json-answer whole yes? longer? sign-in-first) (only-in "orgs" refusal? refusal-words unblock! leave!))
-(export settings-page leave-page mail-password-changed!)
+(export settings-page leave-page mail-password-changed! define-page! define-post! link-to told sent-on told-by-mail! wrong!)
 (def (bad text) (make-answer 400 '(("Content-Type" . "text/plain; charset=utf-8") ("X-Content-Type-Options" . "nosniff")) (string->utf8 text)))
 
 (def base "/user/settings")
@@ -39,7 +39,7 @@
               (list (cons 'Pronouns (text (of 'pronouns))) (cons 'Description (text (of 'description))) (cons 'Website (text (of 'website))) (cons 'Location (text (of 'location))) (cons 'Language (text (of 'language)))
                     (cons 'KeepActivityPrivate (on? (of 'keep_activity_private))) (cons 'KeepPronounsPrivate (on? (of 'keep_pronouns_private))) (cons 'UseCustomAvatar (on? (of 'use_custom_avatar))) (cons 'AvatarEmail (text (of 'avatar_email)))
                     (cons 'GetPlaceholderEmail (string-append (of 'lower_name) "@" (setting "service.NO_REPLY_ADDRESS" (string-append "noreply." (setting "server.DOMAIN" "localhost")))))
-                    (cons 'IsLocal (local? u)) (cons 'IsOAuth2 (eqv? (of 'login_type) 6)) (cons 'IsPasswordSet (not (string=? (text (of 'passwd)) "")))))
+                    (cons 'MustHaveTwoFactor (needs-second-factor? u)) (cons 'IsLocal (local? u)) (cons 'IsOAuth2 (eqv? (of 'login_type) 6)) (cons 'IsPasswordSet (not (string=? (text (of 'passwd)) "")))))
     o))
 
 ;;; Profile
