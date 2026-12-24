@@ -57,6 +57,11 @@
         v)
       v)))
 
+;; a repository moved or went: nothing of it may be shown for the next one by its name
+(def (forget-folder! directory)
+  (with-lock kept-lock
+    (lambda () (for-each (lambda (t) (for-each (lambda (k) (when (and (pair? k) (equal? (car k) directory)) (hash-remove! t k))) (hash-keys t))) [kept older]))))
+
 (def (object-id? s) (and (string? s) (memv (string-length s) '(40 64)) (let loop ((i 0)) (or (= i (string-length s)) (let (c (string-ref s i)) (and (or (char<=? #\0 c #\9) (char<=? #\a c #\f)) (loop (+ i 1))))))))
 
 ;; a full ref or an object id => the commit's id, or #f

@@ -1,6 +1,6 @@
 ;;; main.ss: Forgerbil's server. FORGERBIL_LISTEN (inet4:127.0.0.1:3018), FORGERBIL_CONFIG (Forgejo's app.ini), FORGERBIL_ASSETS.
 (import :std/error :std/interface :std/io :std/log :std/net/http/server :std/net/uri :std/string/misc :std/text/pregexp :std/time/timeout
-        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "repo" "commits" "issues" "issue-view" "pulls" "issue-forms" "issue-sets" "pushes" "merges" "reviews" "activity" (only-in "api" api as-caller!) (only-in "ssh" start-ssh! ssh-call) (only-in "protection" start-hooks! push-answer hooks) (only-in "release-pages" archive-page) (prefix-in "api-read" read/) (prefix-in "api-write" write/) (prefix-in "api-pulls" pulls/) (prefix-in "api-code" code/) (prefix-in "api-releases" releases/) (prefix-in "api-notify" notify/) (prefix-in "api-orgs" orgs/) (prefix-in "api-keys" keys/) (prefix-in "api-protection" rules/) (only-in "protection-pages" save-rule!) "create-pages" (only-in "org-pages" org-home org-follow org-page create-org-page) (only-in "api-repos" taken) (only-in "settings-pages" settings-page) (only-in "releases" attachment-page) (only-in "mail" start-mail!) (only-in "captcha" captcha-page) "signing")
+        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "repo" "commits" "issues" "issue-view" "pulls" "issue-forms" "issue-sets" "pushes" "merges" "reviews" "activity" (only-in "api" api as-caller!) (only-in "ssh" start-ssh! ssh-call) (only-in "protection" start-hooks! push-answer hooks) (only-in "release-pages" archive-page) (prefix-in "api-read" read/) (prefix-in "api-write" write/) (prefix-in "api-pulls" pulls/) (prefix-in "api-code" code/) (prefix-in "api-releases" releases/) (prefix-in "api-notify" notify/) (prefix-in "api-orgs" orgs/) (prefix-in "api-keys" keys/) (prefix-in "api-protection" rules/) (prefix-in "api-repo-settings" set/) (only-in "protection-pages" save-rule!) (only-in "repo-settings" candidates) "create-pages" (only-in "org-pages" org-home org-follow org-page create-org-page) (only-in "api-repos" taken) (only-in "settings-pages" settings-page) (only-in "releases" attachment-page) (only-in "mail" start-mail!) (only-in "captcha" captcha-page) "signing")
 (export main)
 
 (def (home rq)
@@ -47,6 +47,7 @@
       ([] (if get? (home rq) (not-found rq)))
       (["user" (? (cut member <> signing-names) name)] (signing-page rq name))
       (["user" (? (cut member <> '("two_factor" "webauthn")) name) more] (let (name (string-append name "/" more)) (if (member name signing-names) (signing-page rq name) (not-found rq))))
+      (["user" "search_candidates"] (if get? (candidates rq) (not-found rq)))
       (["user" "settings" "change_password"] (redirect "/")) ; only for who must, who doesn't get this far
       (["captcha" name] (if get? (captcha-page rq name) (not-found rq)))
       (["user" "settings" . rest] (if (or get? post?) (settings-page rq rest) (not-found rq)))
@@ -65,8 +66,10 @@
       ([owner repo "info" "refs"] (git-request rq owner repo "info/refs"))
       ([owner repo (? (cut member <> '("git-upload-pack" "git-receive-pack")) action)] (git-request rq owner repo action))
       ([owner repo "archive" . rest] (if (or get? post?) (archive-page rq owner repo rest) (not-found rq)))
-      ([owner repo . rest] (if get? (repo-page rq owner repo (if (and (pair? rest) (equal? (last rest) "")) (take-off-last rest) rest)) (if (or post? (equal? (rq-method rq) "DELETE")) (repo-form rq owner repo rest) (not-found rq))))
+      ([owner repo . rest] (if get? (settings-or-page rq owner repo (if (and (pair? rest) (equal? (last rest) "")) (take-off-last rest) rest)) (if (or post? (equal? (rq-method rq) "DELETE")) (repo-form rq owner repo rest) (not-found rq))))
       (else (not-found rq)))))
+(def (settings-or-page rq owner repo rest)   ; whoever isn't signed in is asked to, whether there is such a repository or not
+  (if (and (not (rq-user rq)) (pair? rest) (string=? (car rest) "settings") (or (null? (cdr rest)) (member (cadr rest) '("units" "collaboration" "keys" "branches" "tags")))) (sign-in-first rq) (repo-page rq owner repo rest)))
 (def (take-off-last l) (if (null? (cdr l)) [] (cons (car l) (take-off-last (cdr l)))))
 
 (def (path-names path)

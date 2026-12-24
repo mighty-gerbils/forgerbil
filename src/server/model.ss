@@ -62,6 +62,11 @@
 (def (member-of? id org-id) (and (value "SELECT id FROM org_user WHERE uid = ? AND org_id = ?" id org-id) #t))
 (def (org-owner? id org-id)                 ; in its team of owners (IsOwnedBy); no word about site admins
   (and (value "SELECT team_user.id FROM team_user JOIN team ON team.id = team_user.team_id WHERE team.org_id = ? AND team.authorize = 4 AND team_user.uid = ?" org-id id) #t))
+(def (makes-repos-in? u org)                ; as an owner, or by a team that may; no word about site admins
+  (and (value "SELECT team.id FROM team JOIN team_user ON team_user.team_id = team.id WHERE team.can_create_org_repo = 1 AND team_user.uid = ? AND team_user.org_id = ? LIMIT 1" (hash-ref u 'id) (hash-ref org 'id)) #t))
+(def (transfer-of repo) (row "SELECT * FROM repo_transfer WHERE repo_id = ?" (hash-ref repo 'id)))
+(def (may-accept? u transfer)               ; whom it is offered to, or who may make repositories there
+  (let (to (user-by-id (hash-ref transfer 'recipient_id))) (and u to (if (organization? to) (makes-repos-in? u to) (eqv? (hash-ref u 'id) (hash-ref to 'id))) #t)))
 (def (organization? owner) (eqv? (hash-ref owner 'type) 1))
 (def (sees-owner? doer owner)               ; HasOrgOrUserVisible
   (let (seen (or (hash-ref owner 'visibility) 0))
@@ -93,10 +98,16 @@
                 (or (value "SELECT mode FROM access WHERE user_id = ? AND repo_id = ?" (hash-ref doer 'id) (hash-ref repo 'id)) 0))))))
 
 (def unit-types '((Code . 1) (Issues . 2) (PullRequests . 3) (Releases . 4) (Wiki . 5) (ExternalWiki . 6) (ExternalTracker . 7) (Projects . 8) (Packages . 9) (Actions . 10)))
+(def (unit-number u) (if (number? u) u (field u 'Value []))) ; templates have numbers, on the page of units objects
+;; the address a repository or its owner had once => where it is now. Whoever sends somebody on asks first whether they may see it
+(def (repo-moved owner-name repo-name)
+  (let* ((owner (or (user-by-name owner-name) (let (r (row "SELECT redirect_user_id FROM user_redirect WHERE lower_name = ?" (string-downcase owner-name))) (and r (user-by-id (hash-ref r 'redirect_user_id)))))))
+    (and owner
+         (or (repo-by-name owner repo-name) (let (r (row "SELECT redirect_repo_id FROM repo_redirect WHERE owner_id = ? AND lower_name = ?" (hash-ref owner 'id) (string-downcase repo-name))) (and r (repo-by-id (hash-ref r 'redirect_repo_id))))))))
 (def (mode-of doer repo-id) (let* ((r (repo-by-id repo-id)) (owner (and r (user-by-id (hash-ref r 'owner_id))))) (if owner (access-mode doer owner r) 0)))
 (def (repo-units repo) (map (cut hash-ref <> 'type) (rows "SELECT type FROM repo_unit WHERE repo_id = ?" (hash-ref repo 'id))))
 (def (permission-object mode units)
-  (let (can (lambda (least) (lambda (unit) (and (>= (unit-mode mode unit) least) (memv unit units) #t))))
+  (let (can (lambda (least) (lambda (u) (let (unit (unit-number u)) (and (>= (unit-mode mode unit) least) (memv unit units) #t)))))
     (new-object 'Permission 'AccessMode mode 'IsAdmin (at-least? mode 3) 'IsOwner (at-least? mode 4) 'HasAccess (at-least? mode 1) 'CanRead (can 1) 'CanWrite (can 2)
       'CanReadAny (lambda us (ormap (can 1) us)) 'CanReadIssuesOrPulls (lambda (pull?) ((can 1) (if pull? 3 2))) 'CanWriteIssuesOrPulls (lambda (pull?) ((can 2) (if pull? 3 2))))))
 
@@ -119,7 +130,7 @@
       'NumOpenProjects (- (int 'num_projects) (int 'num_closed_projects)) 'NumOpenMilestones (- (int 'num_milestones) (int 'num_closed_milestones)) 'ObjectFormatName (of 'object_format_name)
       'Size (int 'size) 'SizeDetailsString (lambda _ (if (and (zero? (int 'lfs_size)) (not (setting-on? "server.LFS_START_SERVER" #f))) (tr-text "repo.size_format.no_lfs" "git" (size-text (int 'git_size))) (tr-text "repo.size_format" "git" (size-text (int 'git_size)) "lfs" (size-text (int 'lfs_size))))) 'ArchivedUnix (int 'archived_unix) 'UpdatedUnix (int 'updated_unix)
       'CanCreateBranch (not (on? (of 'is_mirror))) 'CanEnableEditor (not (or (on? (of 'is_mirror)) (on? (of 'is_archived)))) 'CanEnablePulls (not (or (on? (of 'is_mirror)) (on? (of 'is_empty)))) 'AllowsPulls (lambda _ (has 3))
-      'UnitEnabled (lambda (ctx u) (has u)) 'AllUnitsEnabled (lambda _ (andmap has '(1 2 3 4 5 8 9 10))) 'DescriptionHTML (lambda _ ((vector-ref describe 0) (text (of 'description))))
-      'RelAvatarLink (lambda _ (let (a (text (of 'avatar))) (if (string=? a "") "" (string-append "/repo-avatars/" (path-escape a))))) 'CommitLink (lambda (id) (string-append link "/commit/" id)) 'CloneLink (clone-object repo url) 'GetWikiBranchName (text (of 'wiki_branch)))))
+      'UnitEnabled (lambda (ctx u) (has (unit-number u))) 'AllUnitsEnabled (lambda _ (andmap has '(1 2 3 4 5 8 9 10))) 'DescriptionHTML (lambda _ ((vector-ref describe 0) (text (of 'description))))
+      'RelAvatarLink (lambda _ (let (a (text (of 'avatar))) (if (string=? a "") "" (string-append "/repo-avatars/" (path-escape a))))) 'CommitLink (lambda (id) (string-append link "/commit/" id)) 'CloneLink (clone-object repo url) 'GetWikiBranchName (let (b (text (of 'wiki_branch))) (if (string=? b "") (setting "repository.DEFAULT_BRANCH" "main") b)))))
 (def (clone-object repo url) (new-object 'CloneLink 'HTTPS (string-append url ".git") 'SSH (ssh-link repo)))
 

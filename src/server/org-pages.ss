@@ -5,7 +5,7 @@
         (only-in "pulls" ref-name?) "../template/value" "settings" "locale" "helpers" "db" "git" "model" "web" "page" "markup" "language" "activity" "orgs" (only-in "repo" text? lines-of) (only-in "accounts" words site? site-schemes)
         (only-in "issues" set-field! label-object like unique append-map*) (only-in "issue-write" insert! id-of) (only-in "issue-forms" go-to json-answer whole yes? longer? sign-in-first) (only-in "issue-sets" fault colour-of change-label! delete-label! label-sets label-set)
         (only-in "settings-pages" try-to told sent-on wrong!) (only-in "api" make-call found-page) (only-in "api-orgs" team-json) (only-in "api-objects" null))
-(export org-home org-follow org-page create-org-page may-create-orgs?)
+(export org-object team-object units-shown org-home org-follow org-page create-org-page may-create-orgs?)
 
 ;;; Which organisation, and who asks
 

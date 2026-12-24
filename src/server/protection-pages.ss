@@ -3,7 +3,7 @@
 ;;; default_branch.go). What the rules do is in protection.ss.
 (import :std/string/misc :std/text/pregexp
         "../template/value" "settings" "locale" "helpers" "db" "git" "model" "protection" "web" "page" "repo" "issues" "issue-view" "issue-write" "issue-forms" "pulls" "pushes" "merges")
-(export rule-readers rule-teams save-rule! drop-rule! look-again-for! save-tag-rule! drop-tag-rule! tag-rule readable? longest-name)
+(export begin-at! rules-page rules-form settings-link rule-readers rule-teams save-rule! drop-rule! look-again-for! save-tag-rule! drop-tag-rule! tag-rule readable? longest-name)
 
 (def longest-name 255)                      ; of a rule: what PostgreSQL's column holds
 
@@ -88,17 +88,15 @@
   (put! rq 'PageIsRepoSettings #t) (apply put! rq more)
   (page rq 200 "repo/settings/tags"))
 
-(define-repo-page! "settings"
-  (lambda (rq repo o mode directory refs home rest)
-    (when (at-least? mode 3) (put! rq 'PageIsRepoSettings #t))
-    (cond
-     ((not (rq-user rq)) (sign-in-first rq)) ((not (at-least? mode 3)) (not-found rq))
-     ((null? rest) (redirect (settings-link repo (if home "/branches" "/tags")))) ; its first page isn't there yet
-     ((and home (equal? rest '("branches"))) (branches-page rq repo)) ((and home (equal? rest '("branches" "edit"))) (rule-page rq repo o))
-     ((equal? rest '("tags")) (tags-page rq repo o))
-     ((and (= (length rest) 2) (string=? (car rest) "tags") (tag-rule repo (whole (cadr rest))))
-      => (lambda (r) (tags-page rq repo o 'PageIsEditProtectedTag #t 'name_pattern (text (hash-ref r 'name_pattern)) 'allowlist_users (comma (ids-in r 'allowlist_user_i_ds)) 'allowlist_teams (comma (ids-in r 'allowlist_team_i_ds)))))
-     (else (not-found rq)))))
+;; below /settings; repo-settings.ss has asked who it is
+(def (rules-page rq repo o mode home rest)
+  (cond
+   ((not (can? mode repo 1 1)) (not-found rq))
+   ((and home (equal? rest '("branches"))) (branches-page rq repo)) ((and home (equal? rest '("branches" "edit"))) (rule-page rq repo o))
+   ((equal? rest '("tags")) (tags-page rq repo o))
+   ((and (= (length rest) 2) (string=? (car rest) "tags") (tag-rule repo (whole (cadr rest))))
+    => (lambda (r) (tags-page rq repo o 'PageIsEditProtectedTag #t 'name_pattern (text (hash-ref r 'name_pattern)) 'allowlist_users (comma (ids-in r 'allowlist_user_i_ds)) 'allowlist_teams (comma (ids-in r 'allowlist_team_i_ds)))))
+   (else (not-found rq))))
 
 ;;; Forms
 
@@ -136,18 +134,21 @@
     (if r (begin (drop-rule! r) (flash! rq "success" (safe-text (tr "repo.settings.remove_protected_branch_success" (rule-name r))))) (flash! rq "error" (safe-text (tr "repo.settings.remove_protected_branch_failed" (number->string (whole id))))))
     (go-to (settings-link repo "/branches"))))
 
-;; pages, archives and pull requests begin at another branch
+;; pages, archives and pull requests begin at another branch => #f: there is no such one. An empty repository's first may have any name
+(def (begin-at! repo branch u)
+  (with-lock merging
+    (lambda ()
+      (let ((directory (repo-path repo)) (none? (on? (hash-ref repo 'is_empty))))
+        (and (ref-name? branch) (or none? (branch-commit directory branch))
+             (begin
+               (in-transaction (lambda () (run! "UPDATE repository SET default_branch = ?, updated_unix = ? WHERE id = ?" branch (now) (id-of repo)) (or (git-text directory "symbolic-ref" "HEAD" (string-append "refs/heads/" branch)) (error "git can't change the default branch"))))
+               (unless none? (after-push (repo-by-id (id-of repo)) u)) #t))))))
 (def (default-branch-form rq u repo directory form)
-  (let ((branch (form-value form "branch")) (back (lambda () (flash! rq "success" (tr-text "repo.settings.update_settings_success")) (redirect (settings-link repo "/branches")))))
+  (let (branch (form-value form "branch"))
     (cond
-     ((not (string=? (form-value form "action") "default_branch")) (not-found rq)) ((string=? branch (text (hash-ref repo 'default_branch))) (back))
-     (else
-      (with-lock merging
-        (lambda ()
-          (if (not (and (ref-name? branch) (branch-commit directory branch))) (not-found rq)
-            (begin
-              (in-transaction (lambda () (run! "UPDATE repository SET default_branch = ?, updated_unix = ? WHERE id = ?" branch (now) (id-of repo)) (or (git-text directory "symbolic-ref" "HEAD" (string-append "refs/heads/" branch)) (error "git can't change the default branch"))))
-              (after-push (repo-by-id (id-of repo)) u) (back)))))))))
+     ((not (string=? (form-value form "action") "default_branch")) (not-found rq))
+     ((or (string=? branch (text (hash-ref repo 'default_branch))) (and (not (on? (hash-ref repo 'is_empty))) (begin-at! repo branch u))) (flash! rq "success" (tr-text "repo.settings.update_settings_success")) (redirect (settings-link repo "/branches")))
+     (else (not-found rq)))))
 
 (def (tag-form rq repo o old form)
   (let* ((pattern (string-trim (form-value form "name_pattern"))) (users (form-value form "allowlist_users")) (teams (form-value form "allowlist_teams"))
@@ -157,15 +158,14 @@
      ((not (readable? pattern)) (again (tr-text (if (tag-expression pattern) "form.regex_pattern_error" "form.glob_pattern_error") pattern)))
      (else (save-tag-rule! repo old pattern (ids-from users) (ids-from teams)) (flash! rq "success" (tr-text "repo.settings.update_settings_success")) (redirect (settings-link repo "/tags"))))))
 
-(define-form! "settings"
-  (lambda (rq u repo o mode directory rest form)
+(def (rules-form rq u repo o mode directory rest form)
     (let ((there? (branch-commit directory (text (hash-ref repo 'default_branch)))) (tag (lambda (id) (tag-rule repo (whole id)))))
       (cond
-       ((not (at-least? mode 3)) (not-found rq)) ((or (null? rest) (not (can? mode repo 1 1)) (not (member (car rest) '("branches" "tags")))) (not-found rq))
+       ((or (on? (hash-ref repo 'is_archived)) (not (can? mode repo 1 1))) (not-found rq))
        ((string=? (car rest) "branches")
         (cond ((not there?) (not-found rq)) ((null? (cdr rest)) (default-branch-form rq u repo directory form)) ((equal? (cdr rest) '("edit")) (rule-form rq u repo form))
               ((and (= (length rest) 3) (string=? (caddr rest) "delete")) (drop-rule-form rq repo (cadr rest))) (else (not-found rq))))
        ((null? (cdr rest)) (tag-form rq repo o #f form))
        ((equal? (cdr rest) '("delete")) (let (r (tag (form-value form "id"))) (if r (begin (drop-tag-rule! r) (flash! rq "success" (tr-text "repo.settings.update_settings_success")) (redirect (settings-link repo "/tags"))) (not-found rq))))
        ((and (= (length rest) 2) (tag (cadr rest))) => (cut tag-form rq repo o <> form))
-       (else (not-found rq))))))
+       (else (not-found rq)))))

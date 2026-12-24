@@ -103,7 +103,7 @@
               (else (run! "UPDATE notification SET updated_unix = ? WHERE id = ?" (now) (id-of old))))))))
      to)))
 
-(def (everyone-watching repo) (map (cut hash-ref <> 'user_id) (rows "SELECT user_id FROM watch WHERE repo_id = ?" (id-of repo))))
+(def (everyone-watching repo) (map (cut hash-ref <> 'user_id) (rows "SELECT user_id FROM watch WHERE repo_id = ? AND (watch_selection_issues OR watch_selection_pull_requests OR watch_selection_releases)" (id-of repo)))) ; who once said no is still in the table
 ;; an entry of the dashboard, for who did it and who watches. kind: a number of Forgejo's ActionType; pull?: 'code for a push, 'release for a release
 (def (feed! u repo pull? kind content comment (ref ""))
   (let* ((me (id-of u)) (owner (user-by-id (hash-ref repo 'owner_id))) (away (who-blocked u)) (at (now))

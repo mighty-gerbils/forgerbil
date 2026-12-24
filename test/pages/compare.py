@@ -92,18 +92,26 @@ def org_left_out(who, path, b):   # applications, packages and Actions aren't th
     t = re.sub(r'(?s)<a class="(?:active )?item" href="/org/\w+/settings/(?:applications|packages)">.*?</a>', "", re.sub(r'(?s)<details class="item toggleable-item"[^>]*>\s*<summary>Actions</summary>.*?</details>', "", t))
     return (t if who == "drew" else re.sub(r'(?s)(<div class="team-list">).*?(?=<div class="inline">)', r"\1", t)).encode()
 
+def repo_settings_pages():   # the settings of repositories (-e), who stars and watches them, the box for collaborators
+    repos = ["drew/sample", "drew/talk", "robin/talk", "drew/secret", "drew/empty", "drew/shelf", "guild/open", "guild/closed", "hall/table", "cellar/vault"]
+    return [f"/{r}{p}" for r in repos for p in ("", "/settings", "/settings/units", "/settings/collaboration", "/settings/keys", "/settings/branches", "/settings/tags", "/settings/nothing", "/stars", "/watchers")] + ["/drew/talk/watchers?page=2", "/drew/talk/stars?page=x", "/drew/talk/stars/x",
+      "/drew/nowhere/settings", "/user/search_candidates?q=r", "/user/search_candidates?q=", "/user/search_candidates?q=GUILD"]
+def repo_left_out(b):   # mirrors aren't there yet
+    return re.sub(r'(?s)<h4 class="ui top attached header">\s*Mirror settings.*?(?=<h4 class="ui top attached header">)', "", b.decode("utf8", "replace")).encode()
+
 def main():
-    quiet = "-q" in sys.argv; paths = [a for a in sys.argv[1:] if a.startswith("/")] or (MARKDOWN if "-m" in sys.argv else diff_pages() if "-d" in sys.argv else issue_pages() if "-i" in sys.argv else release_pages() if "-r" in sys.argv else org_pages() if "-o" in sys.argv else own_org_pages() if "-g" in sys.argv else settings_pages() if "-s" in sys.argv else PAGES)
+    quiet = "-q" in sys.argv; paths = [a for a in sys.argv[1:] if a.startswith("/")] or (MARKDOWN if "-m" in sys.argv else diff_pages() if "-d" in sys.argv else issue_pages() if "-i" in sys.argv else release_pages() if "-r" in sys.argv else org_pages() if "-o" in sys.argv else own_org_pages() if "-g" in sys.argv else settings_pages() if "-s" in sys.argv else repo_settings_pages() if "-e" in sys.argv else PAGES)
     jobs = []
-    for who, user in (("visitor", None), ("drew", ("drew", "reference-Pass1"))) + ((("robin", ("robin", "reference-Pass1")), ("kim", ("kim", "reference-Pass1"))) if {"-o", "-s", "-g"} & set(sys.argv) else ()):
+    for who, user in (("visitor", None), ("drew", ("drew", "reference-Pass1"))) + ((("robin", ("robin", "reference-Pass1")), ("kim", ("kim", "reference-Pass1"))) if {"-o", "-s", "-g", "-e"} & set(sys.argv) else ()):
         if "-v" in sys.argv and user and "-u" not in sys.argv: continue
         a, b = opener(REF, user), opener(OURS, user)
-        jobs += [(who, p, a, b) for p in paths]
+        jobs += [(who, p, a, b) for p in paths if user or not p.startswith("/user/search_candidates")]   # Forgejo tells a visitor too who has an account
     def one(job):
         who, p, a, b = job; x, y = fetch(a, REF, p), fetch(b, OURS, p)
         if "-r" in sys.argv: x, y = ((*r[:2], re.sub(rb"\b\d+ downloads?\b", b"N downloads", r[2])) for r in (x, y))   # this very test downloads; release-writes.py compares the counts
         if "-s" in sys.argv: x, y = ((*r[:2], without_left_out(r[2])) for r in (x, y))
         if "-g" in sys.argv: x, y = ((*r[:2], org_left_out(who, p, r[2])) for r in (x, y))
+        if "-e" in sys.argv: x, y = ((*r[:2], re.sub(rb'"last_login":"[^"]*"', b"", repo_left_out(r[2]))) for r in (x, y))
         d = [l for l in difflib.unified_diff(pieces(x[1], x[2]), pieces(y[1], y[2]), "forgejo", "port", lineterm="", n=1)][2:]
         return who, p, x, y, d
     bad = 0

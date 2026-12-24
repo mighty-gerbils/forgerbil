@@ -27,7 +27,6 @@
 ;; organisations where u may make repositories: as an owner, or by a team that may
 (def (orgs-to-make-in u)
   (rows "SELECT DISTINCT user.* FROM user JOIN team_user ON team_user.org_id = user.id JOIN team ON team.id = team_user.team_id WHERE team_user.uid = ? AND (team.authorize = 4 OR team.can_create_org_repo = 1) ORDER BY user.name" (id-of u)))
-(def (makes-repos-in? u org) (and (value "SELECT team.id FROM team JOIN team_user ON team_user.team_id = team.id WHERE team.can_create_org_repo = 1 AND team_user.uid = ? AND team_user.org_id = ? LIMIT 1" (id-of u) (id-of org)) #t))
 (def (always-private?) (setting-on? "repository.FORCE_PRIVATE" #f))
 (def (usual-branch) (setting "repository.DEFAULT_BRANCH" "main"))
 (def (branch-name? s) (and (ref-name? s) (<= (string-length s) 100) (good-ref? (repositories) "heads" s)))
@@ -113,9 +112,9 @@
                       "DefaultMergeStyle" (setting "repository.pull-request.DEFAULT_MERGE_STYLE" "merge") "DefaultUpdateStyle" (setting "repository.pull-request.DEFAULT_UPDATE_STYLE" "merge") "DefaultAllowMaintainerEdit" #f))
     (else #f)))
 (def (first-units key usual)
-  (let* ((named (lambda (key) (filter-map (lambda (n) (let (n (string-downcase (string-trim n))) (let (p (find (lambda (p) (string=? (cdr p) n)) unit-names)) (and p (car p))))) (string-split (setting (string-append "repository." key) "") #\,))))
-         (off (append [6 7] (named "DISABLED_REPO_UNITS") (if (setting-on? "packages.ENABLED" #t) [] [9]) (if (setting-on? "actions.ENABLED" #t) [] [10]))) (own (unique (named key))))
-    (filter (lambda (u) (not (memv u off))) (if (null? own) usual own))))
+  (let ((off (append [6 7] (units-off))) (own (unique (units-named key)))) (filter (lambda (u) (not (memv u off))) (if (null? own) usual own))))
+(def (units-named key) (filter-map (lambda (n) (let (n (string-downcase (string-trim n))) (let (p (find (lambda (p) (string=? (cdr p) n)) unit-names)) (and p (car p))))) (string-split (setting (string-append "repository." key) "") #\,)))
+(def (units-off) (append (units-named "DISABLED_REPO_UNITS") (if (setting-on? "packages.ENABLED" #t) [] [9]) (if (setting-on? "actions.ENABLED" #t) [] [10]))) ; nowhere on this server
 
 ;; the rows of a new repository, in a transaction (CreateRepositoryByExample). more: 'column value … => its row
 (def (repo-rows! doer owner name units . more)

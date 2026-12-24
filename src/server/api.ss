@@ -95,7 +95,7 @@
       (when (call-user c)
         (check-account! c)
         (when (and (call-scope c) (not (has-scope? (call-scope c) #f "repository"))) (stop 403 "This token needs another scope for this."))
-        (let* ((owner (user-by-name owner-name)) (repo (and owner (repo-by-name owner repo-name)))) (when (or (not repo) (not (at-least? (mode-by c owner repo) 1))) (raise (not-found rq))))
+        (let* ((owner (user-by-name owner-name)) (repo (and owner (repo-by-name owner repo-name)))) (unless repo (sent-on! c owner-name repo-name (string-append "/" (joined (map path-escape (cddr (rq-path rq))) "/")) #f)) (when (or (not repo) (not (at-least? (mode-by c owner repo) 1))) (raise (not-found rq))))
         (set! (rq-user rq) (call-user c)) (put! rq 'SignedUser (user-object (call-user c)))))))
 (def (sudo! c)
   (let* ((rq (call-rq c)) (asked (query rq "sudo")) (name (if (string=? asked "") (or (header rq "Sudo") "") asked)))
@@ -127,7 +127,16 @@
   (unless (has-unit? c unit) (missing))
   (when (eqv? unit 3) (unless (reads? c 3) (missing)) (reader! c 1)) ; a team may give the pull requests without the code: they are about code
   (unless (or (reads? c unit) (admin? c)) (stop 403 "user should have specific read permission or be a repo admin or a site admin")))
+;; by an address it had once: whoever may see it where it is now is sent on
+(def (sent-on! c owner-name name rest api?)
+  (when (member (rq-method (call-rq c)) '("GET" "HEAD"))
+    (let* ((to (repo-moved owner-name name)) (owner (and to (user-by-id (hash-ref to 'owner_id)))))
+      (when (and owner (at-least? (mode-by c owner to) 1))
+        (using (req (rq-raw (call-rq c)) : Request)
+          (raise (make-answer 301 (list (cons "Location" (string-append (if api? "/api/v1/repos" "") (repo-link to) rest (if req.url.query (string-append "?" req.url.query) "")))) (u8vector))))))))
 (def (enter-repo! c owner-name name)
+  (unless (let (owner (user-by-name owner-name)) (and owner (repo-by-name owner name))) ; the path as it came, below "/api/v1/repos/owner/name"
+    (let (names (rq-path (call-rq c))) (when (and (> (length names) 4) (string=? (list-ref names 2) "repos")) (sent-on! c owner-name name (apply string-append (map (lambda (n) (string-append "/" (path-escape n))) (list-tail names 5))) #t))))
   (let* ((owner (or (user-by-name owner-name) (missing-as "GetUserByName" (string-append "user redirect does not exist [name: " owner-name "]")))) (repo (or (repo-by-name owner name) (missing))) (mode (mode-by c owner repo)))
     (when (not (at-least? mode 1)) (missing))             ; it says the same whether it isn't there or isn't theirs
     (set! (call-owner c) owner) (set! (call-repo c) repo) (set! (call-mode c) mode)))

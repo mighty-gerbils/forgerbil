@@ -1,7 +1,7 @@
 ;;; repo.ss: a repository's code pages, and git over HTTP.
 (import :std/error :std/io :std/net/http/server :std/string/misc :std/encoding/zlib :std/crypto/digest :std/text/pregexp
         "../template/value" "settings" "locale" "helpers" "db" "model" "git" "web" "language" "markup" "odd" "protection" (only-in "api" git-caller git-allowed? call-user mode-by))
-(export text? proposals! can-propose? raw-headers named-inline after-push follower with-repo assign-repo! reference-names no-such-page repo-page git-request define-repo-page! assign-ref! resolve ref-commit known-commit commit-object author first-line take lines-of raw-file without-git)
+(export seen-elsewhere watching text? proposals! can-propose? raw-headers named-inline after-push follower with-repo assign-repo! reference-names no-such-page repo-page git-request define-repo-page! assign-ref! resolve ref-commit known-commit commit-object author first-line take lines-of raw-file without-git)
 
 ;; the pages other modules serve below a repository: the first name after it => (rq repo o mode directory refs home rest)
 (def repo-pages (make-hash-table-string))
@@ -10,14 +10,23 @@
 ;; an address Forgejo has no page for at all: its 404 doesn't show the repository
 (def (no-such-page rq)
   (for-each (lambda (k) (hash-remove! (rq-data rq) k))
-    '(Repository EnableFeed OpenGraphTitle OpenGraphURL OpenGraphType OpenGraphDescription OpenGraphImageURL OpenGraphImageWidth OpenGraphImageHeight OpenGraphImageAltText))
+    '(Repository ContextUser EnableFeed OpenGraphTitle OpenGraphURL OpenGraphType OpenGraphDescription OpenGraphImageURL OpenGraphImageWidth OpenGraphImageHeight OpenGraphImageAltText))
   (not-found rq))
 
 ;; owner, repository and access for a path's first two names; found gets them, else the page isn't there
 (def (with-repo rq owner-name repo-name found)
   (let* ((owner (user-by-name owner-name)) (repo (and owner (repo-by-name owner repo-name))) (mode (if repo (access-mode (rq-user rq) owner repo) 0)))
-    (if (at-least? mode 1) (found owner repo mode)
-      (begin (when (and owner (organization? owner) (sees-owner? (rq-user rq) owner)) (put! rq 'ContextUser (user-object owner))) (not-found rq)))))
+    (cond
+     ((at-least? mode 1) (found owner repo mode))
+     ((and (not repo) (member (rq-method rq) '("GET" "HEAD")) (seen-elsewhere owner-name repo-name (lambda (owner repo) (access-mode (rq-user rq) owner repo))))
+      => (lambda (to) (using (req (rq-raw rq) : Request) (moved (string-append (repo-link to) (apply string-append (map (lambda (n) (string-append "/" (path-escape n))) (cddr (rq-path rq))))) req.url.query))))
+     (else (when (and owner (organization? owner) (sees-owner? (rq-user rq) owner)) (put! rq 'ContextUser (user-object owner))) (not-found rq)))))
+;; renamed, or given to somebody else: who may see it there is sent on; to everybody else it says the same as if there had never been one
+(def (seen-elsewhere owner-name repo-name mode-there)
+  (let* ((to (repo-moved owner-name repo-name)) (owner (and to (user-by-id (hash-ref to 'owner_id))))) (and owner (at-least? (mode-there owner to) 1) to)))
+(def (moved to query)
+  (let (to (if query (string-append to "?" query) to))
+    (make-answer 301 (list (cons "Location" to) '("Content-Type" . "text/html; charset=utf-8") '("Cache-Control" . "max-age=0, private, must-revalidate")) (string->utf8 (string-append "<a href=\"" (html-text to) "\">Moved Permanently</a>.\n\n")))))
 
 ;; what a text of this repository may point at
 (def (reference-names repo doer directory)
@@ -49,6 +58,8 @@
       'CloneButtonShowSSH (and (not (setting-on? "server.DISABLE_SSH" #f)) (or u (setting-on? "server.SSH_EXPOSE_ANONYMOUS" #f)) #t) 'CloneButtonOriginLink (field o 'CloneLink []) 'RepoSearchEnabled #f
       'OpenGraphTitle (hash-ref repo 'name) 'OpenGraphURL (field o 'HTMLURL []) 'OpenGraphType "object" 'OpenGraphDescription about 'OpenGraphImageURL (string-append (field o 'HTMLURL []) "/-/summary-card") 'OpenGraphImageWidth 1200 'OpenGraphImageHeight 600
       'OpenGraphImageAltText (if (string=? about "") (tr "repo.summary_card_alt" full) (tr "og.repo.summary_card.alt_description" full about)) 'BranchName (field o 'DefaultBranch []) 'CodeSearchOptions ["exact" "union" "regexp"] 'CodeIndexerDisabled #t)
+    (when (eqv? 2 (hash-ref repo 'status))
+      (let* ((t (transfer-of repo)) (to (and t (user-by-id (hash-ref t 'recipient_id))))) (when to (put! rq 'RepoTransfer (new-object 'RepoTransfer 'Recipient (user-object to)) 'CanUserAcceptTransfer (may-accept? u t)))))
     (when u
       (put! rq 'IsStaringRepo (and (value "SELECT id FROM star WHERE uid = ? AND repo_id = ?" (hash-ref u 'id) id) #t)
         'RepoWatchSelection (watching (row "SELECT * FROM watch WHERE user_id = ? AND repo_id = ?" (hash-ref u 'id) id))))
@@ -82,7 +93,7 @@
 (def (take l n) (if (zero? n) [] (cons (car l) (take (cdr l) (- n 1)))))
 
 ;; these check the rights to their own part of a repository; everything else needs those to its code
-(def without-code '("issues" "pulls" "labels" "milestones" "milestone" "releases" "releases.rss" "releases.atom"))
+(def without-code '("issues" "pulls" "labels" "milestones" "milestone" "releases" "releases.rss" "releases.atom" "settings" "stars" "watchers"))
 (def (repo-page rq owner-name repo-name rest)
   (with-repo rq owner-name repo-name
     (lambda (owner repo mode)
@@ -99,7 +110,7 @@
           (let-values (((type name id names) (resolve directory refs (string->symbol (cadr rest)) (cddr rest))))
             (let (e (and type (pair? names) (entry-at directory id names)))
               (if (and e (equal? (entry-type e) "blob")) (raw-file directory e) (not-found rq)))))
-         ((and (or home (string=? (car rest) "settings")) (hash-get repo-pages (car rest))) => (lambda (handler) (handler rq repo o mode directory refs home (cdr rest))))
+         ((and (or home (member (car rest) '("settings" "stars" "watchers"))) (hash-get repo-pages (car rest))) => (lambda (handler) (handler rq repo o mode directory refs home (cdr rest))))
          ((hash-get repo-pages (car rest)) (not-found rq))  ; a repository with nothing in it
          (else (no-such-page rq)))))))
 
@@ -223,6 +234,8 @@
      ((and (not doer) (or push? (not (at-least? mode 1)) (header rq "Authorization") (setting-on? "service.REQUIRE_SIGNIN_VIEW" #f))) ; a wrong password is told, also where a visitor may read
       (make-answer 401 '(("WWW-Authenticate" . "Basic realm=\"Gitea\"") ("Content-Type" . "text/plain;charset=utf-8")) (string->utf8 "Unauthorized\n")))
      ((and caller (not (git-allowed? caller push?))) (plain 403 (string-append "This token needs the scope " (if push? "write" "read") ":repository.\n")))
+     ((and (not repo) (equal? action "info/refs") (equal? (rq-method rq) "GET") (seen-elsewhere owner-name (without-git repo-name) (lambda (owner repo) (if caller (mode-by caller owner repo) (access-mode #f owner repo)))))
+      => (lambda (to) (moved (string-append (repo-link to) ".git/info/refs") (string-append "service=" service))))
      ((or (not repo) (not (can? mode repo 1 (if push? 2 1)))) (plain 404 "Repository not found"))
      ((and push? (on? (hash-ref repo 'is_archived))) (plain 403 "This repo is archived. You can view files and clone it, but cannot push or open issues/pull-requests."))
      ((and push? (on? (hash-ref repo 'is_mirror))) (plain 403 "mirror repository is read-only"))
@@ -254,7 +267,7 @@
                            (lambda (out) (drain out (lambda (b n) (writer.write b 0 n) (writer.flush))))
                            env: (append (if push? (push-environment name) []) (protocol rq)))))
       (unless (eqv? code 0) (log-line "git " service " in " (repo-path repo) ": " errors))
-      (when push? (let (p (push-ended! name)) (when (push-moved? p) (after-push repo doer) ((follower) doer repo (push-before p)))))
+      (when push? (let ((p (push-ended! name)) (repo (repo-by-id (hash-ref repo 'id)))) (when (and repo (push-moved? p)) (after-push repo doer) ((follower) doer repo (push-before p))))) ; it may have been renamed meanwhile
       (writer.close))))
 
 ;; what Forgejo's hook records of the branches: which there are, and where they point

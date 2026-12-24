@@ -36,6 +36,8 @@
   (let* ((s (quotient (number nanoseconds) 1000000000)) (h (quotient s 3600)) (m (quotient (remainder s 3600) 60)) (t number->string))
     (cond ((zero? s) "0s") ((> h 0) (string-append (t h) "h" (t m) "m" (t (remainder s 60)) "s")) ((> m 0) (string-append (t m) "m" (t (remainder s 60)) "s")) (else (string-append (t s) "s")))))
 (def (without-password url) (pregexp-replace "^([a-zA-Z][a-zA-Z0-9+.-]*://)[^/@]*@" url "\\1"))
+(def transfer-teams (lambda (transfer) []))  ; api-orgs.ss knows how a team is shown
+(def (set-transfer-teams! f) (set! transfer-teams f))
 (def (repo-json c repo (mode (call-mode c)) (units (repo-units repo)) parent?: (parent? #f))
   (let* ((of (cut hash-get repo <>)) (id (of 'id)) (owner (user-by-id (of 'owner_id))) (has (lambda (u) (and (memv u units) #t))) (yes (lambda (k) (and (on? (of k)) #t))) (own-units (repo-units repo)) (owns (lambda (u) (and (memv u own-units) #t)))
          (url (repo-page-url repo)) (api-url (repo-api-url repo)) (code (if (has 1) (unit-mode mode 1) 0)) (issues (and (owns 2) (unit-config repo 2))) (tracker (and (not issues) (owns 7) (unit-config repo 7))) (pulls (and (owns 3) (unit-config repo 3)))
@@ -54,13 +56,13 @@
       ["has_wiki" (or wiki? (owns 6)) "has_wiki_contents" (file-exists? (string-append (without-git (repo-path repo)) ".wiki.git"))]
       (if (and (not wiki?) (owns 6)) ["external_wiki" (vector "external_wiki_url" (config-text (unit-config repo 6) 'ExternalWikiURL))] [])
       (if (string=? (text (of 'wiki_branch)) "") [] ["wiki_branch" (of 'wiki_branch)])
-      ["wiki_ssh_url" (string-append (without-git ssh) ".wiki.git") "wiki_clone_url" (string-append url ".wiki.git") "globally_editable_wiki" (and wiki? (eqv? 2 (value "SELECT default_permissions FROM repo_unit WHERE repo_id = ? AND type = 5" id)))
+      ["wiki_ssh_url" (string-append (without-git ssh) ".wiki.git") "wiki_clone_url" (string-append url ".wiki.git") "globally_editable_wiki" (and wiki? (eqv? 3 (value "SELECT default_permissions FROM repo_unit WHERE repo_id = ? AND type = 5" id)))
        "has_pull_requests" (and pulls #t) "has_projects" (owns 8) "has_releases" (owns 4) "has_packages" (owns 9) "has_actions" (owns 10) "ignore_whitespace_conflicts" (allowed 'IgnoreWhitespaceConflicts) "allow_merge_commits" (allowed 'AllowMerge) "allow_rebase" (allowed 'AllowRebase)
        "allow_rebase_explicit" (allowed 'AllowRebaseMerge) "allow_squash_merge" (allowed 'AllowSquash) "allow_fast_forward_only_merge" (allowed 'AllowFastForwardOnly) "allow_rebase_update" (and pulls (config-on? pulls 'AllowRebaseUpdate #t)) "default_delete_branch_after_merge" (allowed 'DefaultDeleteBranchAfterMerge)
        "default_merge_style" (if pulls (text-of-config pulls 'DefaultMergeStyle "merge") "merge") "default_allow_maintainer_edit" (allowed 'DefaultAllowMaintainerEdit) "default_update_style" (if pulls (text-of-config pulls 'DefaultUpdateStyle "merge") "merge")
        "avatar_url" (let (a (text (of 'avatar))) (if (string=? a "") "" (string-append (app-url) "repo-avatars/" a))) "internal" (and (not (yes 'is_private)) (eqv? (hash-ref owner 'visibility) 2)) "mirror_interval" (if mirror (duration (hash-ref mirror 'interval)) "") "object_format_name" (text (of 'object_format_name))
        "mirror_updated" (if mirror (time-of (hash-ref mirror 'updated_unix)) never)
-       "repo_transfer" (if transfer (vector "doer" (plain-user (writer (hash-ref transfer 'doer_id))) "recipient" (plain-user (writer (hash-ref transfer 'recipient_id))) "teams" null) null) "topics" topics]))))
+       "repo_transfer" (if transfer (vector "doer" (plain-user (writer (hash-ref transfer 'doer_id))) "recipient" (plain-user (writer (hash-ref transfer 'recipient_id))) "teams" (if (at-least? mode 3) (transfer-teams transfer) [])) null) "topics" topics]))))
 
 ;;; Commits, read as they are: the message with its last line's end, and the signature
 

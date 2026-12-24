@@ -94,8 +94,8 @@
 (def (done-line rest)
   (let (p (push-ended! (car (first-lines rest 2)))) (if p (finish! p) "")))
 (def (finish! p)
-  (let ((u (push-user p)) (repo (push-repo p)) (before (push-before p)))
-    (if (not (push-moved? p)) ""
+  (let ((u (push-user p)) (repo (repo-by-id (hash-ref (push-repo p) 'id))) (before (push-before p))) ; as it is now: it may have another name or owner, or be gone
+    (if (not (and repo (push-moved? p))) ""
       (begin
         (after-push repo u) ((follower) u repo before)
         (if (setting-on? "git.PULL_REQUEST_PUSH_MESSAGE" #t) (invitations repo (ref-changes before (all-refs (repo-path repo)))) "")))))

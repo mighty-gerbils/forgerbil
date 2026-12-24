@@ -232,7 +232,7 @@
     (lambda (owner repo mode)
       (let ((u (rq-user rq)) (handler (and (pair? rest) (hash-get forms (car rest)))))
         (cond
-         ((not handler) (not-found rq)) ((not u) (redirect "/user/login")) ((on? (hash-ref repo 'is_archived)) (not-found rq))
+         ((not handler) (not-found rq)) ((not u) (redirect "/user/login")) ((and (on? (hash-ref repo 'is_archived)) (not (member (car rest) '("settings" "action")))) (not-found rq)) ; those two look at it themselves
          ((hash-get raw-forms (joined rest "/")) => (lambda (handler) (handler rq u repo mode)))
          (else
           (let ((form (form rq)) (o (assign-repo! rq owner repo mode)))

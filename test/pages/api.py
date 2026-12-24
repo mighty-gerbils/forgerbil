@@ -25,6 +25,7 @@ MEANT = [(r".", r"^(nothing|repos/drew)$", r"."),                    # an addres
   (r"visitor", r"^orgs$", r"email"), (r"visitor", r"^users/nobody/orgs", r"."),                    # an e-mail address isn't for visitors
   (r"robin-public|one-repo|notify", r"^orgs(\?|$)", r"."), (r"robin-public", r"^user/teams", r"."),  # Forgejo forgets to ask what the token is for
   (r"robin-public", r"^users/guild/repos", r"^X-Total"), (r"robin-public", r"^users/cellar", r"."),
+  (r".", r"/permission$", r"^\.user\."),                      # Forgejo shows them as the repository's owner would see them, the port as who asks
   (r"token", r"^users?/", r"required scope")]                # which of several scopes are named
 
 def ask(base, path, who=None, method="GET", headers={}):
@@ -93,9 +94,18 @@ def org_paths():             # guild, hall and cellar of test/data/make-orgs.py,
     return many + [f"repos/{r}{p}" for r in ("guild/open", "guild/closed", "hall/table", "cellar/vault", "cellar/safe") for p in ("", "/branches", "/forks", "/commits", "/contents", "/contents/README.md", "/raw/README.md", "/tags", "/releases", "/labels", "/milestones", "/issues", "/issues?type=pulls", "/issues/1", "/issues/1/comments", "/pulls", "/pulls/2", "/pulls/2/files", "/issues/2")]
 ORG_WHO = ["visitor", "drew", "robin", "kim", "token kim-all", "token read-org", "token robin-public", "token one-repo", "token notify"]
 
+SET_WHO = ["visitor", "drew", "robin", "kim"] + ["token " + n for n in T]
+def set_paths():             # a repository's settings as they are read, and who stars and watches what
+    for r in ("drew/sample", "drew/talk", "drew/secret", "guild/open", "hall/plans", "cellar/vault", "robin/talk", "nobody/nothing"):
+        for q in ("collaborators", "collaborators/robin", "collaborators/nobody", "collaborators/robin/permission", "collaborators/drew/permission", "collaborators/kim/permission", "collaborators/nobody/permission", "assignees", "reviewers", "teams", "teams/owners",
+                  "teams/nothing", "keys", "keys/1", "keys/999", "keys?fingerprint=x", "topics", "topics?limit=1&page=2", "stargazers", "stargazers?limit=1", "subscribers", "subscribers?limit=1&page=2", "subscription"): yield f"repos/{r}/{q}"
+        yield f"user/starred/{r}"
+    for u in ("drew", "robin", "kim", "guild", "nobody"): yield f"users/{u}/starred"; yield f"users/{u}/subscriptions"
+    yield from ("user/starred", "user/subscriptions", "user/subscriptions?limit=2", "user/subscriptions?limit=2&page=2", "topics/search?q=e", "topics/search", "topics/search?q=nothing-like-this")
+
 def main():
     verbose = "-v" in sys.argv; given = [a for a in sys.argv[1:] if not a.startswith("-")]
-    jobs = [(w, p) for w in ORG_WHO for p in (given or org_paths())] if "-o" in sys.argv else [(w, p) for w in WHO for p in (given or (paths() if w in ("visitor", "drew", "robin") else FEW))]
+    jobs = [(w, p) for w in SET_WHO for p in (given or set_paths())] if "-s" in sys.argv else [(w, p) for w in ORG_WHO for p in (given or org_paths())] if "-o" in sys.argv else [(w, p) for w in WHO for p in (given or (paths() if w in ("visitor", "drew", "robin") else FEW))]
     # to the same port with the same port number: the text of a page's address is as long on both sides
     def one(job): w, p = job; return job, [d for d in differences(clean(REF, ask(REF, p, WHO[w])), clean(OURS, ask(OURS, p, WHO[w]))) if not meant(w, p, d)]
     with concurrent.futures.ThreadPoolExecutor(8) as pool: done = list(pool.map(one, jobs))

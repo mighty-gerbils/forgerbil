@@ -5,7 +5,7 @@
         "../template/value" "settings" "locale" "helpers" "db" "model" "web" "page" "repo" (only-in "issue-write" id-of) (only-in "issue-view" branch-names) (only-in "git" all-refs)
         (only-in "issue-sets" label-sets label-set) (only-in "issue-forms" whole yes? longer? sign-in-first) (only-in "settings-pages" wrong!)
         (only-in "api" make-call call-headers) (only-in "api-objects" null) (only-in "api-read" search-repos) "repositories")
-(export create-page repo-search-page fork-by-id fork-page forks-page)
+(export say-why! limit-words create-page repo-search-page fork-by-id fork-page forks-page)
 
 (def (get? rq) (member (rq-method rq) '("GET" "HEAD")))
 (def (forbidden) (make-answer 403 '(("Content-Type" . "text/plain; charset=utf-8") ("X-Content-Type-Options" . "nosniff")) (string->utf8 "Forbidden\n")))

@@ -59,7 +59,7 @@ for q in ("repos/search?q=%27%20OR%201=1--", "users/search?q=%25", "users/search
 s = ask("users/search?q=%25"); ok("% is a letter in a search", json.loads(s[1])["data"] == [], s[1][:200])
 s = ask("raw/README.md".join([r, ""]) + "?render=1"); ok("a raw file never runs", "sandbox" in s[2]["Content-Security-Policy"] and s[2]["X-Content-Type-Options"] == "nosniff", dict(s[2]))
 s = ask("repos/drew/talk/issues/1"); ok("the JSON is no page", s[2]["Content-Type"].startswith("application/json") and s[2]["X-Content-Type-Options"] == "nosniff" and "<" not in s[1], s[1][:200])
-for m in ("POST", "PUT", "PATCH", "DELETE"): code(f"nothing is changed by {m}", 404, "repos/drew/sample", basic("drew"), m)
+for m in ("POST", "PUT", "PATCH", "DELETE"): code(f"nothing is changed by {m}", 404, "repos/drew/sample/languages", basic("drew"), m)
 code("HEAD is a GET", 200, "repos/drew/sample", None, "HEAD")
 
 # an e-mail address someone hides; accounts that are hidden, blocked, or have a second factor

@@ -73,6 +73,7 @@
   (lambda (ctx labels link pull?)
     (html (string-append "<span class=\"labels-list\">"
                          (apply string-append (map (lambda (l) (string-append "<a href='" (html-text link) "/" (if pull? "pulls" "issues") "?labels=" (number->string (field l 'ID [])) "' rel='nofollow'>" (go-text (render-label ctx l)) "</a> ")) labels)) "</span>"))))
+(define-number-method! 'IsZero (lambda (v) (eqv? v 0)))
 (define-number-method! 'FormatDate date-text)
 (define-number-method! 'Format (lambda (v layout) (let-values (((day time zone) (moment-parts v))) (if (equal? layout "2006-01-02") day (error "this way to write a time isn't ported" layout)))))
 (define-helper! "RenderEmoji" (lambda (ctx s) (emoji-html (go-text s))))
@@ -268,9 +269,19 @@
 (def issue-pages (make-hash-table-string))  ; "new" … => a procedure as below; "" is one issue's page
 (def (define-issue-page! name handler) (hash-put! issue-pages name handler))
 (def pull-download (make-parameter #f))     ; N.diff and N.patch: pulls.ss
+;; where its issues are kept elsewhere: that place, or the address of one when it says how those are made
+(def (tracker-place repo rest)
+  (let* ((s (value "SELECT config FROM repo_unit WHERE repo_id = ? AND type = 7" (hash-ref repo 'id))) (t (and s (with-catch (lambda (_) #f) (lambda () (string->json (text s) (JSONReadOptions object-as-hash: #t))))))
+         (of (lambda (k) (let (v (and (hash-table? t) (or (hash-get t k) (hash-get t (symbol->string k))))) (if (string? v) v "")))) (home (of 'ExternalTrackerURL)) (format (of 'ExternalTrackerFormat)))
+    (cond
+     ((string=? home "") #f) ((null? rest) home)
+     ((and (null? (cdr rest)) (pregexp-match "^[1-9][0-9]{0,14}$" (car rest)) (member (of 'ExternalTrackerStyle) '("" "numeric")))
+      (if (string=? format "") home (foldl (lambda (p s) (string-subst s (car p) (cdr p))) format (list (cons "{user}" (path-escape (hash-ref repo 'owner_name))) (cons "{repo}" (path-escape (hash-ref repo 'name))) (cons "{index}" (car rest))))))
+     (else #f))))
 (def (issues-handler pull?)
   (lambda (rq repo o mode directory refs home rest)
     (cond
+     ((and (not pull?) (can? mode repo 7 1) (tracker-place repo rest)) => redirect)
      ((not (can? mode repo (if pull? 3 2) 1)) (not-found rq))
      ((null? rest) (list-page rq repo o mode pull?))
      ((and pull? (null? (cdr rest)) (pregexp-match "^([1-9][0-9]{0,14})[.](diff|patch)$" (car rest)))

@@ -46,6 +46,8 @@
       "units" (if (null? units) null (map name units)) "units_map" (list->vector (append-map* (lambda (p) [(name p) (vector-ref modes (cdr p))]) (list-sort (lambda (a b) (string<? (name a) (name b))) units)))
       "can_create_org_repo" (and (on? (of 'can_create_org_repo)) #t))))
 
+(set-transfer-teams! (lambda (t) (map (cut team-json #f <> #f) (filter (lambda (t) t) (map team-by-id (filter number? (json-list (text (hash-ref t 'team_i_ds)))))))))
+
 ;;; Organisations
 
 (def (their-orgs c u)
