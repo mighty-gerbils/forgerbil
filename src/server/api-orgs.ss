@@ -94,9 +94,7 @@
     (let* ((given (body c org-fields)) (seen (checked-org! given)) (kept (lambda (name) (or (given name) (text (hash-ref org (string->symbol name)))))))
       (unless (or (not seen) (eqv? seen 0) (eq? (call-only c) 'all)) (stop 403 "token scope is limited to public orgs"))
       (change (lambda ()
-                (when (equal? (given "email") "") (run! "DELETE FROM email_address WHERE uid = ? AND is_primary = 1" (row-id org)))
-                (run! "UPDATE user SET full_name = ?, email = ?, description = ?, website = ?, location = ?, visibility = ?, repo_admin_change_team_access = ?, updated_unix = ? WHERE id = ?"
-                      (kept "full_name") (kept "email") (kept "description") (kept "website") (kept "location") (or seen (hash-ref org 'visibility)) (if (given "repo_admin_change_team_access" (on? (hash-ref org 'repo_admin_change_team_access))) 1 0) (current-seconds) (row-id org))))
+                (change-org! org (kept "full_name") (kept "email") (kept "description") (kept "website") (kept "location") (or seen (hash-ref org 'visibility)) (given "repo_admin_change_team_access" (on? (hash-ref org 'repo_admin_change_team_access))))))
       (ok (org-json c (user-by-id (row-id org)))))))
 (define-org! "DELETE" "" (lambda (c org) (owner! c org) (change (lambda () (delete-org! org))) (forget-files! org) (nothing 204)))
 (define-org! "GET" "/repos"

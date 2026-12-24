@@ -2,7 +2,7 @@
 ;;; Who may ask for a change is looked at by the callers, who also hold the transaction. What can't be done is raised as `refusal`.
 ;;; Rights follow at once: `access` is counted anew for each repository, and who can't read one any more stops watching it.
 (import (only-in :std/crypto/random random-bytes) :std/encoding/hex :std/encoding/json :std/string/misc :std/text/pregexp
-        "../template/value" "settings" "helpers" "db" "model" (only-in "issues" unique append-map*) (only-in "issue-write" insert! id-of assignable?))
+        (only-in :std/crypto/digest md5) "identicon" "../template/value" "settings" "helpers" "db" "model" (only-in "issues" unique append-map*) (only-in "issue-write" insert! id-of assignable?))
 (export #t)
 
 (defstruct refusal (words) final: #t)
@@ -84,7 +84,7 @@
 ;;; Teams
 
 (def (check-team-name! org-id name but)     ; but: the id of the team that may have it
-  (when (string=? (string-downcase name) "new") (refuse! "This name is reserved: " name))
+  (when (member (string-downcase name) '("new" "." "..")) (refuse! "This name is reserved: " name))
   (when (value "SELECT id FROM team WHERE org_id = ? AND lower_name = ? AND id <> ?" org-id (string-downcase name) but) (refuse! "This organization has a team by this name: " name)))
 (def (insert-team! org-id name description mode all? creates? units)
   (let* ((id (insert! "team" 'org_id org-id 'lower_name (string-downcase name) 'name name 'description description 'authorize mode 'num_repos 0 'num_members 0 'includes_all_repositories (if all? 1 0) 'can_create_org_repo (if creates? 1 0))) (team (team-by-id id)))
@@ -150,15 +150,41 @@
 ;;; The organisation itself
 
 (def (salt) (hex-encode (random-bytes 16)))
+;; the picture of a new account, drawn from its address or name, where Forgejo looks for it => its name
+(def (draw-picture! text)
+  (let* ((name (hex-encode (md5 (string->utf8 (string-downcase (string-trim text)))))) (folder (string-append (data-path) "/avatars")) (path (string-append folder "/" name)))
+    (unless (file-exists? path)
+      (create-directory* folder)
+      (let (aside (string-append path "." (salt))) (call-with-output-file aside (lambda (o) (write-u8vector (identicon text (* 256 (max 1 (min 4 (or (string->number (setting "picture.AVATAR_RENDERED_SIZE_FACTOR" "2")) 2))))) o))) (rename-file aside path)))
+    name))
 (def (new-org! u name full-name email description website location visibility admins?)
   (usable-name! name)
   (when (and (> (or (string->number (setting "service.USERNAME_COOLDOWN_PERIOD" "0")) 0) 0) (value "SELECT id FROM user_redirect WHERE lower_name = ? AND redirect_user_id <> ?" (string-downcase name) (id-of u))) (refuse! "This name was somebody's until lately: " name))
   (run! "DELETE FROM user_redirect WHERE lower_name = ?" (string-downcase name))
   (let* ((id (insert! "user" 'lower_name (string-downcase name) 'name name 'full_name full-name 'email email 'keep_email_private 0 'email_notifications_preference "" 'passwd "" 'passwd_hash_algo "" 'must_change_password 0 'login_type 0 'login_source 0 'login_name "" 'type 1 'location location 'website website 'pronouns ""
                       'rands (salt) 'salt (salt) 'language "" 'description description 'created_unix (at-now) 'updated_unix (at-now) 'last_login_unix 0 'last_repo_visibility 0 'max_repo_creation -1 'is_active 1 'is_admin 0 'is_restricted 0 'allow_git_hook 0 'allow_import_local 0 'allow_create_organization 0 'prohibit_login 0
-                      'avatar "" 'avatar_email "" 'use_custom_avatar 1 'num_followers 0 'num_following 0 'num_stars 0 'num_repos 0 'num_teams 1 'num_members 1 'visibility visibility 'repo_admin_change_team_access (if admins? 1 0) 'diff_view_style "" 'theme "" 'keep_activity_private 0 'keep_pronouns_private 0 'enable_repo_unit_hints 0))
+                      'avatar (draw-picture! name) 'avatar_email "" 'use_custom_avatar 1 'num_followers 0 'num_following 0 'num_stars 0 'num_repos 0 'num_teams 1 'num_members 1 'visibility visibility 'repo_admin_change_team_access (if admins? 1 0) 'diff_view_style "" 'theme "" 'keep_activity_private 0 'keep_pronouns_private 0 'enable_repo_unit_hints 0))
          (team (insert-team! id "Owners" "" 4 #t #t (all-units 4))))
     (add-member! team u) (user-by-id id)))
+(def (change-org! org full-name email description website location visibility admins?)
+  (when (string=? email "") (run! "DELETE FROM email_address WHERE uid = ? AND is_primary = 1" (id-of org)))
+  (run! "UPDATE user SET full_name = ?, email = ?, description = ?, website = ?, location = ?, visibility = ?, repo_admin_change_team_access = ?, updated_unix = ? WHERE id = ?" full-name email description website location visibility (if admins? 1 0) (at-now) (id-of org)))
+;; when it hides, so do the forks of its repositories, and their forks; a private one's feed and stars go. When it shows itself again they stay
+;; as they are: Forgejo opens them all then, also those somebody had made private.
+(def (hide-with-owner! org-id seen)
+  (def (hide! r private? seen-ids)
+    (let (id (id-of r))
+      (unless (memv id seen-ids)
+        (when (or private? (on? (hash-ref r 'is_private)))
+          (run! "UPDATE action SET is_private = 1 WHERE repo_id = ?" id)
+          (run! "UPDATE user SET num_stars = num_stars - 1 WHERE id IN (SELECT uid FROM star WHERE repo_id = ?)" id) (run! "DELETE FROM star WHERE repo_id = ?" id) (run! "UPDATE repository SET num_stars = 0 WHERE id = ?" id))
+        (let (hides? (or private? (on? (hash-ref r 'is_private)) (and (eqv? (hash-ref r 'owner_id) org-id) (eqv? seen 2))))
+          (when hides?
+            (for-each (lambda (f)
+                        (unless (on? (hash-ref f 'is_private)) (run! "UPDATE repository SET is_private = 1, updated_unix = ? WHERE id = ?" (at-now) (id-of f)))
+                        (hide! f #t (cons id seen-ids)))
+                      (rows "SELECT * FROM repository WHERE fork_id = ? ORDER BY id" id)))))))
+  (for-each (cut hide! <> #f []) (rows "SELECT * FROM repository WHERE owner_id = ? ORDER BY id" org-id)))
 (def (delete-org! org)
   (let (id (id-of org))
     (when (value "SELECT id FROM repository WHERE owner_id = ? LIMIT 1" id) (refuse! "This organization still has repositories."))
@@ -171,8 +197,11 @@
     (with-catch void (lambda () (when (and (file-exists? folder) (null? (directory-files folder))) (delete-directory folder))))
     (with-catch void (lambda () (when (and (pregexp-match "^[0-9a-f]{32,64}$" picture) (not (value "SELECT id FROM user WHERE avatar = ? LIMIT 1" picture))) (delete-file (string-append (data-path) "/avatars/" picture)))))))
 
-;;; Blocking
+;;; Following and blocking
 
+(def (follow! id other)
+  (unless (or (eqv? id other) (value "SELECT id FROM follow WHERE user_id = ? AND follow_id = ?" id other) (value "SELECT id FROM forgejo_blocked_user WHERE (user_id = ? AND block_id = ?) OR (user_id = ? AND block_id = ?)" id other other id))
+    (insert! "follow" 'user_id id 'follow_id other 'created_unix (at-now)) (run! "UPDATE user SET num_followers = num_followers + 1 WHERE id = ?" other) (run! "UPDATE user SET num_following = num_following + 1 WHERE id = ?" id)))
 (def (unfollow! id other)
   (when (value "SELECT id FROM follow WHERE user_id = ? AND follow_id = ?" id other)
     (run! "DELETE FROM follow WHERE user_id = ? AND follow_id = ?" id other) (run! "UPDATE user SET num_followers = num_followers - 1 WHERE id = ?" other) (run! "UPDATE user SET num_following = num_following - 1 WHERE id = ?" id)))

@@ -3,8 +3,8 @@
 ;;; Not here yet, so left out of the pages: renaming, pictures, GPG keys, OAuth2 applications, deleting an account.
 (import :std/error :std/net/http/server :std/string/misc :std/text/pregexp
         "../template/value" "settings" "locale" "helpers" "db" "model" "web" "page" "accounts" "mail" (only-in "issues" set-field!) (only-in "issue-write" id-of) (only-in "issue-sets" fault)
-        (only-in "issue-forms" go-to json-answer whole yes? longer? sign-in-first) (only-in "orgs" refusal? refusal-words unblock! leave!))
-(export settings-page leave-page mail-password-changed! define-page! define-post! link-to told sent-on told-by-mail! wrong!)
+        (only-in "issue-forms" go-to json-answer whole yes? longer? sign-in-first) (only-in "orgs" refusal? refusal-words unblock!))
+(export settings-page try-to mail-password-changed! define-page! define-post! link-to told sent-on told-by-mail! wrong!)
 (def (bad text) (make-answer 400 '(("Content-Type" . "text/plain; charset=utf-8") ("X-Content-Type-Options" . "nosniff")) (string->utf8 text)))
 
 (def base "/user/settings")
@@ -266,11 +266,6 @@
                    (rows "SELECT user.* FROM org_user JOIN user ON user.id = org_user.org_id WHERE org_user.uid = ? AND user.type = 1 ORDER BY user.lower_name LIMIT ? OFFSET ?" (id-of u) size (* size (- (min at 100000) 1)))))
       (paged! rq total size at)
       (page rq 200 "user/settings/organization"))))
-;; POST /org/<name>/members/action/leave: the button of that page
-(def (leave-page rq name)
-  (let* ((u (rq-user rq)) (o (user-by-name name)))
-    (cond ((not u) (sign-in-first rq)) ((not (and o (organization? o) (member-of? (id-of u) (id-of o)))) (not-found rq))
-          (else (try-to (lambda () (leave! (id-of o) (id-of u)) (sent-on rq "" "success" (words "form.organization_leave_success" (let (full (text (hash-ref o 'full_name))) (if (string=? full "") (hash-ref o 'name) full))))) (lambda (_) (sent-on rq (link-to "organization") "error" (words "form.last_org_owner"))))))))
 (define-page! "repos"                       ; the same list for everybody: folders without a repository, for administrators, aren't shown
   (lambda (rq u _)
     (let* ((size (per-page)) (at (page-asked rq)))

@@ -2,7 +2,7 @@
 ;;; preferences (models/asymkey, models/auth/access_token.go, services/user). Callers know who asks and hold the transaction.
 ;;; What can't be done is raised as a `refusal`; its words are HTML, ready to be shown.
 (import :std/error :std/io :std/os/process :std/string/misc :std/text/pregexp :std/encoding/hex :std/encoding/base64 (only-in :std/crypto/random random-bytes) (only-in :std/crypto/digest sha256 sha1)
-        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "password" "outside" "mail" (only-in "web" good-key log-line) (only-in "orgs" refusal refusal? refusal-words make-refusal) (only-in "issue-write" insert! id-of))
+        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "password" "outside" "mail" (only-in "web" good-key log-line) (only-in "orgs" draw-picture! refusal refusal? refusal-words make-refusal) (only-in "issue-write" insert! id-of))
 (export #t)
 
 (def (words key . args) (safe-text (apply tr key args)))
@@ -238,7 +238,7 @@
     (run! "DELETE FROM user_redirect WHERE lower_name = ?" (string-downcase name))
     (let (id (insert! "user" 'lower_name (string-downcase name) 'name name 'full_name "" 'email email 'keep_email_private (on "service.DEFAULT_KEEP_EMAIL_PRIVATE" #f) 'email_notifications_preference (setting "admin.DEFAULT_EMAIL_NOTIFICATIONS" "enabled") 'passwd (password-hash password algorithm salt) 'passwd_hash_algo algorithm 'must_change_password 0
                        'login_type 0 'login_source 0 'login_name "" 'type 0 'location "" 'website "" 'pronouns "" 'rands (hex-encode (random-bytes 16)) 'salt salt 'language "" 'description "" 'created_unix at 'updated_unix at 'last_login_unix (if first? at 0) 'last_repo_visibility 0 'max_repo_creation -1 'is_active active 'is_admin (if first? 1 0)
-                       'is_restricted (on "service.DEFAULT_USER_IS_RESTRICTED" #f) 'allow_git_hook 0 'allow_import_local 0 'allow_create_organization (if (setting-on? "admin.DISABLE_REGULAR_ORG_CREATION" #f) 0 (on "service.DEFAULT_ALLOW_CREATE_ORGANIZATION" #t)) 'prohibit_login 0 'avatar "" 'avatar_email email 'use_custom_avatar 0
+                       'is_restricted (on "service.DEFAULT_USER_IS_RESTRICTED" #f) 'allow_git_hook 0 'allow_import_local 0 'allow_create_organization (if (setting-on? "admin.DISABLE_REGULAR_ORG_CREATION" #f) 0 (on "service.DEFAULT_ALLOW_CREATE_ORGANIZATION" #t)) 'prohibit_login 0 'avatar (draw-picture! email) 'avatar_email email 'use_custom_avatar 0
                        'num_followers 0 'num_following 0 'num_stars 0 'num_repos 0 'num_teams 0 'num_members 0 'visibility (usual-visibility) 'repo_admin_change_team_access 0 'diff_view_style "" 'theme (setting "ui.DEFAULT_THEME" "forgejo-auto") 'keep_activity_private 0 'keep_pronouns_private 0 'enable_repo_unit_hints 1))
       (insert! "email_address" 'uid id 'email email 'lower_email (string-downcase email) 'is_activated active 'is_primary 1)
       (user-by-id id))))

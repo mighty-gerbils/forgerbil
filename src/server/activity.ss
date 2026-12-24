@@ -1,4 +1,4 @@
-;;; activity.ss: what happened, as the dashboard shows it (models/activities): the feed and the heatmap.
+;;; activity.ss: what happened, as the dashboard shows it, one's own or an organisation's (models/activities): the feed and the heatmap.
 (import :std/string/misc :std/encoding/json :std/text/pregexp "../template/value" "settings" "locale" "helpers" "db" "model" "page" "web" "repo")
 (export dashboard)
 
@@ -45,26 +45,28 @@
       'GetBranch (after ref "refs/heads/") 'GetTag (after ref "refs/tags/") 'GetIssueInfos (infos content) 'GetIssueTitle issue-title 'GetCommentLink (lambda _ (string-append link (if (value "SELECT id FROM issue WHERE repo_id = ? AND \"index\" = ? AND is_pull = 1" (of 'repo_id) (or (string->number (car (infos content))) 0)) "/pulls/" "/issues/") (car (infos content)) (if (> (or (of 'comment_id) 0) 0) (string-append "#issuecomment-" (number->string (of 'comment_id))) "")))
       'GetCreate (of 'created_unix) 'Repo (new-object 'Repository 'ComposeMetas (lambda _ (go-map 'names (reference-names repo doer (repo-path repo))))))))
 
-;; the feed of the signed-in user: what they did or watch, in repositories they may still read
-(def (feed-of u condition . values*)
+;; the feed of the signed-in user: what they did or watch, in repositories they may still read; or org's, as they may see it
+(def (feed-of u org condition . values*)
   (let-values (((readable who) (readable-condition u)))
     (values (string-append " FROM action JOIN repository ON repository.id = action.repo_id WHERE action.user_id = ? AND " readable
-                           (if (on? (hash-ref u 'is_admin)) "" " AND (action.act_user_id = ? OR action.act_user_id IN (SELECT id FROM user WHERE keep_activity_private = 0 AND visibility IN (0, 1)) OR action.act_user_id IN (SELECT org_id FROM team_user WHERE uid = ?))") condition)
-            (append [(hash-ref u 'id)] who (if (on? (hash-ref u 'is_admin)) [] [(hash-ref u 'id) (hash-ref u 'id)]) values*))))
+                           (if (on? (hash-ref u 'is_admin)) "" (string-append " AND (action.act_user_id = ? OR action.act_user_id IN (SELECT id FROM user WHERE keep_activity_private = 0 AND visibility IN (0, 1)) OR action.act_user_id IN (SELECT id FROM user WHERE type = 1 AND id IN " (if org "(?)" "(SELECT org_id FROM team_user WHERE uid = ?)") "))")) condition)
+            (let (whose (hash-ref (or org u) 'id)) (append [whose] who (if (on? (hash-ref u 'is_admin)) [] [(hash-ref u 'id) whose]) values*)))))
 
 (def (day-start s) (day-seconds s))
-(def (dashboard rq)
-  (let* ((u (rq-user rq)) (id (hash-ref u 'id)) (me (hash-ref (rq-data rq) 'SignedUser)) (number (max 1 (or (string->number (query rq "page")) 1))) (number (if (exact-integer? number) number 1)) (date (query rq "date")) (day (day-start date)) (size (string->number (setting "ui.FEED_PAGING_NUM" "20")))
+;; org, team: rows; the page's data about them is there already
+(def (dashboard rq (org #f) (team #f) (team-object #f))
+  (let* ((in-team (if team (string-append " AND action.repo_id IN (SELECT repo_id FROM team_repo WHERE team_id = " (number->string (hash-ref team 'id)) ")") "")) (u (rq-user rq)) (id (hash-ref u 'id)) (me (hash-ref (rq-data rq) 'SignedUser)) (number (max 1 (or (string->number (query rq "page")) 1))) (number (if (exact-integer? number) number 1)) (date (query rq "date")) (day (day-start date)) (size (string->number (setting "ui.FEED_PAGING_NUM" "20")))
          (orgs (map user-object (rows "SELECT * FROM user WHERE type = 1 AND id IN (SELECT org_id FROM org_user WHERE uid = ?) ORDER BY lower_name" id))))
-    (put! rq 'ContextUser me 'Orgs (map (lambda (o) (hash-put! (object-fields o) 'OrganisationLink (string-append "/org/" (path-escape (field o 'Name [])))) (hash-put! (object-fields o) 'UploadedAvatarLink (lambda (size) (let (a (field o 'AvatarLinkWithSize [(void) size])) (if (pregexp-match "^/avatars/[0-9a-f]{64}" a) a "")))) o) orgs)
-      'UserOrgsCount (length orgs) 'Title (string-append (field me 'DisplayName []) " - " (tr-text "dashboard")) 'PageIsDashboard #t 'PageIsNews #t 'MirrorsEnabled (setting-on? "mirror.ENABLED" #t) 'UsersPageIsDisabled (setting-on? "service.explore.DISABLE_USERS_PAGE" #f)
+    (put! rq 'ContextUser (if org (hash-ref (rq-data rq) 'Org) me) 'Orgs (map (lambda (o) (hash-put! (object-fields o) 'OrganisationLink (string-append "/org/" (path-escape (field o 'Name [])))) (hash-put! (object-fields o) 'UploadedAvatarLink (lambda (size) (let (a (field o 'AvatarLinkWithSize [(void) size])) (if (pregexp-match "^/avatars/[0-9a-f]{64}" a) a "")))) o) orgs)
+      'UserOrgsCount (if org 0 (length orgs)) 'Title (string-append (field (if org (hash-ref (rq-data rq) 'Org) me) 'DisplayName []) " - " (tr-text "dashboard")) 'PageIsDashboard #t 'PageIsNews #t 'MirrorsEnabled (setting-on? "mirror.ENABLED" #t) 'UsersPageIsDisabled (setting-on? "service.explore.DISABLE_USERS_PAGE" #f)
       'OrganizationsPageIsDisabled (setting-on? "service.explore.DISABLE_ORGANIZATIONS_PAGE" #f) 'Date date)
-    (hash-put! (rq-page-data rq) 'dashboardRepoList (go-map 'searchLimit (string->number (setting "ui.user.REPO_PAGING_NUM" "15")) 'uid id))
+    (hash-put! (rq-page-data rq) 'dashboardRepoList (go-map 'searchLimit (string->number (setting "ui.user.REPO_PAGING_NUM" "15")) 'uid (if org (hash-ref org 'id) id)))
+    (when team (put! rq 'Team team-object))
     (when (setting-on? "service.ENABLE_USER_HEATMAP" #t)
-      (let-values (((from given) (feed-of u " AND action.act_user_id = ? AND action.created_unix >= ?" id (- (current-seconds) 32054400))))
+      (let-values (((from given) (let (since (- (current-seconds) 32054400)) (if org (feed-of u org (string-append in-team " AND action.created_unix >= ?") since) (feed-of u #f " AND action.act_user_id = ? AND action.created_unix >= ?" id since)))))
         (let (l (apply rows (string-append "SELECT action.created_unix / 900 * 900 AS at, count(action.user_id) AS n" from " GROUP BY at ORDER BY at") given))
           (put! rq 'HeatmapData (map (lambda (r) (vector "timestamp" (hash-ref r 'at) "contributions" (hash-ref r 'n))) l) 'HeatmapTotalContributions (apply + (map (cut hash-ref <> 'n) l))))))
-    (let-values (((from given) (if day (feed-of u " AND action.created_unix >= ? AND action.created_unix <= ?" day (+ day 86399)) (feed-of u ""))))
+    (let-values (((from given) (if day (feed-of u org (string-append in-team " AND action.created_unix >= ? AND action.created_unix <= ?") day (+ day 86399)) (feed-of u org in-team))))
       (let (count (apply value (string-append "SELECT count(*)" from) given))
         (put! rq 'Feeds (map (cut action-object <> u) (apply rows (string-append "SELECT action.*" from " ORDER BY action.created_unix DESC LIMIT ? OFFSET ?") (append given [size (* size (- number 1))])))
           'Page (pagination count size number 5 (string-append "date=" (query-escape date))))))

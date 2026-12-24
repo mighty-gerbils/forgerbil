@@ -1,6 +1,6 @@
 ;;; main.ss: Forgerbil's server. FORGERBIL_LISTEN (inet4:127.0.0.1:3018), FORGERBIL_CONFIG (Forgejo's app.ini), FORGERBIL_ASSETS.
 (import :std/error :std/interface :std/io :std/log :std/net/http/server :std/net/uri :std/string/misc :std/text/pregexp :std/time/timeout
-        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "repo" "commits" "issues" "issue-view" "pulls" "issue-forms" "issue-sets" "pushes" "merges" "reviews" "activity" (only-in "api" api as-caller!) (only-in "ssh" start-ssh! ssh-call) (only-in "protection" start-hooks! push-answer hooks) (only-in "release-pages" archive-page) (prefix-in "api-read" read/) (prefix-in "api-write" write/) (prefix-in "api-pulls" pulls/) (prefix-in "api-code" code/) (prefix-in "api-releases" releases/) (prefix-in "api-notify" notify/) (prefix-in "api-orgs" orgs/) (prefix-in "api-keys" keys/) (prefix-in "api-protection" rules/) (only-in "protection-pages" save-rule!) "create-pages" (only-in "api-repos" taken) (only-in "settings-pages" settings-page leave-page) (only-in "releases" attachment-page) (only-in "mail" start-mail!) (only-in "captcha" captcha-page) "signing")
+        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "repo" "commits" "issues" "issue-view" "pulls" "issue-forms" "issue-sets" "pushes" "merges" "reviews" "activity" (only-in "api" api as-caller!) (only-in "ssh" start-ssh! ssh-call) (only-in "protection" start-hooks! push-answer hooks) (only-in "release-pages" archive-page) (prefix-in "api-read" read/) (prefix-in "api-write" write/) (prefix-in "api-pulls" pulls/) (prefix-in "api-code" code/) (prefix-in "api-releases" releases/) (prefix-in "api-notify" notify/) (prefix-in "api-orgs" orgs/) (prefix-in "api-keys" keys/) (prefix-in "api-protection" rules/) (only-in "protection-pages" save-rule!) "create-pages" (only-in "org-pages" org-home org-follow org-page create-org-page) (only-in "api-repos" taken) (only-in "settings-pages" settings-page) (only-in "releases" attachment-page) (only-in "mail" start-mail!) (only-in "captcha" captcha-page) "signing")
 (export main)
 
 (def (home rq)
@@ -31,7 +31,17 @@
 (def (for-everybody? names) (and (pair? names) (or (member (car names) '("assets" "avatars" "repo-avatars" "captcha")) (equal? names '("user" "logout")) (equal? names '("api" "healthz")))))
 (def (loads-files? rest) (and (pair? rest) (or (member (car rest) '("raw" "media")) (and (string=? (car rest) "releases") (pair? (cdr rest)) (string=? (cadr rest) "download")))))
 
+;; service.REQUIRE_SIGNIN_VIEW: nothing for visitors but signing in; git asks for itself, in `git-request`
+(def (walled? rq names)
+  (and (setting-on? "service.REQUIRE_SIGNIN_VIEW" #f) (not (rq-user rq)) (not (for-everybody? names))
+       (not (match names (["user" . rest] (member (joined rest "/") signing-names)) ([_ _ "info" "refs"] #t) ([_ _ (? (cut member <> '("git-upload-pack" "git-receive-pack")))] #t) (else #f)))))
 (def (route rq)
+  (let (names (rq-path rq))
+    (match names
+      ([owner repo . rest] (when (and (pair? rest) (or (string=? (car rest) "archive") (and (member (rq-method rq) '("GET" "HEAD")) (loads-files? rest)))) (as-caller! rq owner repo)))
+      (else #!void))
+    (if (walled? rq names) (sign-in-first rq) (route-in rq))))
+(def (route-in rq)
   (let ((names (rq-path rq)) (get? (member (rq-method rq) '("GET" "HEAD"))) (post? (equal? (rq-method rq) "POST")))
     (match names
       ([] (if get? (home rq) (not-found rq)))
@@ -40,7 +50,9 @@
       (["user" "settings" "change_password"] (redirect "/")) ; only for who must, who doesn't get this far
       (["captcha" name] (if get? (captcha-page rq name) (not-found rq)))
       (["user" "settings" . rest] (if (or get? post?) (settings-page rq rest) (not-found rq)))
-      (["org" name "members" "action" "leave"] (if post? (leave-page rq name) (not-found rq)))
+      (["org" "create"] (if (or get? post?) (create-org-page rq) (not-found rq)))
+      (["org" name . rest] (org-page rq name rest))
+      ([name] (cond (get? (org-home rq name)) (post? (org-follow rq name)) (else (not-found rq)))) ; people's own pages aren't there yet
       (["api" "healthz"] (plain 200 "ok\n"))
       (["assets" . rest] (asset rq rest))
       ([(? (cut member <> '("avatars" "repo-avatars")) kind) name] (avatar rq kind name))
@@ -52,8 +64,8 @@
       (["attachments" id] (if get? (attachment-page rq id) (not-found rq)))
       ([owner repo "info" "refs"] (git-request rq owner repo "info/refs"))
       ([owner repo (? (cut member <> '("git-upload-pack" "git-receive-pack")) action)] (git-request rq owner repo action))
-      ([owner repo "archive" . rest] (as-caller! rq owner repo) (if (or get? post?) (archive-page rq owner repo rest) (not-found rq)))
-      ([owner repo . rest] (when (and get? (loads-files? rest)) (as-caller! rq owner repo)) (if get? (repo-page rq owner repo (if (and (pair? rest) (equal? (last rest) "")) (take-off-last rest) rest)) (if (or post? (equal? (rq-method rq) "DELETE")) (repo-form rq owner repo rest) (not-found rq))))
+      ([owner repo "archive" . rest] (if (or get? post?) (archive-page rq owner repo rest) (not-found rq)))
+      ([owner repo . rest] (if get? (repo-page rq owner repo (if (and (pair? rest) (equal? (last rest) "")) (take-off-last rest) rest)) (if (or post? (equal? (rq-method rq) "DELETE")) (repo-form rq owner repo rest) (not-found rq))))
       (else (not-found rq)))))
 (def (take-off-last l) (if (null? (cdr l)) [] (cons (car l) (take-off-last (cdr l)))))
 

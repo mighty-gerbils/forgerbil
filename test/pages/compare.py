@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """compare.py [path…]: asks the reference Forgejo (3017) and the port (3018) for the same pages and shows each difference.
 As a visitor, and signed in as the test user. Tags and text are compared one by one: only white space between them doesn't count."""
-import concurrent.futures, difflib, html, http.cookiejar, re, sys, urllib.error, urllib.parse, urllib.request
+import concurrent.futures, difflib, html, http.cookiejar, json, os, re, sys, urllib.error, urllib.parse, urllib.request
 from html.parser import HTMLParser
-REF, OURS = "http://localhost:3017", "http://localhost:3018"
+REF, OURS = os.environ.get("REF", "http://localhost:3017"), "http://localhost:3018"
 PAGES = ["/drew/talk", "/drew/talk/commits/branch/main", "/", "/user/login", "/drew/sample", "/drew/sample/src/branch/main", "/drew/sample/src/branch/feature", "/drew/sample/src/tag/v1.0", "/drew/secret", "/nobody", "/drew/nothing", "/drew/markdown/src/branch/main/many"]
 MARKDOWN = [f"/drew/markdown/src/branch/main/{n}" for n in "01-basic 02-links 03-images 04-tasks 05-table 06-code 07-notes 08-html 09-math 10-alerts 11-escape 12-colour 13-unicode 14-front 20-xss-tags 21-xss-attrs 22-xss-svg 23-xss-parse 30-plain 31-txt".split()]
 # the commits of drew/diffs (test/data/make-diffs.sh), by their subjects: their ids differ each time it is made
@@ -44,10 +44,10 @@ def fetch(o, base, path):
     return r.status, r.headers.get("Content-Type"), r.read()
 def pieces(kind, body):
     if "+xml" in (kind or ""):               # feeds: white space in the Markdown in them doesn't count
-        return re.sub(r"\s+", "", re.sub(r"localhost:301[78]", "HOST", html.unescape(re.sub("<(pubDate|updated)>.*?</", "<", body.decode("utf8", "replace"), count=1)))).replace("><", ">\n<").split("\n")
+        return re.sub(r"\s+", "", re.sub(r"localhost:301[789]", "HOST", html.unescape(re.sub("<(pubDate|updated)>.*?</", "<", body.decode("utf8", "replace"), count=1)))).replace("><", ">\n<").split("\n")
     if "html" not in (kind or ""): return body.decode("utf8", "replace").splitlines()
     p = Pieces(); p.feed(body.decode("utf8", "replace").replace("%!s(<nil>)", "").replace("%!s(&lt;nil&gt;)", "")); p.close()
-    return [re.sub(r"\b\d+ms\b", "Nms", re.sub(r"localhost:301[78]", "HOST", x)) for x in p.out]
+    return [re.sub(r"\b\d+ms\b", "Nms", re.sub(r"localhost:301[789]", "HOST", x)) for x in p.out]
 
 def issue_pages():
     lists = [k + q for k in ("/drew/talk/issues", "/drew/talk/pulls") for q in ("", "?state=closed", "?state=all", "?state=all&sort=oldest", "?type=created_by", "?type=assigned", "?poster=1&state=all")]
@@ -67,6 +67,12 @@ def org_pages():       # guild, hall and cellar, made by test/data/make-orgs.py:
       + ["/repo/create", "/repo/create?org=1", "/repo/create?org=8", "/repo/create?org=9", "/repo/create?org=10", "/repo/create?template_id=5", "/repo/create?template_id=2", "/drew/sample/fork", "/drew/sample/forks", "/drew/talk/fork", "/drew/talk/forks", "/robin/talk", "/robin/talk/fork", "/robin/talk/pulls", "/robin/talk/issues", "/drew/secret/fork", "/repo/fork/1", "/repo/fork/2",
          "/repo/search?q=a&sort=alpha", "/repo/search?uid=2&sort=alpha&order=desc&limit=3", "/repo/search?uid=8&exclusive=1&sort=id", "/repo/search?uid=1&count_only=1"]
 
+def own_org_pages():   # the organisations' own pages (-g)
+    at = ["", "/members", "/dashboard", "/teams", "/teams/new", "/teams/-/search", "/teams/-/search?q=c", "/settings", "/settings/labels", "/settings/repos", "/settings/blocked_users", "/settings/delete", "/settings/repos?sort=gitsize", "/settings/repos?sort=reversealphabetically&page=1", "/nothing"]
+    teams = {"guild": ["owners", "coders", "triage", "readers", "chiefs", "nobody"], "hall": ["owners"], "cellar": ["owners", "keepers"]}
+    return ["/org/create", "/org/nobody", "/org/robin/members", "/GUILD", "/org/GUILD/members", "/org/guild/members?page=2", "/org/guild/members?page=9", "/org/guild/teams/owners?page=2", "/org/guild/teams/chiefs?page=2", "/org/guild/teams/readers/repositories?page=2", "/org/guild/teams/triage/repositories?page=2", "/org/guild/settings/repos?page=2&sort=alphabetically", "/org/guild/teams/-/search?limit=1&page=2", "/org/guild/dashboard/coders", "/org/guild/dashboard/nobody"] + [f"/{o}" for o in teams] + [f"/org/{o}{p}" for o in teams for p in at] + [f"/org/{o}/teams/{t}{p}" for o in teams for t in teams[o] for p in ("", "/repositories", "/edit")] \
+      + [f"/guild?{q}" for q in ("q=open", "q=nothing", "q=OPEN&sort=alphabetically", "sort=reversealphabetically", "sort=oldest", "sort=newest", "sort=leastupdate", "sort=recentupdate", "sort=moststars", "sort=feweststars", "sort=mostforks", "sort=fewestforks", "sort=size", "sort=reversesize", "sort=nonsense", "archived=true", "archived=false", "fork=true", "fork=false", "mirror=true", "mirror=false", "template=true", "private=true", "private=false", "language=Go", "page=2", "page=9", "q=o&page=2&sort=newest", "q=o&tab=x&archived=0")]
+
 def settings_pages():  # one's own account; keys come from make-keys.py, tokens from make-tokens.py
     s = "/user/settings"; new = s + "/applications/tokens/new"
     return [s + p for p in ("", "/account", "/appearance", "/applications", "/keys", "/organization", "/organization?page=2", "/repos", "/repos?page=2", "/blocked_users", "/security", "/security/two_factor/enroll", "/nothing")] + [new + q for q in ("", "?name=a&resource=all&scope=read:issue&scope=write:user", "?set_page=2&scope=&resource=public-only", "?set_page=1&repo_search=a", "?repo_search=drew/s&scope=read:misc", "?repo_search=%25", "?resource=repo-specific&add_selected_repo=drew/sample&scope=read:issue",
@@ -79,10 +85,17 @@ def without_left_out(b):
     t = re.sub(r'<img src="data:image/png;base64,[^"]*" alt="[A-Z2-7]{64}"', '<img alt="SECRET"', re.sub(r'(Or enter the secret: )[A-Z2-7]{64}', r'\1SECRET', t))  # each enrolment its own; the picture is read in factor-writes.py
     return re.sub(r'value="[0-9a-f]{64}"', 'value="TEXT TO SIGN"', t).encode()
 
+def org_left_out(who, path, b):   # applications, packages and Actions aren't there yet; who doesn't own an organisation isn't told its teams in the hidden dialog
+    t = b.decode("utf8", "replace")
+    if "/-/search" in path and t.startswith("{"):
+        d = json.loads(t); [x["units"].sort() for x in d["data"]]; return json.dumps(d).encode()   # Go's maps have no order
+    t = re.sub(r'(?s)<a class="(?:active )?item" href="/org/\w+/settings/(?:applications|packages)">.*?</a>', "", re.sub(r'(?s)<details class="item toggleable-item"[^>]*>\s*<summary>Actions</summary>.*?</details>', "", t))
+    return (t if who == "drew" else re.sub(r'(?s)(<div class="team-list">).*?(?=<div class="inline">)', r"\1", t)).encode()
+
 def main():
-    quiet = "-q" in sys.argv; paths = [a for a in sys.argv[1:] if a.startswith("/")] or (MARKDOWN if "-m" in sys.argv else diff_pages() if "-d" in sys.argv else issue_pages() if "-i" in sys.argv else release_pages() if "-r" in sys.argv else org_pages() if "-o" in sys.argv else settings_pages() if "-s" in sys.argv else PAGES)
+    quiet = "-q" in sys.argv; paths = [a for a in sys.argv[1:] if a.startswith("/")] or (MARKDOWN if "-m" in sys.argv else diff_pages() if "-d" in sys.argv else issue_pages() if "-i" in sys.argv else release_pages() if "-r" in sys.argv else org_pages() if "-o" in sys.argv else own_org_pages() if "-g" in sys.argv else settings_pages() if "-s" in sys.argv else PAGES)
     jobs = []
-    for who, user in (("visitor", None), ("drew", ("drew", "reference-Pass1"))) + ((("robin", ("robin", "reference-Pass1")), ("kim", ("kim", "reference-Pass1"))) if "-o" in sys.argv or "-s" in sys.argv else ()):
+    for who, user in (("visitor", None), ("drew", ("drew", "reference-Pass1"))) + ((("robin", ("robin", "reference-Pass1")), ("kim", ("kim", "reference-Pass1"))) if {"-o", "-s", "-g"} & set(sys.argv) else ()):
         if "-v" in sys.argv and user and "-u" not in sys.argv: continue
         a, b = opener(REF, user), opener(OURS, user)
         jobs += [(who, p, a, b) for p in paths]
@@ -90,6 +103,7 @@ def main():
         who, p, a, b = job; x, y = fetch(a, REF, p), fetch(b, OURS, p)
         if "-r" in sys.argv: x, y = ((*r[:2], re.sub(rb"\b\d+ downloads?\b", b"N downloads", r[2])) for r in (x, y))   # this very test downloads; release-writes.py compares the counts
         if "-s" in sys.argv: x, y = ((*r[:2], without_left_out(r[2])) for r in (x, y))
+        if "-g" in sys.argv: x, y = ((*r[:2], org_left_out(who, p, r[2])) for r in (x, y))
         d = [l for l in difflib.unified_diff(pieces(x[1], x[2]), pieces(y[1], y[2]), "forgejo", "port", lineterm="", n=1)][2:]
         return who, p, x, y, d
     bad = 0

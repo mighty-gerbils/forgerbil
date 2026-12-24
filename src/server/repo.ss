@@ -1,7 +1,7 @@
 ;;; repo.ss: a repository's code pages, and git over HTTP.
 (import :std/error :std/io :std/net/http/server :std/string/misc :std/encoding/zlib :std/crypto/digest :std/text/pregexp
         "../template/value" "settings" "locale" "helpers" "db" "model" "git" "web" "language" "markup" "odd" "protection" (only-in "api" git-caller git-allowed? call-user mode-by))
-(export proposals! can-propose? raw-headers named-inline after-push follower with-repo assign-repo! reference-names no-such-page repo-page git-request define-repo-page! assign-ref! resolve ref-commit known-commit commit-object author first-line take lines-of raw-file without-git)
+(export text? proposals! can-propose? raw-headers named-inline after-push follower with-repo assign-repo! reference-names no-such-page repo-page git-request define-repo-page! assign-ref! resolve ref-commit known-commit commit-object author first-line take lines-of raw-file without-git)
 
 ;; the pages other modules serve below a repository: the first name after it => (rq repo o mode directory refs home rest)
 (def repo-pages (make-hash-table-string))
@@ -220,7 +220,7 @@
          (owner (user-by-name owner-name)) (repo (and owner (repo-by-name owner (without-git repo-name)))) (caller (git-caller rq)) (doer (and caller (call-user caller))) (mode (cond ((not repo) 0) (caller (mode-by caller owner repo)) (else (access-mode #f owner repo)))))
     (cond
      ((not (member service '("git-upload-pack" "git-receive-pack"))) (plain 403 "Only git's smart protocol is served.\n"))
-     ((and (not doer) (or push? (not (at-least? mode 1)) (header rq "Authorization"))) ; a wrong password is told, also where a visitor may read
+     ((and (not doer) (or push? (not (at-least? mode 1)) (header rq "Authorization") (setting-on? "service.REQUIRE_SIGNIN_VIEW" #f))) ; a wrong password is told, also where a visitor may read
       (make-answer 401 '(("WWW-Authenticate" . "Basic realm=\"Gitea\"") ("Content-Type" . "text/plain;charset=utf-8")) (string->utf8 "Unauthorized\n")))
      ((and caller (not (git-allowed? caller push?))) (plain 403 (string-append "This token needs the scope " (if push? "write" "read") ":repository.\n")))
      ((or (not repo) (not (can? mode repo 1 (if push? 2 1)))) (plain 404 "Repository not found"))

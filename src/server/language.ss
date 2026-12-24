@@ -1,6 +1,6 @@
 ;;; language.ss: how much of a repository is in which language (models/repo/language_stats.go).
 (import :std/string/misc "../template/value" "settings" "db")
-(export language-stats)
+(export language-stats color)
 
 ;; github/linguist's colours, by way of go-enry 2.9.6 (data/language-colors.tsv)
 (def colors

@@ -169,6 +169,7 @@
    ("RenderCommitMessage" (lambda (ctx message . _) (tr-html (first-line message)))) ("RenderCommitMessageLinkSubject" commit-subject) ("RenderCommitBody" commit-body)
    ("IsMultilineCommitMessage" (lambda (m) (> (length (filter (lambda (l) (not (string=? (string-trim l) ""))) (string-split (string-trim m) #\newline))) 1)))
    ("RenderCodeBlock" (lambda (s) (html (pregexp-replace* "`([^`]+)`" (go-text s) "<code class=\"inline-code-block\">\\1</code>")))) ("RenderEmoji" (lambda (ctx s) (tr-html s)))
+   ("SortArrow" (lambda (up down now default?) (cond ((or (string=? up "") (string=? now "")) "") ((string=? now up) (svg "octicon-triangle-up" 16)) ((string=? now down) (svg "octicon-triangle-down" 16)) (else ""))))
    ("TabSizeClass" (constant "tab-size-4"))))
 (def (meta-description) (setting "ui.meta.DESCRIPTION" "Forgejo is a self-hosted lightweight software forge. Easy to install and low maintenance, it just does the job."))
 (def (first-line m) (let (i (string-index m #\newline)) (if i (substring m 0 i) m)))
@@ -176,7 +177,7 @@
 (def (commit-body ctx message . _) (let (i (string-index message #\newline)) (html (if i (html-text (string-trim (substring message i (string-length message)))) ""))))
 
 (def unported
-  '("ExecuteTemplate" "DumpVar" "JSEscape" "SanitizeHTML" "SanitizeHTMLStrict" "MigrationIcon" "ActionIcon" "SortArrow" "ContrastColor" "Sec2Time" "TimeSince" "TimeSinceUnix" "DateTime"
+  '("ExecuteTemplate" "DumpVar" "JSEscape" "SanitizeHTML" "SanitizeHTMLStrict" "MigrationIcon" "ActionIcon" "ContrastColor" "Sec2Time" "TimeSince" "TimeSinceUnix" "DateTime"
     "RenderIssueTitle" "RenderRefIssueTitle" "ReactionToEmoji" "RenderMarkdownToHtml" "RenderLabel" "RenderLabels" "RenderUser" "RenderReviewRequest" "ActionContent2Commits" "CommentMustAsDiff" "MirrorRemoteAddress" "FilenameIsImage"))
 (for-each (lambda (name) (hash-put! functions name (lambda _ (error (string-append name " is not ported yet"))))) unported)
 
