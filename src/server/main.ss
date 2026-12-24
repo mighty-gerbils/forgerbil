@@ -1,6 +1,6 @@
 ;;; main.ss: Forgerbil's server. FORGERBIL_LISTEN (inet4:127.0.0.1:3018), FORGERBIL_CONFIG (Forgejo's app.ini), FORGERBIL_ASSETS.
 (import :std/error :std/interface :std/io :std/log :std/net/http/server :std/net/uri :std/string/misc :std/text/pregexp :std/time/timeout
-        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "repo" "commits" "issues" "issue-view" "pulls" "issue-forms" "issue-sets" "pushes" "merges" "reviews" "activity" (only-in "api" api as-caller!) (only-in "ssh" start-ssh! ssh-call) (only-in "protection" start-hooks! push-answer hooks) (only-in "release-pages" archive-page) (prefix-in "api-read" read/) (prefix-in "api-write" write/) (prefix-in "api-pulls" pulls/) (prefix-in "api-code" code/) (prefix-in "api-releases" releases/) (prefix-in "api-notify" notify/) (prefix-in "api-orgs" orgs/) (prefix-in "api-keys" keys/) (prefix-in "api-protection" rules/) (prefix-in "api-repo-settings" set/) (only-in "protection-pages" save-rule!) (only-in "repo-settings" candidates) "create-pages" (only-in "org-pages" org-home org-follow org-page create-org-page) (only-in "api-repos" taken) (only-in "settings-pages" settings-page) (only-in "releases" attachment-page) (only-in "mail" start-mail!) (only-in "captcha" captcha-page) "signing")
+        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "repo" "commits" "issues" "issue-view" "pulls" "issue-forms" "issue-sets" "pushes" "merges" "reviews" "activity" (only-in "api" api as-caller!) (only-in "ssh" start-ssh! ssh-call) (only-in "protection" start-hooks! push-answer hooks) (only-in "release-pages" archive-page) (prefix-in "api-read" read/) (prefix-in "api-write" write/) (prefix-in "api-pulls" pulls/) (prefix-in "api-code" code/) (prefix-in "api-releases" releases/) (prefix-in "api-notify" notify/) (prefix-in "api-orgs" orgs/) (prefix-in "api-keys" keys/) (prefix-in "api-protection" rules/) (prefix-in "api-repo-settings" set/) (prefix-in "api-hooks" hooks/) (only-in "hook-sender" start-sending!) (only-in "protection-pages" save-rule!) (only-in "repo-settings" candidates) "create-pages" (only-in "org-pages" org-home org-follow org-page create-org-page) (only-in "api-repos" taken) (only-in "settings-pages" settings-page) (only-in "releases" attachment-page) (only-in "mail" start-mail!) (only-in "captcha" captcha-page) "signing")
 (export main)
 
 (def (home rq)
@@ -69,7 +69,7 @@
       ([owner repo . rest] (if get? (settings-or-page rq owner repo (if (and (pair? rest) (equal? (last rest) "")) (take-off-last rest) rest)) (if (or post? (equal? (rq-method rq) "DELETE")) (repo-form rq owner repo rest) (not-found rq))))
       (else (not-found rq)))))
 (def (settings-or-page rq owner repo rest)   ; whoever isn't signed in is asked to, whether there is such a repository or not
-  (if (and (not (rq-user rq)) (pair? rest) (string=? (car rest) "settings") (or (null? (cdr rest)) (member (cadr rest) '("units" "collaboration" "keys" "branches" "tags")))) (sign-in-first rq) (repo-page rq owner repo rest)))
+  (if (and (not (rq-user rq)) (pair? rest) (string=? (car rest) "settings") (or (null? (cdr rest)) (member (cadr rest) '("units" "collaboration" "keys" "branches" "tags" "hooks")))) (sign-in-first rq) (repo-page rq owner repo rest)))
 (def (take-off-last l) (if (null? (cdr l)) [] (cons (car l) (take-off-last (cdr l)))))
 
 (def (path-names path)
@@ -134,7 +134,7 @@
     (using (server (new-http-server (ServerConfig listen: [address] log: log max-request-line: 16384 max-headers: 65536
                                                       request-timeout: hour response-timeout: hour idle-timeout: (IOTimeout 60)  ; for a whole request and a whole answer: a big push or clone over a slow line takes long. Who sends slowly on purpose is the proxy's to stop
                                                       mux: (ServerMux (make-one-handler (new-closure-handler handle))))) : Server)
-      (look-again!)
+      (look-again!) (start-sending!)
       (server.start!)
       (log-line "forgerbil: listening on " address)
       (unless (start-hooks! address) (log-line "error: nobody can push: there is no hook that can be run at " hooks))

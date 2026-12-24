@@ -1,7 +1,7 @@
 ;;; releases.ss: releases and the files that belong to them (services/release, services/attachment). A release is a row about a
 ;;; tag; a tag without one is a row too, with is_tag. A draft's tag is made when it is published.
 (import :std/error :std/io :std/net/http/server :std/net/url :std/string/misc :std/text/pregexp :std/encoding/hex (only-in :std/crypto/random random-bytes)
-        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "protection" "multipart" "web" "repo" "issues" "issue-write" "pulls" "pushes" "code-write"
+        "../template/value" "settings" "locale" "helpers" "db" "events" "git" "model" "protection" "multipart" "web" "repo" "issues" "issue-write" "pulls" "pushes" "code-write"
         (only-in "api" git-caller git-allowed? who-asks check-account! has-scope? mode-by call-user call-scope))
 (export #t)
 
@@ -28,11 +28,12 @@
                                    (if from-tag? (id-of u) (hash-ref old 'publisher_id)) tag (string-downcase tag) target title sha (yes no-archives?) count note (yes draft?) (yes early?) at (id-of old)) (id-of old))
                       (insert! "release" 'repo_id (id-of repo) 'publisher_id (id-of u) 'tag_name tag 'original_author "" 'original_author_id 0 'lower_tag_name (string-downcase tag) 'target target 'title title 'sha1 sha 'hide_archive_links (yes no-archives?) 'num_commits count 'note note 'is_draft (yes draft?) 'is_prerelease (yes early?) 'is_tag 0 'created_unix at)))
              (when (and (not draft?) (or (not old) from-tag? made?)) (feed! (if old (or (user-by-id (if from-tag? (id-of u) (hash-ref old 'publisher_id))) u) u) repo 'release 24 title 0 tag))
+             (unless draft? (tell! u repo 'release (release-row repo id) (if (or (not old) from-tag? made?) "published" "updated")))
              id)))))))
 ;; the tag stays, its files go
-(def (withdraw! release)
+(def (withdraw! u repo release)
   (let (files (files-of release))
-    (in-transaction (lambda () (run! "UPDATE release SET is_tag = 1 WHERE id = ?" (id-of release)) (run! "DELETE FROM attachment WHERE release_id = ?" (id-of release))))
+    (in-transaction (lambda () (run! "UPDATE release SET is_tag = 1 WHERE id = ?" (id-of release)) (unless (on? (hash-ref release 'is_draft)) (tell! u repo 'release release "deleted")) (run! "DELETE FROM attachment WHERE release_id = ?" (id-of release))))
     (for-each drop-file! files)))
 
 ;;; Its files. They lie in <data>/attachments/a/b/ab…: the first letters of their names, which are uuids.

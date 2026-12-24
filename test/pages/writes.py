@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """writes.py [-v]: does the same things to a copy of the reference (3019, tools/ref-copy.sh) and to the port (3018), both fresh, and compares
-the answers, then the rows of the databases, then the pages. -v shows every answer."""
+the answers, then the rows of the databases, then the pages. -v shows every answer. HOOKS=1: compares what webhooks are told besides (hooked.py)."""
 import difflib, importlib.util, json, os, re, sqlite3, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
 s = importlib.util.spec_from_file_location("compare", os.path.join(os.path.dirname(os.path.abspath(__file__)), "compare.py")); compare = importlib.util.module_from_spec(s); s.loader.exec_module(compare)
 REF, OURS = "http://localhost:3019", "http://localhost:3018"
@@ -90,6 +90,8 @@ def main(STEPS=STEPS, TABLES=TABLES, PAGES=PAGES, before=lambda: None):
     global START
     from concurrent.futures import ThreadPoolExecutor
     START = int(time.time()); bad = 0; o = {(b, u): signed(b, u) if u else urllib.request.build_opener(Stay()) for b in (REF, OURS) for u in (D, R, N)}; before()
+    hooked = importlib.util.spec_from_file_location("hooked", os.path.join(os.path.dirname(os.path.abspath(__file__)), "hooked.py")) if os.environ.get("HOOKS") else None
+    if hooked: h = importlib.util.module_from_spec(hooked); hooked.loader.exec_module(h); here = __import__("types").SimpleNamespace(**globals()); h.start(here)
     with ThreadPoolExecutor(2) as pool: said = list(pool.map(lambda b: answers(b, o, STEPS), (REF, OURS)))
     for step, *a in zip(STEPS, *said):
         who, method, path, fields, kind = (step.__doc__, "", "", "", "") if callable(step) else step
@@ -119,5 +121,6 @@ def main(STEPS=STEPS, TABLES=TABLES, PAGES=PAGES, before=lambda: None):
         if ANY_ORDER and a[0] == b[0] and sorted(clean(a, REF)) == sorted(clean(b, OURS)): continue
         d = [l for l in difflib.unified_diff(clean(a, REF), clean(b, OURS), "ref", "ours", lineterm="", n=0)] if a[0] == b[0] else [f"{a[0]} {b[0]}"]
         if d: bad += 1; print("DIFF page", p); [print("   ", l[:260]) for l in d[:14]]
+    if hooked: bad += h.compare(here)
     print(f"{len(STEPS)} steps, {len(TABLES)} tables, {len(PAGES)} pages: {bad} differ"); return bad > 0
 if __name__ == "__main__": sys.exit(main())

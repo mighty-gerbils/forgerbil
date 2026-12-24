@@ -3,7 +3,7 @@
 ;;; models/asymkey/ssh_key_deploy.go, models/repo/topic.go, star.go). Callers have checked who may. What can't be done is raised as
 ;;; `fault-of-repo` (repositories.ss). Rows and folders change together or not at all: folders move last, and back when anything fails.
 (import :std/string/misc :std/text/pregexp :std/encoding/hex :std/encoding/json (only-in :std/crypto/random random-bytes)
-        (only-in "issue-view" issue-by-id) "../template/value" "settings" "helpers" "db" "git" "model" "web" "issues" "issue-write" "pushes" (only-in "merges" merging) "orgs" "repositories"
+        (only-in "issue-view" issue-by-id) "../template/value" "settings" "helpers" "db" "events" "git" "model" "web" "issues" "issue-write" "pushes" (only-in "merges" merging) "orgs" "repositories"
         (only-in "accounts" key-line-of fingerprint-of) (only-in "releases" file-path) (only-in "pulls" branch-commit))
 (export #t)
 
@@ -248,6 +248,7 @@
      (lambda (move!)
        (let ((repo (as-now repo)) (keys (map (cut hash-ref <> 'key_id) (rows "SELECT key_id FROM deploy_key WHERE repo_id = ?" id))))
          (set! files (files-of repo))
+         (tell! doer repo 'repository "deleted") ; before its own hooks go
          (run! "UPDATE user SET num_stars = num_stars - 1 WHERE id IN (SELECT uid FROM star WHERE repo_id = ?)" id)
          (run! "UPDATE user SET num_repos = num_repos - 1 WHERE id = ?" (hash-ref repo 'owner_id))
          (run! "UPDATE topic SET repo_count = repo_count - 1 WHERE id IN (SELECT topic_id FROM repo_topic WHERE repo_id = ?)" id)

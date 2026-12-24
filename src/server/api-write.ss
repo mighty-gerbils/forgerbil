@@ -2,7 +2,7 @@
 ;;; an issue (routers/api/v1/repo). The changes themselves are those of the pages: issue-write, issue-sets.
 ;;; What someone may do is always asked of call-mode, which the token has already narrowed.
 (import :std/net/http/server :std/string/misc :std/text/pregexp
-        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "issues" "issue-view" "issue-write" "issue-sets" "api" "api-objects"
+        "../template/value" "settings" "locale" "helpers" "db" "events" "model" "web" "issues" "issue-view" "issue-write" "issue-sets" "api" "api-objects"
         (only-in "issue-forms" mine? reported? reopen-pull after-delete allowed-reactions reaction-blocked? blank-text?)
         (only-in "api-read" ok the-issue milestone-named either-unit! row-id page-or-all listed!))
 (export #t)
@@ -74,8 +74,7 @@
       (issue-answer c 201
         (in-transaction
          (lambda ()
-           (let (i (new-issue! u repo title (or (given "body") "") (mine (given "milestone") 0) (mine (given "labels") []) assignees (or (given "ref") "")))
-             (when (and writer? (given "due_date")) (run! "UPDATE issue SET deadline_unix = ? WHERE id = ?" (max 0 (car (given "due_date"))) (row-id i)))
+           (let (i (new-issue! u repo title (or (given "body") "") (mine (given "milestone") 0) (mine (given "labels") []) assignees (or (given "ref") "") #f (if writer? (max 0 (car (or (given "due_date") '(0)))) 0)))
              (announce-issue! u repo i)
              (when (given "closed") (close! c i #t))
              i)))))))
@@ -162,17 +161,18 @@
     (lambda (c index)
       (let* ((given (body c '(("labels" any) ("updated_at" time)))) (i (the-issue c index)) (ids (labels-named c given)))
         (writer! c i) (now-only! c given) (in-transaction (lambda () (change! c i ids))) (labels-answer c i)))))
-(define-labels! "POST" (lambda (c i ids) (for-each (cut attach-label! (call-user c) (call-repo c) i <>) (list-sort (lambda (a b) (< (row-id a) (row-id b))) (filter-map (cut label-here (call-repo c) <>) (unique ids))))))
-(define-labels! "PUT" label!)
-(def (unlabel! c i l) (in-transaction (lambda () (for-each (cut detach-label! (call-user c) (call-repo c) i <>) l))) (nothing 204))
+(define-labels! "POST" (lambda (c i ids) (for-each (cut attach-label! (call-user c) (call-repo c) i <>) (list-sort (lambda (a b) (< (row-id a) (row-id b))) (filter-map (cut label-here (call-repo c) <>) (unique ids)))) (labels-told! c i)))
+(define-labels! "PUT" (lambda (c i ids) (label! c i ids) (labels-told! c i)))
+(def (labels-told! c i) (tell-labels! (call-user c) (call-repo c) i))
+(def (unlabel! c i l action) (in-transaction (lambda () (for-each (cut detach-label! (call-user c) (call-repo c) i <>) l) (tell! (call-user c) (call-repo c) 'issue i action))) (nothing 204))
 (define-repo-change! "DELETE" "issues/:/labels" ["issue"] #f
-  (lambda (c index) (let* ((given (body c '(("updated_at" time)))) (i (the-issue c index))) (writer! c i) (now-only! c given) (unlabel! c i (labels-of-issue i "label.name")))))
+  (lambda (c index) (let* ((given (body c '(("updated_at" time)))) (i (the-issue c index))) (writer! c i) (now-only! c given) (unlabel! c i (labels-of-issue i "label.name") "label_cleared"))))
 (define-repo-change! "DELETE" "issues/:/labels/:" ["issue"] #f
   (lambda (c index name)
     (let* ((given (body c '(("updated_at" time)))) (i (the-issue c index)) (repo (call-repo c)) (id (whole-number name)))
       (writer! c i) (now-only! c given)
       (unlabel! c i [(or (row "SELECT * FROM label WHERE name = ? AND (repo_id = ? OR (org_id <> 0 AND org_id = ?)) ORDER BY repo_id DESC LIMIT 1" name (row-id repo) (hash-ref repo 'owner_id)) (row "SELECT * FROM label WHERE id = ? AND repo_id = ?" id (row-id repo))
-                         (stop 422 (string-append "label does not exist [name: " name "]")))]))))
+                         (stop 422 (string-append "label does not exist [name: " name "]")))] "label_updated"))))
 
 ;;; Who follows an issue
 
@@ -247,7 +247,7 @@
     (when (eqv? (hash-ref m 'type) kind)
       (unreported! 4 (row-id m))
       (when (value "SELECT id FROM attachment WHERE comment_id = ? LIMIT 1" (row-id m)) (stop 501 "This comment has files; deleting them is not ported yet."))
-      (in-transaction (lambda () (delete-comment! m))))
+      (in-transaction (lambda () (delete-comment! (call-user c) (call-repo c) m))))
     (nothing 204)))
 (def (of-issue! i index) (when (and index (not (eqv? (whole-number index) (hash-ref i 'index)))) (missing)))
 (define-repo-change! "PATCH" "issues/comments/:" ["issue"] #f (lambda (c id) (edit-comment c id)))

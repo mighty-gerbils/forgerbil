@@ -2,7 +2,7 @@
 ;;; its branches (services/repository/push.go, services/pull/pull.go, check.go, patch.go). It happens after the answer, in
 ;;; one thread, in order; pull requests still being looked at when the server stops are looked at when it starts again.
 (import :std/string/misc :std/text/pregexp
-        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "protection" "web" "repo" "markup" "commits" "issues" "issue-view" "issue-write" "pulls")
+        "../template/value" "settings" "locale" "helpers" "db" "events" "git" "model" "protection" "web" "repo" "markup" "commits" "issues" "issue-view" "issue-write" "pulls")
 (export #t)
 
 ;;; Later
@@ -47,7 +47,8 @@
           "Signature" (void) "Verification" (void) "Timestamp" (zoned-time (commit-author-time c) (commit-author-zone c))))
 (def (push-data repo commits head old (new (and head (commit-hash head)))) ; commits: newest first; old, new: what to compare, or #f
   (go-json (vector "Commits" (map commit-data (first-of commits (or (string->number (setting "ui.FEED_MAX_COMMIT_NUM" "5")) 5))) "HeadCommit" (if head (commit-data head) (void))
-                   "CompareURL" (if (and old head) (string-append (path-escape (hash-ref repo 'owner_name)) "/" (path-escape (hash-ref repo 'name)) "/compare/" (path-escape-segments old) "..." new) "") "Len" (length commits))))
+                   "CompareURL" (if (and old head) (compare-path repo old new) "") "Len" (length commits))))
+(def (compare-path repo old new) (string-append (path-escape (hash-ref repo 'owner_name)) "/" (path-escape (hash-ref repo 'name)) "/compare/" (path-escape-segments old) "..." new))
 (def no-commit (make-string 40 #\0))
 
 ;;; A tag
@@ -65,7 +66,8 @@
       (let*-values (((raw author at count own?) (tag-facts directory ref new)) ((words) (if own? raw (string-trim raw))) ((n) (string-index words #\newline)) ((title) (if n (substring words 0 n) words)) ((note) (if n (substring words (+ n 1) (string-length words)) "")))
         (in-transaction
          (lambda ()
-           (feed! u repo 'code 9 (push-data repo [] c no-commit (string-trim (or (git-text directory "rev-parse" "--verify" "--quiet" "--end-of-options" ref) new))) 0 ref)
+           (let (id (string-trim (or (git-text directory "rev-parse" "--verify" "--quiet" "--end-of-options" ref) new)))
+             (feed! u repo 'code 9 (push-data repo [] c no-commit id) 0 ref) (tell-tag! u repo ref id new))
            (cond
             ((not release) (tag-row! repo name author title new count note at))
             ((on? (hash-ref release 'is_tag)) (run! "UPDATE release SET sha1 = ?, created_unix = ?, num_commits = ?, title = ?, note = ? WHERE id = ?" new at count title note (id-of release)))
@@ -73,8 +75,11 @@
      ((not new)
       (in-transaction
        (lambda ()
-         (feed! u repo 'code 16 (push-data repo [] #f #f) 0 ref)
+         (feed! u repo 'code 16 (push-data repo [] #f #f) 0 ref) (tell-no-tag! u repo ref old)
          (when release (if (on? (hash-ref release 'is_tag)) (run! "DELETE FROM release WHERE id = ?" (id-of release)) (run! "UPDATE release SET is_draft = 1, num_commits = 0, sha1 = '' WHERE id = ?" (id-of release))))))))))
+;; a tag is told of as a push without commits, then as itself. id: the tag's own, commit: where it is
+(def (tell-tag! u repo ref id commit) (tell! u repo 'push ref #f id [] commit (compare-path repo no-commit id)) (tell! u repo 'create ref id))
+(def (tell-no-tag! u repo ref old) (tell! u repo 'push ref old #f [] #f "") (tell! u repo 'delete ref))
 (def (user-of-email email)
   (and (not (string=? email ""))
        (or (row "SELECT user.* FROM email_address e JOIN user ON user.id = e.uid WHERE e.lower_email = ? AND e.is_activated = 1" (string-downcase email)) (row "SELECT * FROM user WHERE email = ? AND type = 0" (string-downcase email)))))
@@ -83,7 +88,7 @@
 
 (def (branch-pushed! u repo directory ref branch old new)
   (cond
-   ((not new) (in-transaction (lambda () (feed! u repo 'code 17 "" 0 ref))) (close-pulls! u (id-of repo) branch))
+   ((not new) (in-transaction (lambda () (feed! u repo 'code 17 "" 0 ref) (tell! u repo 'delete ref))) (close-pulls! u (id-of repo) branch))
    (else
     (let* ((c (read-commit directory new)) (l (string-split (or (if old (git-text directory "rev-list" (string-append old ".." new) "--") (git-text directory "rev-list" "--max-count=10" new "--")) "") #\newline)) (ids (let (l (filter object-id? l)) (if old l (only-here directory l)))))
       (load-commits! directory ids)
@@ -91,9 +96,10 @@
              (before (or old (let (p (and (pair? commits) (commit-parents (last-of commits)))) (cond ((and (pair? p) (object-id? (car p))) (car p)) (else (let (home (text (value "SELECT default_branch FROM repository WHERE id = ?" (id-of repo)))) (and (not (string=? branch home)) home))))))))
         (in-transaction
          (lambda ()
-           (unless old (feed! u repo 'code 5 "" 0 ref))
+           (unless old (feed! u repo 'code 5 "" 0 ref) (tell! u repo 'create ref new))
            (for-each (lambda (c) (follow-references! u repo branch c)) (reverse commits))
-           (feed! u repo 'code 5 (push-data repo commits c before) 0 ref)))
+           (feed! u repo 'code 5 (push-data repo commits c before) 0 ref)
+           (tell! u repo 'push ref old new ids new (if before (compare-path repo before new) ""))))
         (follow-pulls! u repo branch old new))))))
 ;; those before the first that another branch has too
 (def (only-here directory l)
@@ -113,7 +119,7 @@
               (when (and may-close? (not (pull? i)) (memv action '(1 2)) (not (and (on? (hash-ref repo 'is_fork)) (not (eqv? (id-of repo) (id-of there)))))
                          (or (on? (hash-ref repo 'close_issues_via_commit_in_any_branch))
                              (let (wanted (text (hash-ref i 'ref))) (string=? branch (cond ((string=? wanted "") (text (hash-ref repo 'default_branch))) ((string-prefix? "refs/heads/" wanted) (substring wanted 11 (string-length wanted))) (else wanted))))))
-                (set-closed! u there i (eqv? action 1))))))
+                (set-closed! u there i (eqv? action 1) (commit-hash c))))))
         (loop (cdr l) (if key (cons key seen) seen))))))
 
 ;;; Pull requests
@@ -182,7 +188,7 @@
                         (for-each (lambda (r) (dismiss! u base i r "New commits pushed, approval review dismissed automatically according to repository settings" #f)) (rows "SELECT * FROM review WHERE issue_id = ? AND type = 1 AND dismissed = 0 ORDER BY id" (id-of i))))))
                   (run! "UPDATE review SET stale = 0 WHERE issue_id = ? AND commit_id = ?" (id-of i) new)
                   (for-each (lambda (id) (run! "UPDATE comment SET invalidated = 1, updated_unix = ? WHERE id = ?" (now) id)) outdated)))))
-           (look-at-pull! pr))))
+           (look-at-pull! pr) (tell! u base 'issue i "synchronized"))))
      from-here)
     (look-at-pulls-for! repo branch)))
 (def (look-at-pulls-for! repo branch) (let (l (open-pulls "base" (id-of repo) branch)) (for-each being-looked-at! l) (for-each look-at-pull! l)))

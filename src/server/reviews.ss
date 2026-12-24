@@ -2,7 +2,7 @@
 ;;; someone has seen (routers/web/repo/pull_review.go, services/pull/review.go, models/issues/review.go).
 ;;; git is asked before a transaction begins.
 (import :std/net/http/server :std/string/misc :std/text/pregexp
-        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "protection" "web" "repo" "markup" "commits" "issues" "issue-view" "issue-write" "issue-forms" "pulls")
+        "../template/value" "settings" "locale" "helpers" "db" "events" "git" "model" "protection" "web" "repo" "markup" "commits" "issues" "issue-view" "issue-write" "issue-forms" "pulls")
 (export pending-review last-review submit! keep-pending! known-id stale-for? pointed-at add-remark! tell-of-remark! may-ask? may-be-asked? ask! ask-no-more! official?)
 
 (def (pending-review u i) (row "SELECT * FROM review WHERE issue_id = ? AND reviewer_id = ? AND type = 0 ORDER BY id LIMIT 1" (id-of i) (id-of u)))
@@ -39,6 +39,7 @@
             (unless (and (eqv? type 2) (blank-text? content)) (feed! u repo #t (case type ((1) 21) ((3) 22) (else 23)) (feed-text i (abridged content)) comment))
             (notify! u repo i comment) (for-each (lambda (to) (notify! u repo i comment to)) named)
             (for-each (lambda (l) (for-each (lambda (to) (notify! u repo i (id-of l) to)) (note-mentions! u repo i (text (hash-ref l 'content))))) lines)
+            (tell! u repo 'issue i "reviewed" review: (cons type content) reviewer: u)
             comment))))))
 
 (def (known-id directory s) (and (object-id? s) (commit-id directory s)))
@@ -105,8 +106,8 @@
             (cond (who (values (car who) (cdr who) patch #f)) ((or (> line 0) still?) (values otherwise line patch #f)) ((string=? (car seen) after) (values before line patch #f)) (else (values (car seen) (- (cdr seen)) patch #f))))))))))
 (def (add-remark! u repo i review content path extra commit at patch invalidated?) ; => its id
   (add-comment! u repo i 21 'content content 'line at 'extra_lines_count extra 'tree_path path 'commit_sha commit 'review_id review 'patch patch 'invalidated (if invalidated? 1 0)))
-(def (tell-of-remark! u repo i id content)
-  (let (named (note-mentions! u repo i content)) (feed! u repo #t 23 (feed-text i (abridged content)) id) (notify! u repo i id) (for-each (lambda (to) (notify! u repo i id to)) named)))
+(def (tell-of-remark! u repo i id content (hooks? #t)) ; by the API Forgejo's webhooks don't hear of one
+  (let (named (note-mentions! u repo i content)) (feed! u repo #t 23 (feed-text i (abridged content)) id) (notify! u repo i id) (for-each (lambda (to) (notify! u repo i id to)) named) (when hooks? (tell! u repo 'comment i (comment-row id) "created"))))
 (def (line-form rq u repo o mode directory i form)
   (let* ((of (lambda (name) (form-value form name))) (side (of "side")) (line (* (whole (of "line")) (if (string=? side "previous") -1 1))) (extra (whole (of "extra_lines_count"))) (path (of "path")) (content (of "content")) (origin (of "origin")) (pr (row "SELECT * FROM pull_request WHERE issue_id = ?" (id-of i)))
          (reply (whole (of "reply"))) (answered (and (> reply 0) (row "SELECT * FROM review WHERE id = ? AND issue_id = ? AND (type <> 0 OR reviewer_id = ?)" reply (id-of i) (id-of u)))) (pending? (if (> reply 0) (and answered (eqv? 0 (hash-ref answered 'type))) (not (yes? (of "single_review"))))))
@@ -165,13 +166,14 @@
       (let (official (official? who repo i))
         (when official (unofficial! i (id-of who)))
         (let* ((review (new-review! who i 4 "" "" official #f)) (comment (add-comment! u repo i 27 'assignee_id (id-of who) 'review_id review)))
-          (unless (eqv? (id-of u) (id-of who)) (notify! u repo i comment (id-of who))) #t))))))
+          (unless (eqv? (id-of u) (id-of who)) (notify! u repo i comment (id-of who)) (tell! u repo 'issue i "review_requested" reviewer: who)) #t))))))
 (def (ask-no-more! u repo i who)
   (let (last (last-review i (id-of who) "4"))
     (when last
       (run! "DELETE FROM review WHERE id = ?" (id-of last))
       (when (official? who repo i) (let (before (last-review i (id-of who) "1, 3, 4")) (when before (run! "UPDATE review SET official = 1 WHERE id = ?" (id-of before)))))
-      (add-comment! u repo i 27 'removed_assignee 1 'assignee_id (id-of who)))
+      (add-comment! u repo i 27 'removed_assignee 1 'assignee_id (id-of who))
+      (unless (eqv? (id-of u) (id-of who)) (tell! u repo 'issue i "review_request_removed" reviewer: who)))
     #t))
 (define-single! "request_review"
   (lambda (rq u repo o mode directory form)

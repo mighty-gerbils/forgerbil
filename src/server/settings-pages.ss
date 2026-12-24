@@ -4,16 +4,20 @@
 (import :std/error :std/net/http/server :std/string/misc :std/text/pregexp
         "../template/value" "settings" "locale" "helpers" "db" "model" "web" "page" "accounts" "mail" (only-in "issues" set-field!) (only-in "issue-write" id-of) (only-in "issue-sets" fault)
         (only-in "issue-forms" go-to json-answer whole yes? longer? sign-in-first) (only-in "orgs" refusal? refusal-words unblock!))
-(export settings-page try-to mail-password-changed! define-page! define-post! link-to told sent-on told-by-mail! wrong!)
+(export settings-page try-to mail-password-changed! define-page! define-post! define-pages-below! link-to told sent-on told-by-mail! wrong!)
 (def (bad text) (make-answer 400 '(("Content-Type" . "text/plain; charset=utf-8") ("X-Content-Type-Options" . "nosniff")) (string->utf8 text)))
 
 (def base "/user/settings")
 (def pages (make-hash-table-string))        ; "GET keys", "POST keys/delete" … => (rq u form); form: #f for a page
 (def (define-page! name handler) (hash-put! pages (string-append "GET " name) handler))
 (def (define-post! name handler) (hash-put! pages (string-append "POST " name) handler))
+;; all below "hooks", say: handler: (rq u names form)
+(def branches* (make-hash-table-string))
+(def (define-pages-below! name handler) (hash-put! branches* name handler))
 (def (settings-page rq rest)
   (let* ((get? (member (rq-method rq) '("GET" "HEAD"))) (rest (if (and get? (pair? rest) (string=? (last rest) "")) (reverse (cdr (reverse rest))) rest))
-         (handler (hash-get pages (string-append (if get? "GET" (rq-method rq)) " " (joined rest "/")))) (u (rq-user rq)))
+         (handler (or (hash-get pages (string-append (if get? "GET" (rq-method rq)) " " (joined rest "/")))
+                      (let (below (and (pair? rest) (or get? (string=? (rq-method rq) "POST")) (hash-get branches* (car rest)))) (and below (lambda (rq u form) (below rq u (cdr rest) form)))))) (u (rq-user rq)))
     (cond ((not handler) (not-found rq))
           ((not u) (sign-in-first rq))
           (else

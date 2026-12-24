@@ -36,8 +36,7 @@
         (when (blocked? u (hash-ref repo 'owner_id)) (refuse "You are blocked by who owns this repository."))
         ;; who only reads here can't choose the rest: it is left out (Forgejo lets them)
         (let* ((assignees (if writer? (assignees-named c given) [])) (milestone (if writer? (milestone-asked c (max 0 (or (given "milestone") 0))) 0))
-               (i (open-pull! u repo x title (or (given "body") "") (if writer? (labels-here c (or (given "labels") [])) []) assignees milestone #f)))
-          (when (and writer? (given "due_date")) (run! "UPDATE issue SET deadline_unix = ? WHERE id = ?" (max 0 (car (given "due_date"))) (row-id i)))
+               (i (open-pull! u repo x title (or (given "body") "") (if writer? (labels-here c (or (given "labels") [])) []) assignees milestone #f (if writer? (max 0 (car (or (given "due_date") '(0)))) 0))))
           (pull-answer c 201 (value "SELECT id FROM pull_request WHERE issue_id = ?" (row-id i))))))))
 (def (cdr-of names) (if (null? (cdr names)) (car names) (cadr names)))
 
@@ -169,7 +168,7 @@
        (lambda ()
          (for-each (lambda (m)
                      (unreported! 4 (row-id m)) (when (value "SELECT id FROM attachment WHERE comment_id = ? LIMIT 1" (row-id m)) (stop 501 "A comment of this review has files; deleting them is not ported yet."))
-                     (delete-comment! m))
+                     (delete-comment! (call-user c) (call-repo c) m #f)) ; Forgejo tells nobody of a review's end
                    (rows "SELECT * FROM comment WHERE issue_id = ? AND review_id = ? AND type IN (21, 22, 32)" (row-id i) (row-id r)))
          (run! "DELETE FROM review WHERE id = ?" (row-id r))
          (when (on? (hash-ref r 'official)) (let (before (last-review i (hash-ref r 'reviewer_id) "1, 3, 4")) (when before (run! "UPDATE review SET official = 1 WHERE id = ?" (row-id before)))))))
@@ -181,7 +180,7 @@
       (may-speak! c i)
       (let (p (placed c i pr r given commit))
         (unless (or (own-review? c r) (value "SELECT id FROM comment WHERE issue_id = ? AND review_id = ? AND tree_path = ? AND line = ? AND type = 21 LIMIT 1" (row-id i) (row-id r) (car p) (list-ref p 5))) (refuse "This is someone else's review: only what it says can be answered."))
-        (let (m (in-transaction (lambda () (let (m (put-remark! c i (row-id r) p)) (unless pending? (tell-of-remark! (call-user c) (call-repo c) i m (cadddr p))) m)))) (ok (remark-json c (row "SELECT * FROM comment WHERE id = ?" m) r i)))))))
+        (let (m (in-transaction (lambda () (let (m (put-remark! c i (row-id r) p)) (unless pending? (tell-of-remark! (call-user c) (call-repo c) i m (cadddr p) #f)) m)))) (ok (remark-json c (row "SELECT * FROM comment WHERE id = ?" m) r i)))))))
 (define-pull-change! "DELETE" "/reviews/:/comments/:" (lambda (c pr i id remark) (let (r (the-review c i id)) (the-remark c i r remark) (remove-comment c remark 21))))
 (def (dismissing c pr i id dismiss)
   (unless (admin? c) (refuse "Must be repo admin"))

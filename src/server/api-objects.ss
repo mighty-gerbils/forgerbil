@@ -13,6 +13,11 @@
 (def (repo-api-url repo) (string-append (app-url) "api/v1/repos" (repo-link repo)))
 (def (number v) (or v 0))
 
+;; when this is written for a webhook: whose hook it may be, the owner of the repository. It leaves the server then: nobody is shown
+;; what only they themselves see, and another repository (a parent, a pull request's head) only when this owner may read it
+(def outward (make-parameter #f))
+(def (shown-repo? owner repo mode) (if (outward) (at-least? (access-mode (outward) owner repo) 1) (at-least? mode 1)))
+
 ;;; Users
 
 (def (hidden-email u) (string-append (hash-ref u 'lower_name) "@" (setting "service.NO_REPLY_ADDRESS" (string-append "noreply." (setting "server.DOMAIN" "localhost")))))
@@ -25,7 +30,7 @@
       "active" (own (and (on? (of 'is_active)) #t) #f) "prohibit_login" (own (and (on? (of 'prohibit_login)) #t) #f) "location" (text (of 'location)) "pronouns" (if (and (on? (of 'keep_pronouns_private)) (not signed?)) "" (text (of 'pronouns)))
       "website" (text (of 'website)) "description" (text (of 'description)) "visibility" (case (of 'visibility) ((1) "limited") ((2) "private") (else "public")) "followers_count" (number (of 'num_followers)) "following_count" (number (of 'num_following))
       "starred_repos_count" (number (of 'num_stars)) "username" (of 'name))))
-(def (user-for c u) (let (me (call-user c)) (user-json u (and me #t) (and me (or (eqv? (hash-ref me 'id) (hash-ref u 'id)) (on? (hash-ref me 'is_admin))) #t))))
+(def (user-for c u) (let (me (call-user c)) (user-json u (and me #t) (and me (not (outward)) (or (eqv? (hash-ref me 'id) (hash-ref u 'id)) (on? (hash-ref me 'is_admin))) #t))))
 (def (plain-user u) (user-json u #f #f))
 (def (writer id) (or (and id (> id 0) (user-by-id id)) ghost-row))
 (def (email-owner email) (and (not (string=? email "")) (row "SELECT u.* FROM user u JOIN email_address e ON e.uid = u.id WHERE e.lower_email = ? AND e.is_activated = 1" (string-downcase email))))
@@ -46,7 +51,7 @@
     (list->vector
      (append
       ["id" id "owner" (user-json owner (and (call-user c) (at-least? mode 1)) #f) "name" (of 'name) "full_name" (string-append (of 'owner_name) "/" (of 'name)) "description" (text (of 'description)) "empty" (yes 'is_empty) "private" (yes 'is_private) "fork" (yes 'is_fork)
-       "template" (yes 'is_template) "parent" (if (at-least? base-mode 1) (repo-json c base base-mode parent?: #t) null) "mirror" (yes 'is_mirror) "size" (quotient (number (of 'size)) 1024) "language" (or (value "SELECT language FROM language_stat WHERE repo_id = ? AND is_primary = 1" id) "")
+       "template" (yes 'is_template) "parent" (if (and base (shown-repo? (user-by-id (hash-ref base 'owner_id)) base base-mode)) (repo-json c base base-mode parent?: #t) null) "mirror" (yes 'is_mirror) "size" (quotient (number (of 'size)) 1024) "language" (or (value "SELECT language FROM language_stat WHERE repo_id = ? AND is_primary = 1" id) "")
        "languages_url" (string-append api-url "/languages") "html_url" url "url" api-url "link" "" "ssh_url" ssh "clone_url" (string-append url ".git") "original_url" (without-password (text (of 'original_url))) "website" (text (of 'website)) "stars_count" (number (of 'num_stars))
        "forks_count" (number (of 'num_forks)) "watchers_count" (number (of 'num_watches)) "open_issues_count" (count-issues repo #f #f) "open_pr_counter" (count-issues repo #t #f) "release_counter" (value "SELECT count(*) FROM \"release\" WHERE repo_id = ? AND is_draft = 0 AND is_tag = 0" id)
        "default_branch" (text (of 'default_branch)) "archived" (yes 'is_archived) "created_at" (time-of (of 'created_unix)) "updated_at" (time-of (of 'updated_unix)) "archived_at" (time-of (of 'archived_unix)) "permissions" (vector "admin" (at-least? mode 3) "push" (>= code 2) "pull" (>= code 1))
@@ -175,7 +180,7 @@
 
 (def (pull-json c pr i repo)
   (let* ((of (cut hash-ref pr <>)) (id (of 'id)) (issue-id (hash-ref i 'id)) (directory (repo-path repo)) (title (text (hash-ref i 'name))) (draft? (and (work-in-progress title) #t)) (merged? (and (on? (of 'has_merged)) #t)) (url (issue-url repo i)) (base (text (of 'base_branch))) (branch (text (of 'head_branch)))
-         (agit? (eqv? (of 'flow) 1)) (same? (eqv? (of 'head_repo_id) (of 'base_repo_id))) (head-row (and (not agit?) (repo-by-id (of 'head_repo_id)))) (head-mode (cond ((not head-row) 0) (same? (call-mode c)) (else (mode-by c (user-by-id (hash-ref head-row 'owner_id)) head-row)))) (head-repo (and (at-least? head-mode 1) head-row))
+         (agit? (eqv? (of 'flow) 1)) (same? (eqv? (of 'head_repo_id) (of 'base_repo_id))) (head-row (and (not agit?) (repo-by-id (of 'head_repo_id)))) (head-mode (cond ((not head-row) 0) (same? (call-mode c)) (else (mode-by c (user-by-id (hash-ref head-row 'owner_id)) head-row)))) (head-repo (and head-row (or same? (shown-repo? (user-by-id (hash-ref head-row 'owner_id)) head-row head-mode)) head-row))
          (head-directory (and head-row (repo-path head-row))) (branch-at (and head-directory (branch-commit head-directory branch))) (kept (commit-id directory (head-ref pr))) (head (or branch-at (and head-directory (commit-id head-directory (head-ref pr))))) (from (commit-id* directory (text (of 'merge_base))))
          (stat (if (and head from (commit-id* directory head)) (short-stat directory from head) [0 0 0])) (base-json (repo-json c repo))
          (reviewers (rows "SELECT reviewer_id FROM review WHERE id IN (SELECT max(id) FROM review WHERE issue_id = ? AND reviewer_team_id = 0 AND type IN (1, 3, 4) AND dismissed = 0 AND original_author_id = 0 GROUP BY issue_id, reviewer_id) ORDER BY updated_unix" issue-id)))

@@ -1,11 +1,11 @@
 ;;; repo-settings.ss: a repository's settings (/<owner>/<name>/settings: options, units, collaboration, keys; branches and tags are in
 ;;; protection-pages.ss), the buttons in its head (/action/watch, star, accept_transfer …), topics, who stars and who watches it
 ;;; (routers/web/repo/setting, routers/web/repo/repo.go, topic.go, view.go). Who may is decided here, what happens is in repo-changes.ss.
-;;; Not here yet, so left out of the pages or said so: mirrors, webhooks, LFS, Actions, pictures, federation.
+;;; Not here yet, so left out of the pages or said so: mirrors, LFS, Actions, pictures, federation.
 (import :std/net/http/server :std/string/misc :std/text/pregexp
         "../template/value" "settings" "locale" "helpers" "db" "model" "web" "page" "repo" (only-in "issues" set-field!) (only-in "issue-write" id-of blocked?) (only-in "issue-view" unit-config config-on?)
         (only-in "pulls" text-of-config styles) "issue-forms" (only-in "settings-pages" told sent-on wrong! try-to) (only-in "accounts" words site? site-schemes key-line-of) "orgs" "repositories" "repo-changes"
-        "protection-pages" (only-in "create-pages" say-why! limit-words) (only-in "org-pages" org-object team-object units-shown) (only-in "api" make-call) (only-in "api-objects" user-for))
+        "protection-pages" "hook-pages" (only-in "create-pages" say-why! limit-words) (only-in "org-pages" org-object team-object units-shown) (only-in "api" make-call) (only-in "api-objects" user-for))
 (export candidates outside-url? tracker-format? unit-changes)
 
 (def (whole-name repo) (string-append (hash-ref repo 'owner_name) "/" (hash-ref repo 'name)))
@@ -17,14 +17,17 @@
 (def (settings-page rq repo o mode directory refs home rest)
   (when (at-least? mode 3) (put! rq 'PageIsRepoSettings #t))
   (cond
-   ((not (at-least? mode 3)) (if (or (null? rest) (member (car rest) '("units" "collaboration" "keys" "branches" "tags"))) (not-found rq) (no-such-page rq)))
+   ((not (at-least? mode 3)) (if (or (null? rest) (member (car rest) '("units" "collaboration" "keys" "branches" "tags" "hooks"))) (not-found rq) (no-such-page rq)))
    ((null? rest) (options-page rq repo o mode))
    ((equal? rest '("units")) (units-page rq repo o))
    ((equal? rest '("collaboration")) (collaboration-page rq repo))
    ((equal? rest '("keys")) (put! rq 'Title (string-append (tr-text "repo.settings.deploy_keys") " / " (tr-text "secrets.secrets"))) (keys-page rq repo))
    ((member (car rest) '("branches" "tags")) (rules-page rq repo o mode home rest))
+   ((string=? (car rest) "hooks") (hooks-page rq (hooks-here rq repo) (cdr rest) #f))
    (else (hash-remove! (rq-data rq) 'PageIsRepoSettings) (no-such-page rq))))
 (define-repo-page! "settings" settings-page)
+(def (hooks-here rq repo)
+  (make-hooked (cons 'repo (id-of repo)) (settings-link repo "/hooks") "repo/settings/webhook/base" "repo/settings/webhook/new" (tr-text "repo.settings.hooks") (tr "repo.settings.hooks_desc" "https://forgejo.org/docs/v17.0/user/repository/webhooks/") repo void))
 
 (def (options-page rq repo o mode)
   (let* ((u (rq-user rq)) (owner (user-by-id (hash-ref repo 'owner_id))) (indexed (row "SELECT commit_sha FROM repo_indexer_status WHERE repo_id = ? AND indexer_type = 1" (id-of repo))))
@@ -112,6 +115,7 @@
       (["keys" "delete"]
        (let ((key (deploy-key repo (whole (of "id")))) (back (settings-link repo "/keys")))
          (cond (key (in-transaction (lambda () (drop-deploy-key! key))) (sent-on rq back "success" (words "repo.settings.deploy_key_deletion_success"))) (else (sent-on rq back "error" "This repository has no such key.")))))
+      (["hooks" . rest] (hooks-page rq (hooks-here rq repo) rest form))
       ([(or "branches" "tags") . _] (rules-form rq u repo o mode directory rest form))
       (else (not-found rq)))))
 (def no-pictures "Changing the picture isn't possible on this server yet.")

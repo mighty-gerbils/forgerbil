@@ -2,7 +2,7 @@
 ;;; branch.go, services/release/release.go). Commits are made of git's objects in the bare repository, with an index of
 ;;; their own in /tmp; then the branch moves, if it is still where it was. Callers check who may.
 (import :std/string/misc :std/text/pregexp :std/encoding/hex (only-in :std/crypto/random random-bytes)
-        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "protection" "web" "repo" "issues" "issue-write" "pulls" "pushes" "merges")
+        "../template/value" "settings" "locale" "helpers" "db" "events" "git" "model" "protection" "web" "repo" "issues" "issue-write" "pulls" "pushes" "merges")
 (export #t)
 
 ;; a name git takes for a branch ("heads") or a tag ("tags")
@@ -136,6 +136,7 @@
                 (feed! u repo 'code 17 "" 0 (string-append "refs/heads/" from)) (feed! u repo 'code 5 "" 0 (string-append "refs/heads/" to))
                 (unless (git-text directory "branch" "-m" "--" from to) (raise 'failed))   ; last: what is above is undone when git refuses
                 (when home? (git-text directory "symbolic-ref" "HEAD" (string-append "refs/heads/" to)))
+                (tell! u repo 'delete (string-append "refs/heads/" from)) (tell! u repo 'create (string-append "refs/heads/" to) here)
                 #t))))))))))
 
 ;;; Tags
@@ -147,11 +148,12 @@
     (and (good-ref? directory "tags" name)
          (if (string=? words "") (git-text directory "update-ref" (string-append "refs/tags/" name) id "")
            (git-fed directory ["tag" "-a" "-F" "-" "--" name id] words ["GIT_COMMITTER_NAME=Forgejo" "GIT_COMMITTER_EMAIL=forgejo@fake.local"]))
-         (begin (feed! u repo 'code 9 (push-data repo [] (read-commit directory id) no-commit) 0 (string-append "refs/tags/" name)) #t))))
+         (begin (feed! u repo 'code 9 (push-data repo [] (read-commit directory id) no-commit) 0 (string-append "refs/tags/" name)) (tell-tag! u repo (string-append "refs/tags/" name) id id) #t))))
 (def (delete-tag! u repo release)
   (let ((directory (repo-path repo)) (name (hash-ref release 'tag_name)))
     (when (tag-commit directory name) (git-text directory "tag" "-d" "--" name))
     (in-transaction
      (lambda ()
+       (unless (on? (hash-ref release 'is_draft)) (tell! u repo 'release release "deleted"))
        (run! "DELETE FROM repo_archive_download_count WHERE release_id = ?" (id-of release)) (run! "DELETE FROM attachment WHERE release_id = ?" (id-of release)) (run! "DELETE FROM release WHERE id = ?" (id-of release))
-       (feed! u repo 'code 16 (push-data repo [] #f #f) 0 (string-append "refs/tags/" name))))))
+       (feed! u repo 'code 16 (push-data repo [] #f #f) 0 (string-append "refs/tags/" name)) (tell-no-tag! u repo (string-append "refs/tags/" name) (text (hash-ref release 'sha1)))))))

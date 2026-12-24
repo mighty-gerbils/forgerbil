@@ -1,7 +1,7 @@
 ;;; db.ss: Forgejo's database, SQLite or PostgreSQL. One connection, one statement at a time. SQLite's calls stop every thread
 ;;; while they run, so a query has to be short. Queries are written as SQLite takes them; postgres.ss makes PostgreSQL's of them.
 (import :std/error :std/io :std/iter :std/db/interface :std/db/sqlite (only-in :std/string/misc string-prefix?) "postgres")
-(export open-database! open-postgres! rows row value run! last-id in-transaction)
+(export open-database! open-postgres! rows row value run! last-id in-transaction attempt after-commit!)
 
 (def driver #f)
 (def lock (make-mutex 'db))
@@ -85,10 +85,27 @@
 
 (def (last-id) (value (if connect "SELECT lastval()" "SELECT last_insert_rowid()"))) ; of the row just inserted, in the same transaction
 
+;; work for when the transaction of this thread is over and the database free again; at once when there is none. A transaction that fails forgets it
+(def afterwards [])
+(def (in-one?) (and open-transaction? (eq? owner (current-thread))))
+(def (after-commit! work) (if (in-one?) (set! afterwards (cons work afterwards)) (work)))
+
 (def (in-transaction thunk)
-  (locked
-   (lambda ()
-     (run! "BEGIN IMMEDIATE")
-     (set! open-transaction? #t)
-     (with-catch (lambda (e) (unwind-protect (when driver (run! "ROLLBACK")) (set! open-transaction? #f)) (raise e))
-                 (lambda () (let (v (thunk)) (run! "COMMIT") (set! open-transaction? #f) v))))))
+  (let* ((work [])
+         (v (locked
+             (lambda ()
+               (set! afterwards [])
+               (run! "BEGIN IMMEDIATE")
+               (set! open-transaction? #t)
+               (with-catch (lambda (e) (unwind-protect (when driver (run! "ROLLBACK")) (set! open-transaction? #f)) (raise e))
+                           (lambda () (let (v (thunk)) (run! "COMMIT") (set! open-transaction? #f) (set! work (reverse afterwards)) v)))))))
+    (for-each (lambda (w) (w)) work)
+    v))
+;; what may fail without harm to the rest: a part of the transaction that is open, or one of its own. failed is told why
+(def (attempt thunk failed)
+  (with-catch failed
+    (lambda ()
+      (if (not (in-one?)) (in-transaction thunk)
+        (begin
+          (run! "SAVEPOINT part")
+          (let (v (with-catch (lambda (e) (run! "ROLLBACK TO SAVEPOINT part") (run! "RELEASE SAVEPOINT part") (raise e)) thunk)) (run! "RELEASE SAVEPOINT part") v))))))

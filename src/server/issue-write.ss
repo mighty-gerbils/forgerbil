@@ -2,7 +2,7 @@
 ;;; tells of it, references, counts, notifications and the feed (models/issues, services/issue, services/feed,
 ;;; services/uinotification). Whoever calls these has checked that the user may, and is in a transaction.
 (import :std/string/misc :std/text/pregexp
-        "../template/value" "settings" "helpers" "db" "model" "markup" "issues" "issue-view")
+        "../template/value" "settings" "helpers" "db" "events" "model" "markup" "issues" "issue-view")
 (export #t)
 
 (def now current-seconds)
@@ -125,21 +125,26 @@
 
 ;;; What can be done to an issue. u is who does it.
 
-(def (new-issue! u repo title content milestone labels assignees ref (pull? #f)) ; => its row
+(def (new-issue! u repo title content milestone labels assignees ref (pull? #f) (deadline 0)) ; => its row
   (let* ((id (id-of repo)) (index (begin (run! "INSERT INTO issue_index (group_id, max_index) VALUES (?, (SELECT coalesce(max(\"index\"), 0) FROM issue WHERE repo_id = ?) + 1) ON CONFLICT (group_id) DO UPDATE SET max_index = max(issue_index.max_index + 1, excluded.max_index)" id id)
                                          (value "SELECT max_index FROM issue_index WHERE group_id = ?" id)))
          (milestone (if (and (> milestone 0) (value "SELECT id FROM milestone WHERE id = ? AND repo_id = ?" milestone id)) milestone 0)) (at (now))
          (issue (insert! "issue" 'repo_id id 'index index 'poster_id (id-of u) 'original_author "" 'original_author_id 0 'name (cut-at (string-trim title) 255) 'content content 'content_version 0 'milestone_id milestone 'priority 0 'is_closed 0
-                         'is_pull (if pull? 1 0) 'num_comments 0 'ref ref 'pin_order 0 'deadline_unix 0 'created (inexact->exact (floor (* 1e9 (time->seconds (current-time))))) 'created_unix at 'updated_unix at 'closed_unix 0 'is_locked 0))
+                         'is_pull (if pull? 1 0) 'num_comments 0 'ref ref 'pin_order 0 'deadline_unix deadline 'created (inexact->exact (floor (* 1e9 (time->seconds (current-time))))) 'created_unix at 'updated_unix at 'closed_unix 0 'is_locked 0))
          (i (issue-by-id issue)))
     (when (> milestone 0) (count-milestone! milestone) (add-comment! u repo i 8 'milestone_id milestone))
     (for-each (lambda (l) (attach-label! u repo i l)) (filter-map (lambda (l) (label-here repo l)) (unique labels)))
     (for-each (lambda (uid) (insert! "issue_user" 'uid uid 'issue_id issue 'is_read 0 'is_mentioned 0)) (unique (append (map (cut field <> 'ID []) (repo-assignees repo #f)) [(id-of u)])))
     (add-references! u repo i 0 (issue-texts i) #f)
-    (for-each (lambda (a) (toggle-assignee! u repo i a)) (unique assignees))
+    (for-each (lambda (a) (switch-assignee! u repo i a) (unless pull? (tell! u repo 'issue i "assigned"))) (unique assignees))
     i))
+;; Forgejo tells of who is assigned one by one, before the rest, for an issue, and last for a pull request
 (def (announce-issue! u repo i)
-  (let (named (note-mentions! u repo i (text (hash-ref i 'content))))
+  (let ((named (note-mentions! u repo i (text (hash-ref i 'content)))) (assigned (lambda () (for-each (lambda (_) (tell! u repo 'issue i "assigned")) (rows "SELECT id FROM issue_assignees WHERE issue_id = ?" (id-of i))))))
+    (tell! u repo 'issue i "opened")
+    (when (value "SELECT id FROM issue_label WHERE issue_id = ? LIMIT 1" (id-of i)) (tell! u repo 'issue i "label_updated"))
+    (when (> (or (hash-ref i 'milestone_id) 0) 0) (tell! u repo 'issue i "milestoned"))
+    (when (pull? i) (assigned))
     (feed! u repo (pull? i) (if (pull? i) 7 6) (feed-text i (text (hash-ref i 'name))) 0)
     (notify! u repo i 0) (for-each (lambda (id) (notify! u repo i 0 id)) named)))
 
@@ -147,13 +152,16 @@
   (let* ((id (add-comment! u repo i 0 'content content)) (named (note-mentions! u repo i content)))
     (feed! u repo (pull? i) (if (pull? i) 23 10) (feed-text i (abridged content)) id)
     (notify! u repo i id) (for-each (lambda (to) (notify! u repo i id to)) named)
+    (tell! u repo 'comment i (comment-row id) "created")
     id))
+(def (comment-row id) (row "SELECT * FROM comment WHERE id = ?" id))
 
 (def (open-dependencies? repo i)
   (and (setting-on? "service.ENABLE_ISSUE_DEPENDENCIES" #t) (config-on? (unit-config repo 2) 'EnableDependencies #t)
        (value "SELECT issue.id FROM issue_dependency d JOIN issue ON issue.id = d.dependency_id WHERE d.issue_id = ? AND issue.is_closed = 0 LIMIT 1" (id-of i)) #t))
 ;; => #t, or why not: 'same, 'blocked or 'dependencies
-(def (set-closed! u repo i close?)
+;; commit: what closed it, if a commit did
+(def (set-closed! u repo i close? (commit ""))
   (let ((id (id-of i)) (closed? (on? (value "SELECT is_closed FROM issue WHERE id = ?" (id-of i)))))
     (cond
      ((eq? closed? close?) 'same) ((blocked-here? u repo i) 'blocked)
@@ -165,6 +173,7 @@
         (when close? (stop-watch! u repo i))
         (feed! u repo (pull? i) (if (pull? i) (if close? 14 15) (if close? 12 13)) (feed-text i "") comment)
         (notify! u repo i comment))
+      (tell! u repo 'issue i (if close? "closed" "reopened") commit: commit)
       #t))))
 (def (count-labels! issue) (for-each (lambda (r) (count-label! (hash-ref r 'label_id))) (rows "SELECT label_id FROM issue_label WHERE issue_id = ?" issue)))
 (def (stop-watch! u repo i)
@@ -181,6 +190,7 @@
     (let (i (issue-by-id (id-of i)))
       (add-references! u repo i 0 (issue-texts i) #t)
       (when (and (pull? i) (work-in-progress old) (not (work-in-progress title))) (notify! u repo i 0))
+      (tell! u repo 'issue i "edited" from: (cons "title" old))
       i)))
 
 ;; the versions of a text that people can look at: the first, the last, and at most 18 others
@@ -198,7 +208,7 @@
          (unless (versions? id 0) (keep-version! (hash-ref i 'poster_id) id 0 (hash-ref i 'created_unix) (text (hash-ref i 'content)) #t))
          (run! "UPDATE issue SET content = ?, content_version = ?, updated_unix = ? WHERE id = ?" content (+ version 1) (now) id)
          (keep-version! (id-of u) id 0 (now) content #f)
-         (let (i (issue-by-id id)) (add-references! u repo i 0 (issue-texts i) #t) i))))
+         (let ((old (text (hash-ref i 'content))) (i (issue-by-id id))) (add-references! u repo i 0 (issue-texts i) #t) (tell! u repo 'issue i "edited" from: (cons "body" old)) i))))
 (def (pending-comment? c) (and (> (or (hash-ref c 'review_id) 0) 0) (eqv? 0 (value "SELECT type FROM review WHERE id = ?" (hash-ref c 'review_id)))))
 (def (rewrite-comment! u repo i c content version)
   (and (eqv? version (hash-ref c 'content_version))
@@ -207,9 +217,10 @@
          (run! "UPDATE comment SET content = ?, content_version = ?, updated_unix = ? WHERE id = ?" content (+ version 1) (now) id)
          (when (memv (hash-ref c 'type) '(0 21)) (add-references! u repo i id [content] #t))
          (when kept? (keep-version! (id-of u) issue id (now) content #f))
-         (row "SELECT * FROM comment WHERE id = ?" id))))
-(def (delete-comment! c)
+         (let (new (comment-row id)) (unless (pending-comment? c) (tell! u repo 'comment i new "edited" (text (hash-ref c 'content)))) new))))
+(def (delete-comment! u repo c (told? #t))
   (let ((id (id-of c)) (review (or (hash-ref c 'review_id) 0)) (pending? (pending-comment? c)))
+    (when (and told? (not pending?)) (tell! u repo 'comment (issue-by-id (hash-ref c 'issue_id)) c "deleted"))
     (run! "DELETE FROM comment WHERE id = ?" id) (run! "DELETE FROM issue_content_history WHERE comment_id = ?" id)
     (when (memv (hash-ref c 'type) '(0 22)) (count-comments! (hash-ref c 'issue_id)))
     (run! "DELETE FROM action WHERE comment_id = ?" id)
@@ -217,6 +228,8 @@
     (run! "DELETE FROM reaction WHERE comment_id = ?" id)
     (when (and pending? (not (value "SELECT id FROM comment WHERE review_id = ? LIMIT 1" review))) (run! "DELETE FROM review WHERE id = ?" review))))
 
+;; attach-label! and detach-label! don't tell of it: whoever is done with an issue's labels does, once
+(def (tell-labels! u repo i) (tell! u repo 'issue i "label_updated"))
 ;; labels: one of this repository or of the organisation that owns it
 (def (label-here repo id) (row "SELECT * FROM label WHERE id = ? AND (repo_id = ? OR (org_id <> 0 AND org_id = ?))" id (id-of repo) (hash-ref repo 'owner_id)))
 (def (scope-of-label l) (and (on? (hash-ref l 'exclusive)) (let (m (pregexp-match "^(.+)/[^/]+$" (text (hash-ref l 'name)))) (and m (cadr m)))))
@@ -233,13 +246,15 @@
   (let (old (or (hash-ref i 'milestone_id) 0))
     (unless (eqv? old id)
       (run! "UPDATE issue SET milestone_id = ? WHERE id = ?" id (id-of i)) (count-milestone! old) (count-milestone! id)
-      (add-comment! u repo i 8 'old_milestone_id old 'milestone_id id))))
+      (add-comment! u repo i 8 'old_milestone_id old 'milestone_id id) (tell! u repo 'issue i (if (> id 0) "milestoned" "demilestoned")))))
 (def (assignable? repo id) (let (u (user-by-id id)) (and u (eqv? (hash-ref u 'type) 0) (let (mode (mode-of u (id-of repo))) (or (some-unit? mode 2) (can? mode repo 3 1))) #t)))
-(def (toggle-assignee! u repo i id)
+(def (toggle-assignee! u repo i id) (tell! u repo 'issue i (if (switch-assignee! u repo i id) "assigned" "unassigned")))
+(def (switch-assignee! u repo i id)         ; => are they now
   (let* ((had? (value "SELECT id FROM issue_assignees WHERE issue_id = ? AND assignee_id = ?" (id-of i) id)))
     (if had? (run! "DELETE FROM issue_assignees WHERE issue_id = ? AND assignee_id = ?" (id-of i) id) (insert! "issue_assignees" 'assignee_id id 'issue_id (id-of i)))
     (let (comment (add-comment! u repo i 9 'assignee_id id 'removed_assignee (if had? 1 0)))
-      (unless (or had? (eqv? id (id-of u))) (notify! u repo i comment id)))))
+      (unless (or had? (eqv? id (id-of u))) (notify! u repo i comment id)))
+    (not had?)))
 (def (set-deadline! u repo i at)            ; 0: none
   (let (old (or (hash-ref i 'deadline_unix) 0))
     (unless (eqv? old at)

@@ -162,7 +162,7 @@
    ("ShowFooterTemplateLoadTime" (lambda () (setting-on? "other.SHOW_FOOTER_TEMPLATE_LOAD_TIME" #t))) ("LoadTimes" since) ("ShowFooterPoweredBy" (lambda () (setting-on? "other.SHOW_FOOTER_POWERED_BY" #t)))
    ("AllowedReactions" (constant '("+1" "-1" "laugh" "hooray" "confused" "heart" "rocket" "eyes"))) ("CustomEmojis" (constant '("git" "gitea" "codeberg" "gitlab" "github" "gogs" "forgejo")))
    ("MetaAuthor" (lambda () (setting "ui.meta.AUTHOR" "Forgejo – Beyond coding. We forge."))) ("MetaDescription" meta-description) ("MetaKeywords" (lambda () (setting "ui.meta.KEYWORDS" "git,forge,forgejo")))
-   ("EnableTimetracking" (lambda () (setting-on? "service.ENABLE_TIMETRACKING" #t))) ("DisableGitHooks" (constant #t)) ("DisableWebhooks" (constant #f)) ("DisableImportLocal" (constant #t))
+   ("EnableTimetracking" (lambda () (setting-on? "service.ENABLE_TIMETRACKING" #t))) ("DisableGitHooks" (constant #t)) ("DisableWebhooks" (lambda () (setting-on? "security.DISABLE_WEBHOOKS" #f))) ("DisableImportLocal" (constant #t))
    ("ThemeName" (lambda (user) (let (t (field user 'Theme [])) (if (and (string? t) (not (string=? t ""))) t (setting "ui.DEFAULT_THEME" "forgejo-auto")))))
    ("NotificationSettings" (constant (go-map 'MinTimeout 10000 'TimeoutStep 10000 'MaxTimeout 60000 'EventSourceUpdateTime 10000))) ("MermaidMaxSourceCharacters" (constant 50000)) ("FederationEnabled" (constant #f))
    ;; the subject shown whole and escaped; no links to issues yet

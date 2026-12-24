@@ -3,7 +3,7 @@
 ;;; a big fork must not hold its lock. Then, in one transaction, the rows are written and the folder takes its place.
 ;;; Callers check who may; the limits, the names and what is there already are looked at here.
 (import :std/string/misc :std/text/pregexp :std/encoding/hex (only-in :std/crypto/random random-bytes) (only-in :std/crypto/digest sha256)
-        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "web" "repo" "glob" "expand" "sealed" "factors" "issues" "issue-write" "issue-sets" (only-in "pulls" branch-commit ref-name?) "pushes" "merges" "code-write" "orgs")
+        "../template/value" "settings" "locale" "helpers" "db" "events" "git" "model" "web" "repo" "glob" "expand" "sealed" "factors" "issues" "issue-write" "issue-sets" (only-in "pulls" branch-commit ref-name?) "pushes" "merges" "code-write" "orgs")
 (export #t)
 
 ;; why one can't be made. kind: limit exists files reserved pattern chars option hooks forked template; what: the name or number meant
@@ -139,7 +139,7 @@
       (watch-as-usual! (id-of doer) id)
       (copy-hooks! "repo_id = 0 AND owner_id = 0 AND is_system_webhook = 0" [] id #t)
       (repo-by-id id))))
-;; webhooks aren't sent from here yet, but Forgejo will. all?: with the header they sign in by, sealed anew for its new number
+;; all?: with the header they sign in by, sealed anew for its new number
 (def (copy-hooks! condition values* id all?)
   (for-each
    (lambda (h)
@@ -191,7 +191,8 @@
                                              'is_fsck_enabled 1 'close_issues_via_commit_in_any_branch (if (setting-on? "repository.DEFAULT_CLOSE_ISSUES_VIA_COMMITS_IN_ANY_BRANCH" #f) 1 0) 'object_format_name format 'trust_model (trust-number (of "trust"))))
                         (for-each (lambda (l) (with ([name colour words exclusive?] l) (new-label! repo name words colour exclusive?))) labels)
                         repo))))
-         (if init? (branches-known! repo doer) repo))))))
+         (announced! doer (if init? (branches-known! repo doer) repo)))))))
+(def (announced! doer repo) (tell! doer repo 'repository "created") repo)
 (def (check-free! owner name)               ; before the work; the transaction looks again
   (when (repo-by-name owner name) (fault! 'exists name)) (when (in-the-way? (folder-of owner name)) (fault! 'files name)))
 (def (trust-number s) (let (p (assoc (string-downcase (string-trim s)) '(("committer" . 1) ("collaborator" . 2) ("collaboratorcommitter" . 3)))) (if p (cdr p) 0)))
@@ -225,7 +226,7 @@
                         (when (given "labels") (for-each (lambda (l) (new-label! repo (hash-ref l 'name) (text (hash-ref l 'description)) (hash-ref l 'color) (on? (hash-ref l 'exclusive)))) (rows "SELECT * FROM label WHERE repo_id = ? ORDER BY name" from)))
                         (when (given "protected") (copy-rows! "protected_branch" from id))
                         repo))))
-         (if start (branches-known! repo doer) repo))))))
+         (announced! doer (if start (branches-known! repo doer) repo)))))))
 (def (absolute path) (path-expand path))
 (def (template-words owner name description template)
   (let* ((there (string-split (zoned-time (now) "+0000") #\-)) (month (cadr there)) (day (substring (caddr there) 0 2)) (link (lambda (o n) (string-append "/" (path-escape o) "/" (path-escape n)))) (https (lambda (o n) (string-append (app-url) (path-escape o) "/" (path-escape n) ".git")))
@@ -290,7 +291,8 @@
                         (run! "UPDATE repository SET num_forks = num_forks + 1 WHERE id = ?" (id-of base))
                         (copy-rows! "language_stat" (id-of base) (id-of repo))
                         repo))))
-         (let (repo (branches-known! repo doer)) (tags-known! repo) repo))))))
+         (let (repo (branches-known! repo doer))
+           (tags-known! repo) (tell! doer base 'fork repo) (if (eqv? (hash-ref owner 'type) 1) (announced! doer repo) repo)))))))
 (def (tags-known! repo)                     ; a row for each tag, as after a push, but nobody is told
   (let* ((directory (repo-path repo)) (refs (all-refs directory)))
     (in-transaction

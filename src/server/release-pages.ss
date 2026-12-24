@@ -187,7 +187,7 @@
      ((not r) (not-found rq))
      ((and tag? (not (may-tag? (id-of u) repo (hash-ref r 'tag_name)))) (flash! rq "error" (tr-text "repo.release.tag_name_protected")) (go-to to))
      (tag? (let (files (files-of r)) (delete-tag! u repo r) (for-each drop-file! files)) (flash! rq "success" (tr-text "repo.release.deletion_tag_success")) (go-to to))
-     (else (withdraw! r) (flash! rq "success" (tr-text "repo.release.deletion_success")) (go-to to)))))
+     (else (withdraw! u repo r) (flash! rq "success" (tr-text "repo.release.deletion_success")) (go-to to)))))
 
 ;;; Uploads: one file each, kept until a form names it
 

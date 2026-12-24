@@ -18,7 +18,7 @@
   (let* ((of (cut hash-ref r <>)) (repo (call-repo c)) (id (of 'id)) (url (string-append (repo-api-url repo) "/releases/" (number->string id))) (page (repo-page-url repo)) (tag (text (of 'tag_name))) (at (path-escape-segments tag)) (yes (lambda (k) (and (on? (of k)) #t)))
          (taken (lambda (type) (or (value "SELECT count FROM repo_archive_download_count WHERE repo_id = ? AND release_id = ? AND type = ?" (hash-ref repo 'id) id type) 0))))
     (vector "id" id "tag_name" tag "target_commitish" (text (of 'target)) "name" (text (of 'title)) "body" (text (of 'note)) "url" url "html_url" (string-append page "/releases/tag/" at) "tarball_url" (string-append page "/archive/" at ".tar.gz") "zipball_url" (string-append page "/archive/" at ".zip") "hide_archive_links" (yes 'hide_archive_links)
-      "upload_url" (string-append url "/assets" (if (equal? (header (call-rq c) "Accept") "application/vnd.github+json") "{?name,label}" "")) "draft" (yes 'is_draft) "prerelease" (yes 'is_prerelease) "created_at" (time-of (of 'created_unix)) "published_at" (time-of (of 'created_unix)) "author" (plain-user (writer (of 'publisher_id)))
+      "upload_url" (string-append url "/assets" (if (equal? (and (call-rq c) (header (call-rq c) "Accept")) "application/vnd.github+json") "{?name,label}" "")) "draft" (yes 'is_draft) "prerelease" (yes 'is_prerelease) "created_at" (time-of (of 'created_unix)) "published_at" (time-of (of 'created_unix)) "author" (plain-user (writer (of 'publisher_id)))
       "assets" (files-json c r) "archive_download_count" (if (and new? (yes 'is_draft)) null (vector "zip" (taken 1) "tar_gz" (taken 2))))))
 ;; what the asker may see of it; a tag alone isn't a release
 (def (the-release c r) (if (and r (not (on? (hash-ref r 'is_tag))) (or (not (on? (hash-ref r 'is_draft))) (writes-releases? c))) r (missing)))
@@ -53,8 +53,8 @@
            (or-as-it-is (lambda (name column) (let (s (given name "")) (if (string=? s "") (text (hash-ref r column)) s)))) (flag (lambda (name column) (given name (and (on? (hash-ref r column)) #t)))) (other (and (not (string=? tag "")) (release-of-tag (call-repo c) tag))))
       (when (and other (not (eqv? (id-of other) (id-of r)))) (stop 409 "Another release or tag has this name."))
       (ok (release-json c (published c r (or-as-it-is "tag_name" 'tag_name) (or-as-it-is "target_commitish" 'target) (or-as-it-is "name" 'title) (or-as-it-is "body" 'note) (flag "draft" 'is_draft) (flag "prerelease" 'is_prerelease) (flag "hide_archive_links" 'hide_archive_links) #f) #f)))))
-(define-repo-change! "DELETE" "releases/:" code 4 (lambda (c id) (releases-writer! c) (withdraw! (release-by-id c id)) (nothing 204)))
-(define-repo-change! "DELETE" "releases/tags/:" code 4 (lambda (c tag) (releases-writer! c) (withdraw! (the-release c (release-of-tag (call-repo c) tag))) (nothing 204)))
+(define-repo-change! "DELETE" "releases/:" code 4 (lambda (c id) (releases-writer! c) (withdraw! (call-user c) (call-repo c) (release-by-id c id)) (nothing 204)))
+(define-repo-change! "DELETE" "releases/tags/:" code 4 (lambda (c tag) (releases-writer! c) (withdraw! (call-user c) (call-repo c) (the-release c (release-of-tag (call-repo c) tag))) (nothing 204)))
 
 ;;; Files of a release
 

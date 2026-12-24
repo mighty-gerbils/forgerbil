@@ -25,7 +25,7 @@
 | Organisations | their home page with its README, making one, members, teams and their units, repositories, labels, blocked users, following, settings, deleting |
 | REST API | `/api/v1` for users, repositories, code, issues, pull requests, reviews, releases, notifications, organisations and teams, the settings of repositories, to read and to change |
 
-**Not there yet:** taking repositories over from other servers and mirrors, mails about issues and pull requests, administration pages, people's own pages, checking signatures (a branch that takes signed commits only takes none), commit statuses by the API, webhooks, Actions, packages, LFS, wikis, projects, code colours, languages other than English. An address it doesn't know is a 404, though Forgejo's pages link to it. [AGENTS.md](AGENTS.md) has the whole list, and every known difference from Forgejo.
+**Not there yet:** taking repositories over from other servers and mirrors, mails about issues and pull requests, administration pages, people's own pages, checking signatures (a branch that takes signed commits only takes none), commit statuses by the API, Actions, packages, LFS, wikis, projects, code colours, languages other than English. An address it doesn't know is a 404, though Forgejo's pages link to it. [AGENTS.md](AGENTS.md) has the whole list, and every known difference from Forgejo.
 
 ## Try it
 
@@ -76,7 +76,7 @@ There is nothing to convert: Forgerbil opens the database, repositories and `app
 
 1. **The version has to be 17.0.4.** If yours is older, or newer than that, Forgerbil says so and stops, and changes nothing. Upgrade Forgejo itself to 17.0.4 first, by Forgejo's own instructions, and let it start once: that changes the tables. It can't be undone without a backup. (In December 2026 git.cons.io runs 16.0.7, so this step comes first there.)
 2. **The database has to be SQLite or PostgreSQL** (`DB_TYPE` in `app.ini`), not MySQL. PostgreSQL without TLS for now: `SSL_MODE` has to be `disable`, `prefer` or `allow`. On another version or database Forgerbil stops at once and changes nothing.
-3. **See what would be missed.** This only reads, and lists what your forge uses and Forgerbil doesn't serve yet: webhooks, Actions, packages and so on.
+3. **See what would be missed.** This only reads, and lists what your forge uses and Forgerbil doesn't serve yet: Actions, packages and so on.
 
    ```sh
    tools/swap-check.sh /path/to/forgejo.db                          # the PATH under [database] in app.ini
@@ -138,7 +138,7 @@ If SSH keys were added or removed in between and Forgejo uses OpenSSH (its usual
 
 ### What git.cons.io still needs
 
-Its SSH server (Forgejo's built-in one, as user `gitea`) is the case that swaps without a change. Before the swap makes sense: mails about issues, and webhooks. Whether anything else is missing, `tools/swap-check.sh` on a copy of its database will tell.
+Its SSH server (Forgejo's built-in one, as user `gitea`) is the case that swaps without a change. Before the swap makes sense: mails about issues. Whether anything else is missing, `tools/swap-check.sh` on a copy of its database will tell.
 
 ## Speed
 

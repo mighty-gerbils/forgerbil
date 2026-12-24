@@ -1,7 +1,7 @@
 ;;; issue-forms.ss: the forms and buttons of issues and pull requests, labels and milestones (routers/web/repo/issue*.go,
 ;;; milestone.go). A handler checks who asks, then changes everything in one transaction.
 (import :std/net/http/server :std/string/misc :std/text/pregexp :std/encoding/json
-        "../template/value" "../template/render" "settings" "locale" "helpers" "db" "model" "git" "web" "repo" "markup" "issues" "issue-view" "issue-write")
+        "../template/value" "../template/render" "settings" "locale" "helpers" "db" "events" "model" "git" "web" "repo" "markup" "issues" "issue-view" "issue-write")
 (export #t)
 
 ;;; Answers of the kind the pages' scripts expect
@@ -150,11 +150,11 @@
   (lambda (rq u repo o mode directory issues form)
     (let ((action (form-value form "action")) (l (label-here repo (whole (form-value form "id")))))
       (cond
-       ((string=? action "clear") (for-each (lambda (i) (for-each (lambda (l) (detach-label! u repo i l)) (rows "SELECT label.* FROM label JOIN issue_label il ON il.label_id = label.id WHERE il.issue_id = ?" (id-of i)))) issues) (fine))
+       ((string=? action "clear") (for-each (lambda (i) (for-each (lambda (l) (detach-label! u repo i l)) (rows "SELECT label.* FROM label JOIN issue_label il ON il.label_id = label.id WHERE il.issue_id = ?" (id-of i))) (tell! u repo 'issue i "label_cleared")) issues) (fine))
        ((not (member action '("attach" "detach" "toggle" "toggle-alt"))) (plain 400 "No such action.\n")) ((not l) (plain 404 "GetLabelByID\n"))
        (else
         (let (attach? (or (string=? action "attach") (and (string=? action "toggle") (or (scope-of-label l) (not (ormap (cut labelled? <> l) issues))))))
-          (for-each (lambda (i) (if attach? (attach-label! u repo i l) (detach-label! u repo i l))) issues) (fine)))))))
+          (for-each (lambda (i) (if attach? (attach-label! u repo i l) (detach-label! u repo i l)) (tell-labels! u repo i)) issues) (fine)))))))
 (define-batch! "milestone"
   (lambda (rq u repo o mode directory issues form)
     (let (id (whole (form-value form "id")))
@@ -185,7 +185,7 @@
      ((null? (cdr rest))
       (let (new (rewrite-comment! u repo i c (form-value form "content") (whole (form-value form "content_version"))))
         (if new (text-answer rq (text (hash-ref new 'content)) (hash-ref new 'content_version) (attachments-of (id-of i) (id-of c))) (json-error "repo.comments.edit.already_changed"))))
-     ((equal? (cdr rest) '("delete")) (if (value "SELECT id FROM attachment WHERE comment_id = ? LIMIT 1" (id-of c)) (plain 501 "This comment has files; deleting them is not ported yet.\n") (begin (delete-comment! c) (make-answer 200 [] (u8vector)))))
+     ((equal? (cdr rest) '("delete")) (if (value "SELECT id FROM attachment WHERE comment_id = ? LIMIT 1" (id-of c)) (plain 501 "This comment has files; deleting them is not ported yet.\n") (begin (delete-comment! u repo c) (make-answer 200 [] (u8vector)))))
      (else (not-found rq)))))
 
 ;;; A new issue

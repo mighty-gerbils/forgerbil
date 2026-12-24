@@ -230,6 +230,22 @@
                 (else (write-char #\% out) (display (string-upcase (pad (number->string b 16) 2 #f #t)) out))))
         (u8vector->list bytes))))))
 
+;; the same over several lines, as Go's MarshalIndent: step spaces for each level
+(def (indented-json v step) (call-with-output-string (lambda (out) (write-indented v out step 0))))
+(def (write-indented v out step level)
+  (def (line! level) (newline out) (write-string (make-string (* step level) #\space) out))
+  (def (body! open close l one)             ; one writes an entry of l
+    (write-char open out)
+    (unless (null? l)
+      (let loop ((l l)) (line! (+ level 1)) (one (car l)) (when (pair? (cdr l)) (write-char #\, out) (loop (cdr l))))
+      (line! level))
+    (write-char close out))
+  (def (field! p) (write-json-string (car p) out) (write-string ": " out) (write-indented (cdr p) out step (+ level 1)))
+  (cond ((list? v) (body! #\[ #\] v (lambda (x) (write-indented x out step (+ level 1)))))
+        ((and (vector? v) (not (object? v))) (body! #\{ #\} (let loop ((l (vector->list v))) (if (null? l) [] (cons (cons (car l) (cadr l)) (loop (cddr l))))) field!))
+        ((hash-table? v) (body! #\{ #\} (map (lambda (k) (cons (go-text (key->go k)) (hash-ref v k))) (sorted-keys v)) field!))
+        (else (write-json v out))))
+
 ;; encoding/json as Go writes it: maps by key, <, > and & as \u003c …
 (def (go-json v)
   (call-with-output-string (lambda (out) (write-json v out))))
