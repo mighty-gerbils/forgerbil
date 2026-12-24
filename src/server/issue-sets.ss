@@ -1,7 +1,7 @@
 ;;; issue-sets.ss: a repository's labels and milestones: their pages, forms and buttons (routers/web/repo/issue_label.go, milestone.go).
 (import :std/string/misc :std/text/pregexp
         "../template/value" "settings" "locale" "helpers" "db" "model" "web" "page" "repo" "markup" "issues" "issue-view" "issue-write" "issue-forms")
-(export fault colour-of new-label! change-label! delete-label! add-milestone! change-milestone! close-milestone! delete-milestone! end-of-day)
+(export fault label-sets label-set colour-of new-label! change-label! delete-label! add-milestone! change-milestone! close-milestone! delete-milestone! end-of-day)
 
 (def (labels-link repo) (string-append (repo-link repo) "/labels"))
 (def (milestones-link repo) (string-append (repo-link repo) "/milestones"))

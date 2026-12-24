@@ -63,7 +63,9 @@ def release_pages():   # drew/shelf, made by test/data/make-releases.py
       + [f"{s}/archive/{r}{k}" for r in refs for k in (".zip", ".bundle")] + [s + "/archive/" + p for p in ("nowhere.zip", "main", "main.rar", "main~1.zip", ".zip", "--all.zip")] + [s, "/drew/empty/archive/main.zip", "/drew/secret/archive/main.zip"]
 
 def org_pages():       # guild, hall and cellar, made by test/data/make-orgs.py: what each person may see of their repositories
-    return ["/"] + [f"/{r}{p}" for r in ("guild/open", "guild/closed", "hall/table", "cellar/vault", "cellar/safe") for p in ("", "/src/branch/main/README.md", "/raw/branch/main/README.md", "/commits/branch/main", "/issues", "/issues/1", "/pulls", "/pulls/2", "/pulls/2/files", "/labels", "/milestones", "/releases", "/tags", "/tags/list", "/archive/main.zip", "/issues/new", "/releases/new", "/compare/main...side")]
+    return ["/"] + [f"/{r}{p}" for r in ("guild/open", "guild/closed", "hall/table", "cellar/vault", "cellar/safe") for p in ("", "/src/branch/main/README.md", "/raw/branch/main/README.md", "/commits/branch/main", "/issues", "/issues/1", "/pulls", "/pulls/2", "/pulls/2/files", "/labels", "/milestones", "/releases", "/tags", "/tags/list", "/archive/main.zip", "/issues/new", "/releases/new", "/compare/main...side", "/fork", "/forks")] \
+      + ["/repo/create", "/repo/create?org=1", "/repo/create?org=8", "/repo/create?org=9", "/repo/create?org=10", "/repo/create?template_id=5", "/repo/create?template_id=2", "/drew/sample/fork", "/drew/sample/forks", "/drew/talk/fork", "/drew/talk/forks", "/robin/talk", "/robin/talk/fork", "/robin/talk/pulls", "/robin/talk/issues", "/drew/secret/fork", "/repo/fork/1", "/repo/fork/2",
+         "/repo/search?q=a&sort=alpha", "/repo/search?uid=2&sort=alpha&order=desc&limit=3", "/repo/search?uid=8&exclusive=1&sort=id", "/repo/search?uid=1&count_only=1"]
 
 def settings_pages():  # one's own account; keys come from make-keys.py, tokens from make-tokens.py
     s = "/user/settings"; new = s + "/applications/tokens/new"

@@ -3,7 +3,7 @@
 ;;; repository itself, without a checkout, and only then the branch moves: when it moved in between, nothing happened.
 (import :std/io :std/net/http/server :std/string/misc :std/text/pregexp
         "../template/value" "settings" "locale" "helpers" "db" "git" "model" "protection" "web" "repo" "markup" "commits" "issues" "issue-view" "issue-write" "issue-forms" "pulls" "pushes")
-(export merging git-fed identity new-commit! move-branch! delete-branch! merge! delete-merged-branch! update! set-target! compared-between pull-between open-pull! compared-same? compared-base-kind compared-head-kind compared-head-repo)
+(export merging git-fed identity commit! new-commit! move-branch! delete-branch! merge! delete-merged-branch! update! set-target! compared-between pull-between open-pull! compared-same? compared-base-kind compared-head-kind compared-head-repo)
 
 (def merging (make-mutex 'merging))         ; one at a time
 

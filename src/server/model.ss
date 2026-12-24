@@ -119,9 +119,7 @@
       'NumOpenProjects (- (int 'num_projects) (int 'num_closed_projects)) 'NumOpenMilestones (- (int 'num_milestones) (int 'num_closed_milestones)) 'ObjectFormatName (of 'object_format_name)
       'Size (int 'size) 'SizeDetailsString (lambda _ (if (and (zero? (int 'lfs_size)) (not (setting-on? "server.LFS_START_SERVER" #f))) (tr-text "repo.size_format.no_lfs" "git" (size-text (int 'git_size))) (tr-text "repo.size_format" "git" (size-text (int 'git_size)) "lfs" (size-text (int 'lfs_size))))) 'ArchivedUnix (int 'archived_unix) 'UpdatedUnix (int 'updated_unix)
       'CanCreateBranch (not (on? (of 'is_mirror))) 'CanEnableEditor (not (or (on? (of 'is_mirror)) (on? (of 'is_archived)))) 'CanEnablePulls (not (or (on? (of 'is_mirror)) (on? (of 'is_empty)))) 'AllowsPulls (lambda _ (has 3))
-      'UnitEnabled (lambda (ctx u) (has u)) 'AllUnitsEnabled (lambda _ (andmap has '(1 2 3 4 5 8 9 10))) 'DescriptionHTML (lambda _ (html (html-text (without-tags (text (of 'description))))))
-      'RelAvatarLink (lambda _ "") 'CommitLink (lambda (id) (string-append link "/commit/" id)) 'CloneLink (clone-object repo url) 'GetWikiBranchName (text (of 'wiki_branch)))))
+      'UnitEnabled (lambda (ctx u) (has u)) 'AllUnitsEnabled (lambda _ (andmap has '(1 2 3 4 5 8 9 10))) 'DescriptionHTML (lambda _ ((vector-ref describe 0) (text (of 'description))))
+      'RelAvatarLink (lambda _ (let (a (text (of 'avatar))) (if (string=? a "") "" (string-append "/repo-avatars/" (path-escape a))))) 'CommitLink (lambda (id) (string-append link "/commit/" id)) 'CloneLink (clone-object repo url) 'GetWikiBranchName (text (of 'wiki_branch)))))
 (def (clone-object repo url) (new-object 'CloneLink 'HTTPS (string-append url ".git") 'SSH (ssh-link repo)))
 
-;; a description as Forgejo's stricter rules leave it, but plainer: no tag at all is kept, and what is left is escaped
-(def (without-tags s) (pregexp-replace* "</?[A-Za-z!?][^>]*>" s ""))

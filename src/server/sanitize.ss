@@ -2,7 +2,7 @@
 ;;; The text is parsed as a browser parses it. Only elements and attributes named here are written again, all text escaped:
 ;;; nothing of the original markup is ever copied.
 (import :std/text/markup/xml :std/text/markup/html :std/text/pregexp :std/string/misc)
-(export sanitize sanitize-nodes parse-html plain-element? local-name escape-text)
+(export sanitize sanitize-nodes sanitize-description parse-html plain-element? local-name escape-text)
 
 (def (parse-html text) (read-html-fragment text scripting?: #t))
 (def (sanitize text) (sanitize-nodes (parse-html text)))
@@ -103,3 +103,28 @@
   (if out
     (string-for-each (lambda (c) (case c ((#\&) (display "&amp;" out)) ((#\<) (display "&lt;" out)) ((#\>) (display "&gt;" out)) ((#\") (display "&#34;" out)) ((#\') (display "&#39;" out)) ((#\nul) #!void) (else (write-char c out)))) s)
     (call-with-output-string (cut escape-text s <>))))
+
+;;; A repository's description (createRepoDescriptionPolicy): these few, and nothing else
+
+(def simple-elements (set-of "i" "b" "em" "strong" "code"))
+(def (sanitize-description nodes) (call-with-output-string (lambda (out) (for-each (cut write-simple <> out) nodes))))
+(def (write-simple n out)
+  (cond
+   ((XMLText? n) (escape-text (XMLText-data n) out))
+   ((XMLElement? n)
+    (let* ((name (string-downcase (local-name n))) (own? (member (space n) (list "" html-space))) (all (lambda () (for-each (cut write-simple <> out) (XMLElement-children n))))
+           (of (lambda (k) (let (a (find (lambda (a) (string=? (string-downcase (XMLName-local (XMLAttribute-name a))) k)) (XMLElement-attributes n))) (and a (XMLAttribute-value a)))))
+           (attributes (cond ((not own?) []) ((string=? name "a") (link-attributes (of "href") (of "target") (of "rel"))) ((member name '("span" "img")) (filter cdr (list (cons "class" (and (equal? (of "class") "emoji") "emoji")) (cons "aria-label" (and (string=? name "span") (of "aria-label")))))) (else []))))
+      (cond
+       ((has? dropped name) #!void)
+       ((not (or (and own? (has? simple-elements name)) (pair? attributes))) (all))
+       (else
+        (write-char #\< out) (display name out)
+        (for-each (lambda (a) (write-char #\space out) (display (car a) out) (display "=\"" out) (escape-text (cdr a) out) (write-char #\" out)) attributes)
+        (write-char #\> out)
+        (unless (string=? name "img") (all) (display "</" out) (display name out) (write-char #\> out))))))
+   (else #!void)))
+(def (link-attributes href target rel)
+  (let (address (and href (safe-address href)))
+    (if (not (and address (pregexp-match "^(?i:https?://|mailto:)" address))) []
+      (filter cdr (list (cons "href" address) (cons "target" target) (cons "rel" (cond ((or (not rel) (string=? rel "")) (if target "nofollow noopener" "nofollow")) ((member "nofollow" (words rel)) rel) (else (string-append rel " nofollow")))))))))

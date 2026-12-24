@@ -1,6 +1,6 @@
 ;;; main.ss: Forgerbil's server. FORGERBIL_LISTEN (inet4:127.0.0.1:3018), FORGERBIL_CONFIG (Forgejo's app.ini), FORGERBIL_ASSETS.
 (import :std/error :std/interface :std/io :std/log :std/net/http/server :std/net/uri :std/string/misc :std/text/pregexp :std/time/timeout
-        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "repo" "commits" "issues" "issue-view" "pulls" "issue-forms" "issue-sets" "pushes" "merges" "reviews" "activity" (only-in "api" api as-caller!) (only-in "ssh" start-ssh! ssh-call) (only-in "protection" start-hooks! push-answer hooks) (only-in "release-pages" archive-page) (prefix-in "api-read" read/) (prefix-in "api-write" write/) (prefix-in "api-pulls" pulls/) (prefix-in "api-code" code/) (prefix-in "api-releases" releases/) (prefix-in "api-notify" notify/) (prefix-in "api-orgs" orgs/) (prefix-in "api-keys" keys/) (prefix-in "api-protection" rules/) (only-in "protection-pages" save-rule!) (only-in "settings-pages" settings-page leave-page) (only-in "releases" attachment-page) (only-in "mail" start-mail!) (only-in "captcha" captcha-page) "signing")
+        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "repo" "commits" "issues" "issue-view" "pulls" "issue-forms" "issue-sets" "pushes" "merges" "reviews" "activity" (only-in "api" api as-caller!) (only-in "ssh" start-ssh! ssh-call) (only-in "protection" start-hooks! push-answer hooks) (only-in "release-pages" archive-page) (prefix-in "api-read" read/) (prefix-in "api-write" write/) (prefix-in "api-pulls" pulls/) (prefix-in "api-code" code/) (prefix-in "api-releases" releases/) (prefix-in "api-notify" notify/) (prefix-in "api-orgs" orgs/) (prefix-in "api-keys" keys/) (prefix-in "api-protection" rules/) (only-in "protection-pages" save-rule!) "create-pages" (only-in "api-repos" taken) (only-in "settings-pages" settings-page leave-page) (only-in "releases" attachment-page) (only-in "mail" start-mail!) (only-in "captcha" captcha-page) "signing")
 (export main)
 
 (def (home rq)
@@ -19,8 +19,8 @@
       (let* ((dot (pregexp-match "\\.([a-z0-9]+)$" path)) (type (and dot (assoc (cadr dot) types))))
         (make-answer 200 (list (cons "Content-Type" (if type (cdr type) "application/octet-stream")) '("Cache-Control" . "private, max-age=21600") '("X-Content-Type-Options" . "nosniff")) (read-file-bytes path)))
       (not-found rq))))
-(def (avatar rq name)
-  (let (path (string-append (data-path) "/avatars/" name))
+(def (avatar rq kind name)
+  (let (path (string-append (data-path) "/" kind "/" name))
     (if (and (pregexp-match "^[0-9a-f-]+$" name) (regular? path))
       (let* ((b (read-file-bytes path)) (n (u8vector-length b)) (type (cond ((and (> n 3) (= (u8vector-ref b 0) 137)) "image/png") ((and (> n 3) (= (u8vector-ref b 0) 255)) "image/jpeg") ((and (> n 3) (= (u8vector-ref b 0) 71)) "image/gif") ((and (> n 3) (= (u8vector-ref b 0) 82)) "image/webp") (else "application/octet-stream"))))
         (make-answer 200 (list (cons "Content-Type" type) '("Cache-Control" . "private, max-age=21600") '("X-Content-Type-Options" . "nosniff")) b))
@@ -28,7 +28,7 @@
 
 ;;; Where a request goes
 
-(def (for-everybody? names) (and (pair? names) (or (member (car names) '("assets" "avatars" "captcha")) (equal? names '("user" "logout")) (equal? names '("api" "healthz")))))
+(def (for-everybody? names) (and (pair? names) (or (member (car names) '("assets" "avatars" "repo-avatars" "captcha")) (equal? names '("user" "logout")) (equal? names '("api" "healthz")))))
 (def (loads-files? rest) (and (pair? rest) (or (member (car rest) '("raw" "media")) (and (string=? (car rest) "releases") (pair? (cdr rest)) (string=? (cadr rest) "download")))))
 
 (def (route rq)
@@ -43,7 +43,12 @@
       (["org" name "members" "action" "leave"] (if post? (leave-page rq name) (not-found rq)))
       (["api" "healthz"] (plain 200 "ok\n"))
       (["assets" . rest] (asset rq rest))
-      (["avatars" name] (avatar rq name))
+      ([(? (cut member <> '("avatars" "repo-avatars")) kind) name] (avatar rq kind name))
+      (["repo" "create"] (if (or get? post?) (create-page rq) (not-found rq)))
+      (["repo" "search"] (if get? (repo-search-page rq) (not-found rq)))
+      (["repo" "fork" id] (if get? (fork-by-id rq id) (not-found rq)))
+      ([owner repo "fork"] (if (or get? post?) (fork-page rq owner repo) (not-found rq))) ; of an archived one too
+      ([owner repo "forks"] (if get? (forks-page rq owner repo) (not-found rq)))
       (["attachments" id] (if get? (attachment-page rq id) (not-found rq)))
       ([owner repo "info" "refs"] (git-request rq owner repo "info/refs"))
       ([owner repo (? (cut member <> '("git-upload-pack" "git-receive-pack")) action)] (git-request rq owner repo action))
@@ -118,5 +123,5 @@
       (server.start!)
       (log-line "forgerbil: listening on " address)
       (unless (start-hooks! address) (log-line "error: nobody can push: there is no hook that can be run at " hooks))
-      (start-ssh!) (start-mail!)
+      (start-ssh!) (start-mail!) (start-forgetting!)
       (thread-sleep! +inf.0))))

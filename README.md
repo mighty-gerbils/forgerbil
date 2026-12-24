@@ -20,9 +20,10 @@
 | Pull requests | opening, comparing, reviews with remarks on lines, merging, updating, retargeting |
 | Rules | protected branches (who pushes and merges, approvals, checks, files, by pattern) and protected tags, held for pushes, merges, the pages and the API |
 | Releases | releases, tags, their files and feeds |
+| Making repositories | empty, with a first commit (README, licence, .gitignore, labels), from a template with its names filled in, forks; for oneself or an organisation, by page and API |
 | REST API | `/api/v1` for users, repositories, code, issues, pull requests, reviews, releases, notifications, organisations and teams, to read and to change |
 
-**Not there yet:** making repositories, mails about issues and pull requests, administration pages, most settings of a repository (its branches and tags are there), organisation pages, checking signatures (a branch that takes signed commits only takes none), commit statuses by the API, webhooks, Actions, packages, LFS, wikis, projects, code colours, languages other than English. An address it doesn't know is a 404, though Forgejo's pages link to it. [AGENTS.md](AGENTS.md) has the whole list, and every known difference from Forgejo.
+**Not there yet:** taking repositories over from other servers and mirrors, renaming, giving away or deleting a repository, mails about issues and pull requests, administration pages, most settings of a repository (its branches and tags are there), organisation pages, checking signatures (a branch that takes signed commits only takes none), commit statuses by the API, webhooks, Actions, packages, LFS, wikis, projects, code colours, languages other than English. An address it doesn't know is a 404, though Forgejo's pages link to it. [AGENTS.md](AGENTS.md) has the whole list, and every known difference from Forgejo.
 
 ## Try it
 
@@ -48,7 +49,7 @@ podman exec forgejo forgejo admin user create --admin --username me --password '
   --email me@example.test --must-change-password=false
 ```
 
-Sign in at <http://localhost:3000>, make a repository or two, then stop it. Never run both on one volume at the same time.
+Sign in at <http://localhost:3000>, make a repository or two if you like, then stop it. Never run both on one volume at the same time.
 
 ```sh
 podman stop forgejo
@@ -135,7 +136,7 @@ If SSH keys were added or removed in between and Forgejo uses OpenSSH (its usual
 
 ### What git.cons.io still needs
 
-Its SSH server (Forgejo's built-in one, as user `gitea`) is the case that swaps without a change. Before the swap makes sense: organisation pages, making repositories, mails about issues and webhooks. Whether anything else is missing, `tools/swap-check.sh` on a copy of its database will tell.
+Its SSH server (Forgejo's built-in one, as user `gitea`) is the case that swaps without a change. Before the swap makes sense: organisation pages, mails about issues and webhooks. Whether anything else is missing, `tools/swap-check.sh` on a copy of its database will tell.
 
 ## Speed
 

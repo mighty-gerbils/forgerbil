@@ -1,7 +1,7 @@
 ;;; factors.ss: second factors as rows: one-time codes with their scratch code (models/auth/twofactor.go), security keys (webauthn.go).
 ;;; Which account it is, callers know; what they may do with it, too. A code counts once.
 (import :std/string/misc (only-in :std/crypto/random random-bytes) :std/encoding/base32 "../template/value" "settings" "helpers" "db" "model" "password" "sealed" "webauthn" (only-in "web" log-line))
-(export codes-of keys-of-user right-step code-right? use-code! renew-scratch! use-scratch! new-code-secret enroll! disable-codes! key-named key-known? add-security-key! use-security-key! own-security-key delete-security-key!)
+(export secret-key codes-of keys-of-user right-step code-right? use-code! renew-scratch! use-scratch! new-code-secret enroll! disable-codes! key-named key-known? add-security-key! use-security-key! own-security-key delete-security-key!)
 
 (def (id-of r) (hash-ref r 'id))
 (def (secret-key) (let (s (secret-setting "security.SECRET_KEY")) (if (string=? s "") "!#@FDEWREWR&*(" s)))

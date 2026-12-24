@@ -151,7 +151,7 @@
     (set! (rq-page-data rq) page)
     (put! rq 'IsLandingPageOrganizations #f 'ShowRegistrationButton (setting-on? "service.SHOW_REGISTRATION_BUTTON" (registration-open?)) 'ShowMilestonesDashboardPage #t
       'ShowFooterVersion (setting-on? "other.SHOW_FOOTER_VERSION" #t) 'DisableDownloadSourceArchives #f 'EnableSwagger (setting-on? "api.ENABLE_SWAGGER" #t) 'EnableOpenIDSignIn #f 'RunModeIsProd #t
-      'PageStartTime (milliseconds) 'Context (new-object 'Context) 'CurrentURL (current-url rq) 'Link (link rq) 'PageData page 'DisableMigrations #f 'DisableStars #f 'DisableForks #f 'EnableActions #t 'EnableFederation #f
+      'PageStartTime (milliseconds) 'Context (new-object 'Context) 'CurrentURL (current-url rq) 'Link (link rq) 'PageData page 'DisableMigrations #f 'DisableStars #f 'DisableForks (setting-on? "repository.DISABLE_FORKS" #f) 'EnableActions #t 'EnableFederation #f
       'UnitWikiGlobalDisabled #f 'UnitIssuesGlobalDisabled #f 'UnitPullsGlobalDisabled #f 'UnitProjectsGlobalDisabled #f 'UnitActionsGlobalDisabled #f 'AllLangs all-languages
       'IsSigned (and u #t) 'SignedUserID (if u (hash-ref u 'id) 0) 'IsAdmin (and u (on? (hash-ref u 'is_admin)))
       'NotificationUnreadCount (make-func (lambda () (if u (value "SELECT count(*) FROM notification WHERE user_id = ? AND status = 1" (hash-ref u 'id)) 0))))

@@ -52,18 +52,22 @@
 
 ;;; A tag
 
+;; what a tag says: => (values its words, or its commit's, who made it (a user or #f), when, how many commits it has, whether it has words of its own)
+(def (tag-facts directory ref new)
+  (let* ((c (read-commit directory new)) (s (or (git-text directory "for-each-ref" "--format=%(objecttype)%00%(taggeremail:trim)%00%(taggerdate:unix)%00%(contents)" ref) "")) (parts (pieces s)) (tag? (and (= (length parts) 4) (string=? (car parts) "tag") (not (string=? (caddr parts) "")))))
+    (values (if (= (length parts) 4) (let (s (cadddr parts)) (substring s 0 (max 0 (- (string-length s) 1)))) (commit-message c)) (user-of-email (if tag? (cadr parts) (commit-author-email c))) (if tag? (string->number (caddr parts)) (commit-author-time c)) (commit-count directory new) tag?)))
+(def (tag-row! repo name author title sha count note at)
+  (insert! "release" 'repo_id (id-of repo) 'publisher_id (if author (id-of author) 0) 'tag_name name 'original_author "" 'original_author_id 0 'lower_tag_name (string-downcase name) 'target "" 'title title 'sha1 sha 'num_commits count 'note note 'is_draft 0 'is_prerelease 0 'is_tag 1 'created_unix at))
 (def (tag-pushed! u repo directory ref old new)
   (let* ((name (substring ref 10 (string-length ref))) (release (row "SELECT * FROM release WHERE repo_id = ? AND lower_tag_name = ?" (id-of repo) (string-downcase name))) (c (and new (read-commit directory new))))
     (cond
      (c
-      (let* ((s (or (git-text directory "for-each-ref" "--format=%(objecttype)%00%(taggeremail:trim)%00%(taggerdate:unix)%00%(contents)" ref) "")) (parts (pieces s)) (tag? (and (= (length parts) 4) (string=? (car parts) "tag") (not (string=? (caddr parts) ""))))
-             (words (if tag? (let (s (cadddr parts)) (substring s 0 (max 0 (- (string-length s) 1)))) (string-trim (commit-message c)))) (n (string-index words #\newline)) (title (if n (substring words 0 n) words)) (note (if n (substring words (+ n 1) (string-length words)) ""))
-             (author (user-of-email (if tag? (cadr parts) (commit-author-email c)))) (at (if tag? (string->number (caddr parts)) (commit-author-time c))) (count (commit-count directory new)))
+      (let*-values (((raw author at count own?) (tag-facts directory ref new)) ((words) (if own? raw (string-trim raw))) ((n) (string-index words #\newline)) ((title) (if n (substring words 0 n) words)) ((note) (if n (substring words (+ n 1) (string-length words)) "")))
         (in-transaction
          (lambda ()
            (feed! u repo 'code 9 (push-data repo [] c no-commit (string-trim (or (git-text directory "rev-parse" "--verify" "--quiet" "--end-of-options" ref) new))) 0 ref)
            (cond
-            ((not release) (insert! "release" 'repo_id (id-of repo) 'publisher_id (if author (id-of author) 0) 'tag_name name 'original_author "" 'original_author_id 0 'lower_tag_name (string-downcase name) 'target "" 'title title 'sha1 new 'num_commits count 'note note 'is_draft 0 'is_prerelease 0 'is_tag 1 'created_unix at))
+            ((not release) (tag-row! repo name author title new count note at))
             ((on? (hash-ref release 'is_tag)) (run! "UPDATE release SET sha1 = ?, created_unix = ?, num_commits = ?, title = ?, note = ? WHERE id = ?" new at count title note (id-of release)))
             (else (run! "UPDATE release SET sha1 = ?, created_unix = ?, num_commits = ?, is_draft = 0 WHERE id = ?" new at count (id-of release))))))))
      ((not new)
@@ -196,3 +200,19 @@
 
 (def (look-again!) (later (lambda () (for-each look-at-pull! (rows "SELECT * FROM pull_request WHERE status = 1 AND has_merged = 0")))))
 (follower (lambda (u repo before) (let (changes (ref-changes before (all-refs (repo-path repo)))) (when (pair? changes) (later (lambda () (pushed! u repo changes)))))))
+
+;;; Branches deleted a day ago or longer are forgotten: at the start, then once a day, as Forgejo's cron does
+
+(def (seconds-of duration default)           ; Go's text for a time, whole numbers only: 24h, 1h30m
+  (let loop ((rest duration) (sum 0))
+    (let (m (pregexp-match "^([0-9]+)([hms])(.*)$" rest))
+      (cond (m (loop (cadddr m) (+ sum (* (string->number (cadr m)) (cdr (assoc (caddr m) '(("h" . 3600) ("m" . 60) ("s" . 1))))))))
+            ((and (string=? rest "") (not (string=? duration ""))) sum)
+            (else default)))))
+(def (forget-old-branches!)
+  (run! "DELETE FROM branch WHERE is_deleted = 1 AND deleted_unix < ?" (- (now) (seconds-of (setting "cron.deleted_branches_cleanup.OLDER_THAN" "24h") 86400))))
+(def (start-forgetting!)
+  (when (setting-on? "cron.deleted_branches_cleanup.ENABLED" #t)
+    (let (try! (lambda () (with-catch (lambda (e) (log-line "error: old branches can't be forgotten: " (call-with-output-string (cut display-exception e <>)))) forget-old-branches!)))
+      (when (setting-on? "cron.deleted_branches_cleanup.RUN_AT_START" #t) (try!))
+      (spawn (lambda () (let loop () (thread-sleep! 86400) (try!) (loop)))))))

@@ -11,8 +11,9 @@
 (def more-environment (make-parameter []))   ; variables for the git commands started meanwhile
 (def (environment more)
   (append more (more-environment) ["PATH=/usr/local/bin:/usr/bin:/bin" "LANG=C.UTF-8" (string-append "HOME=" (getenv "FORGERBIL_GIT_HOME" "/tmp")) "GIT_CONFIG_NOSYSTEM=1" "GIT_TERMINAL_PROMPT=0"
-                 "GIT_CONFIG_COUNT=3" "GIT_CONFIG_KEY_0=safe.directory" "GIT_CONFIG_VALUE_0=*" "GIT_CONFIG_KEY_1=core.quotePath" "GIT_CONFIG_VALUE_1=false"
-                 "GIT_CONFIG_KEY_2=core.hooksPath" "GIT_CONFIG_VALUE_2=/dev/null"]))
+                 "GIT_CONFIG_COUNT=5" "GIT_CONFIG_KEY_0=safe.directory" "GIT_CONFIG_VALUE_0=*" "GIT_CONFIG_KEY_1=core.quotePath" "GIT_CONFIG_VALUE_1=false"
+                 "GIT_CONFIG_KEY_2=core.hooksPath" "GIT_CONFIG_VALUE_2=/dev/null"
+                 "GIT_CONFIG_KEY_3=core.logAllRefUpdates" "GIT_CONFIG_VALUE_3=true" "GIT_CONFIG_KEY_4=gc.reflogExpire" "GIT_CONFIG_VALUE_4=90"])) ; where branches were, for whoever has to get one back
 
 (def (drain (reader : Reader) each)
   (let (buffer (make-u8vector 65536))

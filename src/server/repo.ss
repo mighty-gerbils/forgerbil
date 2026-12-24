@@ -1,7 +1,7 @@
 ;;; repo.ss: a repository's code pages, and git over HTTP.
 (import :std/error :std/io :std/net/http/server :std/string/misc :std/encoding/zlib :std/crypto/digest :std/text/pregexp
         "../template/value" "settings" "locale" "helpers" "db" "model" "git" "web" "language" "markup" "odd" "protection" (only-in "api" git-caller git-allowed? call-user mode-by))
-(export raw-headers named-inline after-push follower with-repo assign-repo! reference-names no-such-page repo-page git-request define-repo-page! assign-ref! resolve ref-commit known-commit commit-object author first-line take lines-of raw-file without-git)
+(export proposals! can-propose? raw-headers named-inline after-push follower with-repo assign-repo! reference-names no-such-page repo-page git-request define-repo-page! assign-ref! resolve ref-commit known-commit commit-object author first-line take lines-of raw-file without-git)
 
 ;; the pages other modules serve below a repository: the first name after it => (rq repo o mode directory refs home rest)
 (def repo-pages (make-hash-table-string))
@@ -37,6 +37,7 @@
          (can-fork? (and u (or (not (memv (hash-ref u 'id) forked-by)) ; or into an organisation where they may make repositories
                                (ormap (lambda (r) (not (memv (hash-ref r 'org_id) forked-by)))
                                       (rows "SELECT DISTINCT team.org_id FROM team JOIN team_user ON team_user.team_id = team.id WHERE team_user.uid = ? AND (team.authorize = 4 OR team.can_create_org_repo = 1)" (hash-ref u 'id)))))))
+    (parents! rq repo o)
     (hash-put! (object-fields o) 'ComposeMetas (lambda _ (go-map 'names (reference-names repo u (repo-path repo)))))
     (for-each (lambda (t) (put! rq (string->symbol (string-append "UnitType" (symbol->string (car t)))) (cdr t))) unit-types)
     (put! rq 'ContextUser (field o 'Owner []) 'Username (hash-ref owner 'name) 'HasAccess #t 'Permission (permission-object mode units) 'RepoName (hash-ref repo 'name) 'IsEmptyRepo (on? (hash-ref repo 'is_empty))
@@ -53,6 +54,16 @@
         'RepoWatchSelection (watching (row "SELECT * FROM watch WHERE user_id = ? AND repo_id = ?" (hash-ref u 'id) id))))
     o))
 
+;; what it is a fork of, or made from, when who asks may see that; else it isn't said that it is one
+(def (parents! rq repo o)
+  (let ((put (cut hash-put! (object-fields o) <> <>)) (seen (lambda (k) (let* ((r (repo-by-id (or (hash-ref repo k) 0))) (owner (and r (user-by-id (hash-ref r 'owner_id))))) (and owner (at-least? (access-mode (rq-user rq) owner r) 1) (repo-object r owner (repo-units r)))))))
+    (when (on? (hash-ref repo 'is_fork)) (let (r (seen 'fork_id)) (if r (put 'BaseRepo r) (put 'IsFork #f))))
+    (when (on? (or (hash-ref repo 'template_id) 0)) (let (r (seen 'template_id)) (if r (put 'TemplateRepo (lambda _ r)) (put 'IsGenerated #f))))))
+;; where a pull request from a branch of it would go: to the repository it is a fork of, or into itself
+(def (proposals! rq repo o branch allowed?)
+  (let* ((base (hash-get (object-fields o) 'BaseRepo)) (out? (and base (field base 'AllowsPulls []) #t)) (to (if out? base o)) (sub (path-escape-segments branch)))
+    (put! rq 'CanCompareOrPull (and (field to 'AllowsPulls []) #t) 'BaseRepo to
+      'PullRequestCtx (new-object 'PullRequestContext 'Allowed allowed? 'SameRepo (not out?) 'BaseRepo to 'HeadInfoSubURL (if out? (string-append (path-escape (hash-ref repo 'owner_name)) ":" sub) sub)))))
 (def (watching w)
   (let (of (lambda (k) (and w (on? (hash-ref w k)))))
     (let ((issues (of 'watch_selection_issues)) (pulls (of 'watch_selection_pull_requests)) (releases (of 'watch_selection_releases)))
@@ -121,10 +132,11 @@
   (let* ((kind (symbol->string type)) (sub (string-append kind "/" (path-escape-segments name)))
          (branch-link (string-append (repo-link repo) "/src/" sub)) (path (joined names "/")) 
          (paths (let loop ((n 1)) (if (> n (length names)) [] (cons (joined (take names n) "/") (loop (+ n 1)))))))
+    (proposals! rq repo o (if (eq? type 'branch) name (field o 'DefaultBranch [])) (can-propose? rq repo mode))
     (put! rq 'RepositoryUploadEnabled #t 'Topics (repo-topics repo)
       'IsViewBranch (eq? type 'branch) 'IsViewTag (eq? type 'tag) 'IsViewCommit (eq? type 'commit) 'CanCreateBranch (and (>= (unit-mode mode 1) 2) (not (on? (hash-ref repo 'is_mirror))) (not (on? (hash-ref repo 'is_archived)))) 'BranchName (if (eq? type 'branch) name (field o 'DefaultBranch [])) 'RefName name 'TagName (if (eq? type 'tag) name "") 'BranchNameSubURL sub 'CommitID id 'TreePath path 'TreeNames names 'Paths paths
       'BranchLink branch-link 'TreeLink (if (null? names) branch-link (string-append branch-link "/" (path-escape-segments path))) 'CommitsCount (commit-count directory id) 'BranchesCount (length (ref-names refs "refs/heads/"))
-      'Branches (ref-names refs "refs/heads/") 'Tags (ref-names refs "refs/tags/") 'CanCompareOrPull (and (field o 'AllowsPulls []) #t) 'BaseRepo o 'PullRequestCtx (new-object 'PullRequestCtx 'Allowed (can-propose? rq repo mode) 'SameRepo #t 'BaseRepo o 'HeadInfoSubURL (path-escape-segments (if (eq? type 'branch) name (field o 'DefaultBranch [])))) 'CanEditReadmeFile (and (eq? type 'branch) (>= (unit-mode mode 1) 2) (field o 'CanEnableEditor []))
+      'Branches (ref-names refs "refs/heads/") 'Tags (ref-names refs "refs/tags/") 'CanEditReadmeFile (and (eq? type 'branch) (>= (unit-mode mode 1) 2) (field o 'CanEnableEditor []))
       'OpenWithEditorApps (map (lambda (a) (go-map 'DisplayName (car a) 'OpenURL (cadr a) 'IconHTML (svg (caddr a) 16 "tw-mr-2")))
                                '(("VS Code" "vscode://vscode.git/clone?url={url}" "gitea-open-with-vscode") ("VSCodium" "vscodium://vscode.git/clone?url={url}" "gitea-open-with-vscodium") ("Intellij IDEA" "jetbrains://idea/checkout/git?idea.required.plugins.id=Git4Idea&checkout.repo={url}" "gitea-open-with-jetbrains"))))))
 
@@ -141,7 +153,7 @@
 ;; who may write to the code, or has a fork of it, can propose a pull request
 (def (can-propose? rq repo mode)
   (or (>= (unit-mode mode 1) 2) (and (rq-user rq) (value "SELECT id FROM repository WHERE owner_id = ? AND fork_id = ? LIMIT 1" (hash-ref (rq-user rq) 'id) (hash-ref repo 'id)) #t)))
-(def (repo-topics repo) (map (cut hash-ref <> 'name) (rows "SELECT t.name AS name, t.id AS id FROM topic t JOIN repo_topic r ON r.topic_id = t.id WHERE r.repo_id = ? ORDER BY t.repo_count DESC, t.id" (hash-ref repo 'id))))
+(def (repo-topics repo) (map (cut hash-ref <> 'name) (rows "SELECT t.name AS name, t.id AS id FROM topic t JOIN repo_topic r ON r.topic_id = t.id WHERE r.repo_id = ? ORDER BY t.name" (hash-ref repo 'id))))
 
 (def (latest! rq directory id)
   (let (c (read-commit directory id))

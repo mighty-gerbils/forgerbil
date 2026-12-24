@@ -49,11 +49,11 @@
 ;;; Repositories
 
 (def (repo-rows c l) (map (lambda (r) (repo-json c r (mode-by c (user-by-id (hash-ref r 'owner_id)) r))) l))
-(def (found-repos c conditions order (wrap identity))
+(def (found-repos c conditions order (wrap identity) (as repo-rows))
   (let-values (((seen values*) (seen-condition c)))
     (let (all (every-of (cons (cons seen values*) conditions)))
       (let-values (((l total) (found-page c "repository" (car all) (cdr all) (string-append order ", repository.id"))))
-        (let (l (repo-rows c l)) (listed! c (wrap l) total))))))
+        (let (l (as c l)) (listed! c (wrap l) total))))))
 (def ways '(("alpha" "owner_name" "name") ("created" "created_unix") ("updated" "updated_unix") ("size" "size") ("git_size" "git_size") ("lfs_size" "lfs_size") ("id" "id") ("stars" "num_stars") ("forks" "num_forks")))
 (def (way name down?) (let (w (assoc name ways)) (and w (joined (map (lambda (k) (string-append "repository." k (if down? " DESC" ""))) (cdr w)) ", "))))
 (def flat-ways '(("newest" "created" . #t) ("oldest" "created" . #f) ("recentupdate" "updated" . #t) ("leastupdate" "updated" . #f) ("reversealphabetically" "alpha" . #t) ("alphabetically" "alpha" . #f) ("reversesize" "size" . #t) ("size" "size" . #f)
@@ -69,26 +69,26 @@
     (let* ((by (string-trim (asked c "order_by"))) (w (assoc by flat-ways)))
       (found-repos c [(theirs (row-id (call-user c)))]
         (cond ((member by '("" "name")) "repository.name") ((string=? by "id") "repository.id") (w (way (cadr w) (cddr w))) (else "repository.name"))))))
-(define-api! "GET" "repos/search" ["repository"]
-  (lambda (c)
-    (let* ((q (string-trim (asked c "q"))) (mode (asked c "mode")) (uid (asked-number c "uid")) (first (asked-number c "priority_owner_id")) (sort (asked c "sort")) (order (asked c "order")) (down? (string=? order "desc")) (topic? (asked? c "topic" #f))
-           (words (filter (lambda (w) (not (string=? w ""))) (string-split (string-downcase q) #\,))) (slash (string-split (string-downcase q) #\/)) (star (asked-number c "starredBy")) (team (asked-number c "team_id"))
-           (by-topic (lambda (w) (if topic? ["repository.id IN (SELECT rt.repo_id FROM repo_topic rt JOIN topic t ON t.id = rt.topic_id WHERE t.name = ?)" w] ["repository.id IN (SELECT rt.repo_id FROM repo_topic rt JOIN topic t ON t.id = rt.topic_id WHERE t.name LIKE ? ESCAPE '\\')" (like w)])))
-           (by-name (lambda (w) ["repository.lower_name LIKE ? ESCAPE '\\'" (like w)])) (by-text (lambda (w) ["lower(repository.description) LIKE ? ESCAPE '\\'" (like w)])) (either (lambda (l) (cons (joined (map (lambda (x) (string-append "(" (car x) ")")) l) " OR ") (apply append (map cdr l)))))
-           (by (if (string=? sort "") "repository.name" (or (way sort down?) (stop 422 (string-append "Invalid sort mode: \"" sort "\""))))))
-      (unless (member order '("" "asc" "desc")) (stop 422 (string-append "Invalid sort order: \"" order "\"")))
-      (unless (member mode '("" "source" "fork" "mirror" "collaborative")) (stop 422 (string-append "Invalid search mode: \"" mode "\"")))
-      (found-repos c
-        [(and (call-user c) (not (asked? c "private" #t)) ["repository.is_private = 0 AND repository.owner_id NOT IN (SELECT id FROM user WHERE visibility IN (1, 2))"])
-         (and (> uid 0) (let (whole (theirs uid)) (cond ((string=? mode "collaborative") ["repository.owner_id <> ? AND repository.id IN (SELECT repo_id FROM access WHERE user_id = ? AND mode > 0)" uid uid]) ((asked? c "exclusive" #f) ["repository.owner_id = ?" uid]) (else whole))))
-         (and (> uid 0) (or (not (call-user c)) (not (asked? c "private" #t)) (not (eq? (call-only c) 'all))) (shown-to-all uid))
-         (and (> star 0) ["repository.id IN (SELECT repo_id FROM star WHERE uid = ?)" star]) (and (> team 0) ["repository.id IN (SELECT repo_id FROM team_repo WHERE team_id = ?)" team])
-         (and (pair? words) (either (append (map by-topic words) (if topic? [] (append (map by-name words) (if (= (length slash) 2) [["lower(repository.owner_name) LIKE ? ESCAPE '\\' AND repository.lower_name LIKE ? ESCAPE '\\'" (like (car slash)) (like (cadr slash))]] [])
-                                                                                       (if (asked? c "includeDesc" #f) (map by-text words) []))))))
-         (cond ((string=? mode "source") ["repository.is_fork = 0 AND repository.is_mirror = 0"]) ((string=? mode "fork") ["repository.is_fork = 1"]) ((string=? mode "mirror") ["repository.is_mirror = 1"]) ((string=? mode "collaborative") ["repository.is_mirror = 0"]) (else #f))
-         (flag c "template" "repository.is_template") (flag c "archived" "repository.is_archived") (flag c "is_private" "repository.is_private")]
-        (if (> first 0) (string-append "CASE WHEN repository.owner_id = " (number->string first) " THEN 0 ELSE repository.owner_id END, " by) by)
-        (lambda (l) (vector "ok" #t "data" l))))))
+(define-api! "GET" "repos/search" ["repository"] (lambda (c) (search-repos c (cut stop 422 <>) repo-rows)))
+(def (search-repos c wrong as)              ; for the pages too (/repo/search), which say what is wrong otherwise and show less
+  (let* ((q (string-trim (asked c "q"))) (mode (asked c "mode")) (uid (asked-number c "uid")) (first (asked-number c "priority_owner_id")) (sort (asked c "sort")) (order (asked c "order")) (down? (string=? order "desc")) (topic? (asked? c "topic" #f))
+         (words (filter (lambda (w) (not (string=? w ""))) (string-split (string-downcase q) #\,))) (slash (string-split (string-downcase q) #\/)) (star (asked-number c "starredBy")) (team (asked-number c "team_id"))
+         (by-topic (lambda (w) (if topic? ["repository.id IN (SELECT rt.repo_id FROM repo_topic rt JOIN topic t ON t.id = rt.topic_id WHERE t.name = ?)" w] ["repository.id IN (SELECT rt.repo_id FROM repo_topic rt JOIN topic t ON t.id = rt.topic_id WHERE t.name LIKE ? ESCAPE '\\')" (like w)])))
+         (by-name (lambda (w) ["repository.lower_name LIKE ? ESCAPE '\\'" (like w)])) (by-text (lambda (w) ["lower(repository.description) LIKE ? ESCAPE '\\'" (like w)])) (either (lambda (l) (cons (joined (map (lambda (x) (string-append "(" (car x) ")")) l) " OR ") (apply append (map cdr l)))))
+         (by (if (string=? sort "") "repository.name" (or (way sort down?) (wrong (string-append "Invalid sort mode: \"" sort "\""))))))
+    (unless (member order '("" "asc" "desc")) (wrong (string-append "Invalid sort order: \"" order "\"")))
+    (unless (member mode '("" "source" "fork" "mirror" "collaborative")) (wrong (string-append "Invalid search mode: \"" mode "\"")))
+    (found-repos c
+      [(and (call-user c) (not (asked? c "private" #t)) ["repository.is_private = 0 AND repository.owner_id NOT IN (SELECT id FROM user WHERE visibility IN (1, 2))"])
+       (and (> uid 0) (let (whole (theirs uid)) (cond ((string=? mode "collaborative") ["repository.owner_id <> ? AND repository.id IN (SELECT repo_id FROM access WHERE user_id = ? AND mode > 0)" uid uid]) ((asked? c "exclusive" #f) ["repository.owner_id = ?" uid]) (else whole))))
+       (and (> uid 0) (or (not (call-user c)) (not (asked? c "private" #t)) (not (eq? (call-only c) 'all))) (shown-to-all uid))
+       (and (> star 0) ["repository.id IN (SELECT repo_id FROM star WHERE uid = ?)" star]) (and (> team 0) ["repository.id IN (SELECT repo_id FROM team_repo WHERE team_id = ?)" team])
+       (and (pair? words) (either (append (map by-topic words) (if topic? [] (append (map by-name words) (if (= (length slash) 2) [["lower(repository.owner_name) LIKE ? ESCAPE '\\' AND repository.lower_name LIKE ? ESCAPE '\\'" (like (car slash)) (like (cadr slash))]] [])
+                                                                                     (if (asked? c "includeDesc" #f) (map by-text words) []))))))
+       (cond ((string=? mode "source") ["repository.is_fork = 0 AND repository.is_mirror = 0"]) ((string=? mode "fork") ["repository.is_fork = 1"]) ((string=? mode "mirror") ["repository.is_mirror = 1"]) ((string=? mode "collaborative") ["repository.is_mirror = 0"]) (else #f))
+       (flag c "template" "repository.is_template") (flag c "archived" "repository.is_archived") (flag c "is_private" "repository.is_private")]
+      (if (> first 0) (string-append "CASE WHEN repository.owner_id = " (number->string first) " THEN 0 ELSE repository.owner_id END, " by) by)
+      (lambda (l) (vector "ok" #t "data" l)) as)))
 (define-api! "GET" "repositories/:" ["repository"]
   (lambda (c id)
     (signed! c)

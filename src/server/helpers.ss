@@ -1,7 +1,7 @@
 ;;; helpers.ss: the functions Forgejo's templates call (modules/templates/helper.go). One that isn't here yet raises
 ;;; "not ported" when a page calls it.
 (import :std/error :std/string/misc :std/text/pregexp "../template/value" "../template/render" "settings" "locale" "db")
-(export (rename: functions helper-functions) rfc3339 day-seconds ellipsis unported! define-helper! milliseconds since templates svg html-text path-escape path-escape-segments time-html moment-parts date-of no-time? split-all (struct-out moment) avatar-html current-seconds)
+(export describe (rename: functions helper-functions) rfc3339 day-seconds ellipsis unported! define-helper! milliseconds since templates svg html-text path-escape path-escape-segments time-html moment-parts date-of no-time? split-all (struct-out moment) avatar-html current-seconds)
 
 (def (html-text s) (safe-text ((lambda (v) (tr-html v)) s)))
 (def (tr-html s)
@@ -188,3 +188,6 @@
   (make-template-set
    (lambda (name) (let (path (string-append (assets) "/templates/" name ".tmpl")) (and (file-exists? path) (read-text path))))
    functions))
+
+;; how a repository's description becomes HTML: markup.ss puts it here, model.ss, which it needs, asks for it
+(def describe (vector (lambda (s) (html (html-text s)))))

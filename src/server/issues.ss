@@ -263,8 +263,7 @@
     (pull-context! rq repo o mode)
     (page rq 200 "repo/issue/list")))
 ;; may a pull request be opened from here (services/context/repo.go)
-(def (pull-context! rq repo o mode)
-  (put! rq 'CanCompareOrPull #t 'BaseRepo o 'PullRequestCtx (new-object 'PullRequestContext 'BaseRepo o 'SameRepo #t 'Allowed (and (rq-user rq) (can? mode repo 1 2)) 'HeadInfoSubURL (path-escape-segments (text (hash-ref repo 'default_branch))))))
+(def (pull-context! rq repo o mode) (proposals! rq repo o (text (hash-ref repo 'default_branch)) (can-propose? rq repo mode)))
 
 (def issue-pages (make-hash-table-string))  ; "new" … => a procedure as below; "" is one issue's page
 (def (define-issue-page! name handler) (hash-put! issue-pages name handler))
