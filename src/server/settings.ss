@@ -34,6 +34,15 @@
 (def (setting-on? name default)
   (let (v (hash-get ini name)) (if v (and (member (string-downcase v) '("true" "yes" "on" "1" "t" "y")) #t) default)))
 
+(def (first-setting names default) (or (ormap (lambda (n) (setting n #f)) names) default)) ; the first of several names that is there: a new one, then those it had before
+;; a password: in app.ini, or in a file that <name>_URI says ("file:/…"), as Forgejo's
+(def (secret-setting . names)
+  (let (uri (first-setting (map (cut string-append <> "_URI") names) ""))
+    (cond ((string=? uri "") (first-setting names "")) ((not (string-prefix? "file:" uri)) (error "a password's _URI has to be a file" (car names)))
+          (else (let (path (substring uri 5 (string-length uri))) (string-trim (call-with-input-file (if (string-prefix? "//" path) (substring path 2 (string-length path)) path) (lambda (in) (let (l (read-line in)) (if (string? l) l ""))))))))))
+
+(def (settings-under prefix) (filter-map (lambda (p) (and (string-prefix? prefix (car p)) (cons (substring (car p) (string-length prefix) (string-length (car p))) (cdr p)))) (hash->list ini))) ; => ((name . text) …)
+
 (def version "17.0.4+gitea-1.22.0")
 (def asset-version "17.0.4~gitea-1.22.0")
 (def (work-path) (setting "WORK_PATH" "/var/lib/gitea"))

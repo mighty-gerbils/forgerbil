@@ -1,8 +1,8 @@
 ;;; accounts.ss: what somebody can change about their own account, as rows: SSH keys, access tokens, the password, e-mail addresses,
 ;;; preferences (models/asymkey, models/auth/access_token.go, services/user). Callers know who asks and hold the transaction.
 ;;; What can't be done is raised as a `refusal`; its words are HTML, ready to be shown.
-(import :std/error :std/io :std/os/process :std/string/misc :std/text/pregexp :std/encoding/hex :std/encoding/base64 (only-in :std/crypto/random random-bytes) (only-in :std/crypto/digest sha256)
-        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "password" (only-in "web" good-key log-line) (only-in "orgs" refusal refusal? refusal-words make-refusal) (only-in "issue-write" insert! id-of))
+(import :std/error :std/io :std/os/process :std/string/misc :std/text/pregexp :std/encoding/hex :std/encoding/base64 (only-in :std/crypto/random random-bytes) (only-in :std/crypto/digest sha256 sha1)
+        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "password" "outside" "mail" (only-in "web" good-key log-line) (only-in "orgs" refusal refusal? refusal-words make-refusal) (only-in "issue-write" insert! id-of))
 (export #t)
 
 (def (words key . args) (safe-text (apply tr key args)))
@@ -141,8 +141,17 @@
     (when (< (u8vector-length (string->utf8 s)) least) (deny! "auth.password_too_short" least))
     (unless (andmap (lambda (k) (ormap (lambda (c) (string-index (cadr k) c)) (string->list s))) needed)
       (raise (make-refusal (string-append (words "form.password_complexity") "<ul>" (apply string-append (map (lambda (k) (string-append "<li>" (words (caddr k)) "</li>")) needed)) "</ul>"))))
-    ;; that asks haveibeenpwned.com, which isn't ported: it is said as when that can't be reached
-    (when (setting-on? "security.PASSWORD_CHECK_PWN" #f) (deny! "auth.password_pwned_err"))))
+    (when (setting-on? "security.PASSWORD_CHECK_PWN" #f)
+      (let (known? (with-catch (lambda (e) (log-line "error: whether a password is a known one can't be asked: " (call-with-output-string (cut display-exception e <>))) (deny! "auth.password_pwned_err")) (lambda () (stolen? s))))
+        (when known? (deny! "auth.password_pwned" "https://haveibeenpwned.com/Passwords"))))))
+;; the same as a value: what is wrong with it, or #f. It may ask another server, so never in a transaction
+(def (password-fault s) (with-catch (lambda (e) (if (refusal? e) (refusal-words e) (raise e))) (lambda () (check-new-password! s) #f)))
+;; haveibeenpwned.com is told the first five letters of the password's hash, never the password, and answers with all hashes it has that begin so
+(def pwned (getenv "FORGERBIL_PWNED" "https://api.pwnedpasswords.com/range/"))
+(def (stolen? s)
+  (let* ((hash (string-upcase (hex-encode (sha1 (string->utf8 s))))) (rest (substring hash 5 40)) (a (ask-outside (string-append pwned (substring hash 0 5)) headers: '(("User-Agent" . "Forgerbil") ("Add-Padding" . "true")))))
+    (unless (eqv? (car a) 200) (error "not an answer to go by" (car a)))
+    (ormap (lambda (line) (let (m (pregexp-match "^([0-9A-Fa-f]{35}):([0-9]+)\\s*$" line)) (and m (string=? (string-upcase (cadr m)) rest) (not (zero? (string->number (caddr m))))))) (string-split (cdr a) #\newline))))
 ;; the algorithm of app.ini when it is a pbkdf2, else Forgejo's usual one: it is kept with each password, so Forgejo reads it either way
 (def (new-algorithm)
   (let (s (setting "security.PASSWORD_HASH_ALGO" "pbkdf2_hi"))
@@ -168,7 +177,7 @@
   (let (domain (address? s))
     (unless (and domain (allowed-domain? domain)) (deny! "form.email_invalid"))
     (when (value "SELECT id FROM email_address WHERE lower_email = ?" (string-downcase s)) (deny! "form.email_been_used"))
-    (insert! "email_address" 'uid (id-of u) 'email s 'lower_email (string-downcase s) 'is_activated 1 'is_primary 0)))
+    (insert! "email_address" 'uid (id-of u) 'email s 'lower_email (string-downcase s) 'is_activated (if (mail-confirmed?) 0 1) 'is_primary 0)))
 (def (delete-email! e) (run! "DELETE FROM email_address WHERE id = ? AND is_primary = 0" (id-of e)))
 (def (make-primary! u e)
   (keep-for-reports! u)
@@ -204,3 +213,63 @@
 ;; the kinds of remarks in an issue's history that somebody doesn't want to see, by the names of the form
 (def remark-groups '(("reference" 3 4 5 6) ("label" 7) ("milestone" 8) ("assignee" 9) ("title" 10) ("branch" 11 25) ("time_tracking" 12 13 14 15 26) ("deadline" 16 17 18) ("dependency" 19 20) ("lock" 23 24) ("review_request" 27) ("pull_request_push" 29) ("project" 30 31) ("issue_ref" 33)))
 (def (hidden-remarks u) (let (s (value "SELECT setting_value FROM user_setting WHERE user_id = ? AND setting_key = 'issue.hidden_comment_types'" (id-of u))) (or (and s (pregexp-match "^[0-9]{1,30}$" s) (string->number s)) 0)))
+
+;;; A new account
+
+;; not for anybody: addresses of this server begin with them (models/user/user.go)
+(def reserved-names '("." ".." "-" ".well-known" "api" "metrics" "v2" "assets" "attachments" "avatar" "avatars" "repo-avatars" "captcha" "login" "org" "repo" "user" "admin" "explore" "issues" "pulls" "milestones" "notifications" "report_abuse"
+                      "favicon.ico" "manifest.json" "robots.txt" "sitemap.xml" "ssh_info" "swagger.v1.json" "ghost" "gitea-actions" "forgejo-actions" "actor"))
+(def (good-name? s) (and (pregexp-match (if (setting-on? "service.ALLOW_DOTS_IN_USERNAMES" #t) "^[0-9a-zA-Z][-._0-9a-zA-Z]*$" "^[0-9a-zA-Z][-_0-9a-zA-Z]*$") s) (not (pregexp-match "[-._][-._]|[-._]$" s))))
+(def (whole-name name) (let (prefix (setting "service.USERNAME_PREFIX" "")) (if (string-prefix? prefix name) name (string-append prefix name))))
+;; why somebody can't have this name and address, as [words mark-of-the-field], or #f
+(def (sign-up-fault name email)
+  (let* ((name (whole-name name)) (lower (string-downcase name)) (domain (address? email)) (days (or (string->number (setting "service.USERNAME_COOLDOWN_PERIOD" "0")) 0)) (was (and (> days 0) (value "SELECT created_unix FROM user_redirect WHERE lower_name = ?" lower))) (until (and was (+ was (* 86400 days)))))
+    (cond ((or (not (good-name? name)) (> (string-length name) 40)) [(words "user.form.name_chars_not_allowed" name) 'Err_UserName]) ((member lower reserved-names) [(words "user.form.name_reserved" lower) 'Err_UserName])
+          ((ormap (lambda (end) (and (string-suffix? end lower) end)) '(".keys" ".gpg" ".rss" ".atom" ".png")) => (lambda (end) [(words "user.form.name_pattern_not_allowed" (string-append "*" end)) 'Err_UserName]))
+          ((and until (> until (current-seconds))) [(words "form.username_claiming_cooldown" (mail-date until)) 'Err_UserName])
+          ((not (and domain (allowed-domain? domain))) [(words "form.email_invalid") 'Err_Email])
+          ((value "SELECT id FROM user WHERE lower_name = ?" lower) [(words "form.username_been_taken") 'Err_UserName])
+          ((or (value "SELECT id FROM email_address WHERE lower_email = ?" (string-downcase email)) (value "SELECT id FROM user WHERE lower(email) = ? LIMIT 1" (string-downcase email))) [(words "form.email_been_used") 'Err_Email])
+          (else #f))))
+(def (manual-confirm?) (and (not (setting-on? "service.REGISTER_EMAIL_CONFIRM" #f)) (setting-on? "service.REGISTER_MANUAL_CONFIRM" #f)))
+;; => its row. The very first account of a server is its administrator's
+(def (new-user! name email password)
+  (let* ((name (whole-name name)) (at (current-seconds)) (salt (hex-encode (random-bytes 16))) (algorithm (new-algorithm)) (on (lambda (key default) (if (setting-on? key default) 1 0))) (first? (not (value "SELECT id FROM user WHERE type = 0 LIMIT 1"))) (active (if (or first? (not (or (mail-confirmed?) (manual-confirm?)))) 1 0)))
+    (run! "DELETE FROM user_redirect WHERE lower_name = ?" (string-downcase name))
+    (let (id (insert! "user" 'lower_name (string-downcase name) 'name name 'full_name "" 'email email 'keep_email_private (on "service.DEFAULT_KEEP_EMAIL_PRIVATE" #f) 'email_notifications_preference (setting "admin.DEFAULT_EMAIL_NOTIFICATIONS" "enabled") 'passwd (password-hash password algorithm salt) 'passwd_hash_algo algorithm 'must_change_password 0
+                       'login_type 0 'login_source 0 'login_name "" 'type 0 'location "" 'website "" 'pronouns "" 'rands (hex-encode (random-bytes 16)) 'salt salt 'language "" 'description "" 'created_unix at 'updated_unix at 'last_login_unix (if first? at 0) 'last_repo_visibility 0 'max_repo_creation -1 'is_active active 'is_admin (if first? 1 0)
+                       'is_restricted (on "service.DEFAULT_USER_IS_RESTRICTED" #f) 'allow_git_hook 0 'allow_import_local 0 'allow_create_organization (if (setting-on? "admin.DISABLE_REGULAR_ORG_CREATION" #f) 0 (on "service.DEFAULT_ALLOW_CREATE_ORGANIZATION" #t)) 'prohibit_login 0 'avatar "" 'avatar_email email 'use_custom_avatar 0
+                       'num_followers 0 'num_following 0 'num_stars 0 'num_repos 0 'num_teams 0 'num_members 0 'visibility (usual-visibility) 'repo_admin_change_team_access 0 'diff_view_style "" 'theme (setting "ui.DEFAULT_THEME" "forgejo-auto") 'keep_activity_private 0 'keep_pronouns_private 0 'enable_repo_unit_hints 1))
+      (insert! "email_address" 'uid id 'email email 'lower_email (string-downcase email) 'is_activated active 'is_primary 1)
+      (user-by-id id))))
+(def (usual-visibility)
+  (let* ((allowed (visibilities)) (asked (assoc (string-downcase (setting "service.DEFAULT_USER_VISIBILITY" "")) '(("public" . 0) ("limited" . 1) ("private" . 2))))) (if (and asked (memv (cdr asked) allowed)) (cdr asked) (car allowed))))
+
+;;; What a mail's link is good for: "lookup:validator". The table keeps only the validator's hash; purpose: user_activation, password_reset, or email_activation:<address>
+
+(def (code-minutes) (or (string->number (setting "service.ACTIVE_CODE_LIVE_MINUTES" "180")) 180))
+(def (new-code! u purpose)
+  (let ((lookup (hex-encode (random-bytes 32))) (validator (random-bytes 32)))
+    (insert! "forgejo_auth_token" 'uid (id-of u) 'lookup_key lookup 'hashed_validator (hex-encode (sha256 validator)) 'purpose purpose 'expiry (+ (current-seconds) (* 60 (code-minutes))))
+    (string-append lookup ":" (hex-encode validator))))
+(def (code-row code purpose)                ; => its row, or #f: unknown, too old, or for something else
+  (let* ((m (pregexp-match "^([0-9a-f]{64}):([0-9a-f]{64})$" code)) (t (and m (row "SELECT * FROM forgejo_auth_token WHERE lookup_key = ? AND purpose = ?" (cadr m) purpose))))
+    (cond ((not t) #f) ((<= (hash-ref t 'expiry) (current-seconds)) (run! "DELETE FROM forgejo_auth_token WHERE id = ?" (id-of t)) #f)
+          ((same? (hash-ref t 'hashed_validator) (hex-encode (sha256 (hex-decode (caddr m))))) t) (else #f))))
+(def (forget-code! t) (run! "DELETE FROM forgejo_auth_token WHERE id = ?" (id-of t)))
+(def (activate-user! u)
+  (run! "UPDATE user SET is_active = 1, rands = ?, updated_unix = ? WHERE id = ?" (hex-encode (random-bytes 16)) (current-seconds) (id-of u))
+  (run! "UPDATE email_address SET is_activated = 1 WHERE uid = ? AND lower_email = ?" (id-of u) (string-downcase (hash-ref u 'email))))
+;; the address of an account that waits for its mail was wrong: another in its place; links sent to the old one count no more
+(def (replace-first-email! u s)
+  (add-email! u s)
+  (run! "UPDATE user SET email = ?, updated_unix = ? WHERE id = ?" s (current-seconds) (id-of u))
+  (run! "UPDATE email_address SET is_primary = (lower_email = ?) WHERE uid = ?" (string-downcase s) (id-of u))
+  (run! "DELETE FROM forgejo_auth_token WHERE uid = ?" (id-of u))
+  (run! "DELETE FROM email_address WHERE uid = ? AND is_primary = 0 AND lower_email = ?" (id-of u) (string-downcase (hash-ref u 'email))))
+
+;; The mails about an account that need a code
+(def (mail-code! u purpose template subject . more) (apply mail-user! u template (tr-text subject) 'Code (in-transaction (lambda () (new-code! u purpose))) more))
+(def (mail-activation! u) (mail-code! u "user_activation" "auth/activate" "mail.activate_account"))
+(def (mail-reset! u) (mail-code! u "password_reset" "auth/reset_passwd" "mail.reset_password"))
+(def (mail-confirmation! u email) (mail-code! u (string-append "email_activation:" email) "auth/activate_email" "mail.activate_email" 'Email email 'to email 'nameless #t))

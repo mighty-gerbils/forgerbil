@@ -56,7 +56,9 @@
 ;; who git over HTTP is for: the same names, passwords and tokens, but only as "Basic". => a call, or #f: nobody, or not right
 (def (git-caller rq)
   (let (h (string-trim (or (header rq "Authorization") "")))
-    (and (>= (string-length h) 6) (string=? (string-downcase (substring h 0 6)) "basic ") (let (c (by-basic rq h)) (and (call? c) c)))))
+    (and (>= (string-length h) 6) (string=? (string-downcase (substring h 0 6)) "basic ") (let (c (by-basic rq h)) (and (call? c) (not (barred? (call-user c))) c)))))
+;; a token's owner may have been shut out since
+(def (barred? u) (or (not (on? (hash-ref u 'is_active))) (on? (hash-ref u 'prohibit_login)) (on? (hash-ref u 'must_change_password)) (lacks-second-factor? u)))
 (def (git-allowed? c push?) (or (not (call-scope c)) (has-scope? (call-scope c) push? "repository")))
 
 ;; a scope we don't know counts for nothing at all, as in Forgejo

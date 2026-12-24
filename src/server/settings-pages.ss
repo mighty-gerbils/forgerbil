@@ -2,9 +2,9 @@
 ;;; a number in a form only finds what is theirs. What happens is in accounts.ss.
 ;;; Not here yet, so left out of the pages: renaming, pictures, GPG keys, OAuth2 applications, deleting an account.
 (import :std/error :std/net/http/server :std/string/misc :std/text/pregexp
-        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "page" "accounts" (only-in "issues" set-field!) (only-in "issue-write" id-of) (only-in "issue-sets" fault)
+        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "page" "accounts" "mail" (only-in "issues" set-field!) (only-in "issue-write" id-of) (only-in "issue-sets" fault)
         (only-in "issue-forms" go-to json-answer whole yes? longer? sign-in-first) (only-in "orgs" refusal? refusal-words unblock! leave!))
-(export settings-page leave-page)
+(export settings-page leave-page mail-password-changed!)
 (def (bad text) (make-answer 400 '(("Content-Type" . "text/plain; charset=utf-8") ("X-Content-Type-Options" . "nosniff")) (string->utf8 text)))
 
 (def base "/user/settings")
@@ -73,9 +73,13 @@
 
 ;;; Password and e-mail addresses
 
-(def (mail-confirmed?) (setting-on? "service.REGISTER_EMAIL_CONFIRM" #f)) ; then an address counts only once a mail to it was answered: that isn't ported
+;; mails that say something about an account: when one can't be written, what happened stays
+(def (told-by-mail! u thunk) (when (mail-on?) (with-catch (lambda (e) (log-line "error: no mail to " (hash-ref u 'name) ": " (call-with-output-string (cut display-exception e <>)))) thunk)))
+(def (mail-password-changed! u) (told-by-mail! u (lambda () (mail-user! u "auth/password_change" (tr-text "mail.password_change.subject")))))
+(def (mail-key u) (string-append "to " (hash-ref u 'lower_name)))
+(def (confirmation-sent! rq u email) (mail-confirmation! u email) (mail-limit! (mail-key u)) (told rq (link-to "account") "info" (words "settings.add_email_confirmation_sent" email (friendly-minutes (code-minutes)))))
 (def (account-page rq u)
-  (put! rq 'PageIsSettingsAccount #t 'Email (hash-ref u 'email) 'EnableNotifyMail (and (setting-on? "mailer.ENABLED" #f) (setting-on? "service.ENABLE_NOTIFY_MAIL" #f)) 'EmailNotificationsPreference (text (hash-ref u 'email_notifications_preference)) 'ActivationsPending #f 'CanAddEmails (not (mail-confirmed?))
+  (put! rq 'PageIsSettingsAccount #t 'Email (hash-ref u 'email) 'EnableNotifyMail (and (setting-on? "mailer.ENABLED" #f) (setting-on? "service.ENABLE_NOTIFY_MAIL" #f)) 'EmailNotificationsPreference (text (hash-ref u 'email_notifications_preference)) 'ActivationsPending (and (mail-limited? (mail-key u)) #t) 'CanAddEmails (not (and (mail-confirmed?) (mail-limited? (mail-key u))))
     'Emails (map (lambda (e) (new-object 'EmailAddress 'ID (id-of e) 'Email (hash-ref e 'email) 'IsPrimary (on? (hash-ref e 'is_primary)) 'IsActivated (on? (hash-ref e 'is_activated)) 'CanBePrimary (on? (hash-ref e 'is_activated)))) (emails-of u)))
   (page rq 200 "user/settings/account"))
 (define-page! "account" (lambda (rq u _) (put! rq 'Title (tr-text "settings.account")) (account-page rq u)))
@@ -89,8 +93,9 @@
        ((too-many-tries? name) (plain 429 "Too many wrong passwords. Try again in ten minutes.\n"))
        ((not (right-password? old u)) (wrong-try! name) (told rq at "error" (words "settings.password_incorrect")))
        ((not (string=? new (form-value f "retype"))) (told rq at "error" (words "form.password_not_match")))
-       ((try-to (lambda () (check-new-password! new) (set-password! u new) #f) values) => (cut told rq at "error" <>))
+       ((password-fault new) => (cut told rq at "error" <>))
        (else ; whoever else is signed in with the old one isn't any more (they stay so in Forgejo), and this session gets another name
+        (in-transaction (lambda () (set-password! u new))) (mail-password-changed! u)
         (end-other-sessions! (id-of u) #f) (set-cookie! rq (session-cookie) (new-session! (id-of u)) #f) (log-line "password changed: " name)
         (told rq at "success" (words "settings.change_password_success")))))))
 (define-post! "account/email"
@@ -99,15 +104,21 @@
       (put! rq 'Title (tr-text "settings"))
       (cond
        ((string=? what "PRIMARY")
-        (when (and e (on? (hash-ref e 'is_activated))) (in-transaction (lambda () (make-primary! u e))) (log-line "e-mail address changed: " (hash-ref u 'name))) (redirect at))
-       ((string=? what "SENDACTIVATION") (told rq at "error" "This server can't send mail yet."))
+        (when (and e (on? (hash-ref e 'is_activated))) (in-transaction (lambda () (make-primary! u e)))
+          (told-by-mail! u (lambda () (mail-user! u "auth/primary_mail_change" (tr-text "mail.primary_mail_change.subject") 'NewPrimaryMail (hash-ref e 'email) 'to (hash-ref u 'email)))) (log-line "e-mail address changed: " (hash-ref u 'name))) (redirect at))
+       ((string=? what "SENDACTIVATION")
+        (cond ((or (not (mail-on?)) (mail-limited? (mail-key u)) (not e) (on? (hash-ref e 'is_activated))) (redirect at))
+              ((on? (hash-ref e 'is_primary)) (mail-activation! u) (mail-limit! (mail-key u)) (told rq at "info" (words "settings.add_email_confirmation_sent" (hash-ref e 'email) (friendly-minutes (code-minutes)))))
+              (else (confirmation-sent! rq u (hash-ref e 'email)))))
        ((string=? what "NOTIFICATION")
         (let (which (form-value f "preference"))
           (if (member which '("enabled" "onmention" "disabled" "andyourown")) (begin (in-transaction (lambda () (change-user! u "email_notifications_preference" which))) (told rq at "success" (words "settings.email_preference_set_success"))) (bad "No such preference.\n"))))
        ((fault f (list (list "email" (tr-text "form.Email") 254))) => (lambda (why) (wrong! rq why 'Err_Email) (account-page rq u)))
        ((not (address? (form-value f "email"))) (wrong! rq (string-append (tr-text "form.Email") (tr-text "form.email_error")) 'Err_Email) (account-page rq u))
-       ((mail-confirmed?) (told rq at "error" "An address has to be confirmed by mail here, and this server can't send mail yet."))
-       (else (try-to (lambda () (add-email! u (form-value f "email")) (told rq at "success" (words "settings.add_email_success"))) (lambda (why) (wrong! rq why) (account-page rq u))))))))
+       ((and (mail-confirmed?) (mail-limited? (mail-key u))) (redirect at)) ; the page doesn't offer it then: one mail in three minutes
+       ((try-to (lambda () (add-email! u (form-value f "email")) #f) values) => (lambda (why) (wrong! rq why) (account-page rq u)))
+       ((mail-confirmed?) (confirmation-sent! rq u (form-value f "email")))
+       (else (told rq at "success" (words "settings.add_email_success")))))))
 (define-post! "account/email/delete"
   (lambda (rq u f)
     (let (e (own-email u (whole (form-value f "id"))))

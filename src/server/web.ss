@@ -55,14 +55,15 @@
 (def sessions (make-hash-table-string))
 (def session-lock (make-mutex 'sessions))
 (def (session-life) (string->number (setting "session.SESSION_LIFE_TIME" "86400")))
-(def (session-user token)
+;; => (values user why): why they may not go on as themselves yet, or #f: closed (to be activated, or shut out by an administrator), password (a new one has to be chosen)
+(def (session-holder token)
   (let (id (and token (with-lock session-lock
                         (lambda ()
                           (let (s (hash-get sessions token))
                             (cond ((not s) #f) ((> (- (current-seconds) (cdr s)) (session-life)) (hash-remove! sessions token) #f)
                                   (else (hash-put! sessions token (cons (car s) (current-seconds))) (car s))))))))
     (let (u (and id (user-by-id id)))
-      (and u (on? (hash-ref u 'is_active)) (not (on? (hash-ref u 'prohibit_login))) u))))
+      (values u (cond ((not u) #f) ((or (not (on? (hash-ref u 'is_active))) (on? (hash-ref u 'prohibit_login))) 'closed) ((on? (hash-ref u 'must_change_password)) 'password) (else #f))))))
 (def (new-session! id)
   (let (token (hex-encode (random-bytes 16)))
     (with-lock session-lock
@@ -93,13 +94,13 @@
                  (for-each (lambda (p) (when (>= (- now (cdr p)) 300) (hash-remove! good-ones (car p)))) (hash->list good-ones))
                  (when (< (hash-length good-ones) 1000) (hash-put! good-ones key now)) #t))))))
 
-;; a name and a password, or #f. A second factor isn't ported: such an account can't sign in here.
-(def (checked-user name password)
+;; a name and a password, or #f. A second factor isn't ported: such an account can't sign in here. any?: also who isn't active or may not sign in, for the page that tells them so
+(def (checked-user name password (any? #f))
   (let* ((u (if (string-index name #\@) (row "SELECT u.* FROM user u JOIN email_address e ON e.uid = u.id WHERE e.lower_email = ? AND e.is_activated = 1" (string-downcase name)) (user-by-name name))))
     (cond
      ((not (and u (eqv? (hash-ref u 'type) 0) (memv (hash-ref u 'login_type) '(0 1 #f)))) (password-matches? password "pbkdf2$320000$50" "" "00000000") #f)
      ((not (right-password? password u)) #f)
-     ((not (and (on? (hash-ref u 'is_active)) (not (on? (hash-ref u 'prohibit_login))))) #f)
+     ((and (not any?) (not (and (on? (hash-ref u 'is_active)) (not (on? (hash-ref u 'prohibit_login)))))) #f)
      (else u))))
 (def (lacks-second-factor? u)              ; where app.ini asks for one
   (let (needed (setting "security.GLOBAL_TWO_FACTOR_REQUIREMENT" "none")) (and (or (string=? needed "all") (and (string=? needed "admin") (on? (hash-ref u 'is_admin)))) (not (second-factor? u)))))
@@ -111,6 +112,8 @@
 (def (too-many-tries? name)
   (let (t (filter (lambda (at) (< (- (current-seconds) at) 600)) (hash-ref tries (string-downcase name) []))) (hash-put! tries (string-downcase name) t) (>= (length t) 10)))
 (def (wrong-try! name) (hash-update! tries (string-downcase name) (cut cons (current-seconds) <>) []))
+
+(def (registration-open?) (not (or (setting-on? "service.DISABLE_REGISTRATION" #f) (setting-on? "service.ALLOW_ONLY_EXTERNAL_REGISTRATION" #f))))
 
 ;;; Pages
 
@@ -129,7 +132,7 @@
 (def (prepare! rq)
   (let* ((u (rq-user rq)) (words (force time-words)) (page (go-map 'PLURAL_RULE_LANG 0 'PLURAL_RULE_FALLBACK 0 'PLURALSTRINGS_FALLBACK (go-map) 'PLURALSTRINGS_LANG (car words) 'DATETIMESTRINGS (cdr words))))
     (set! (rq-page-data rq) page)
-    (put! rq 'IsLandingPageOrganizations #f 'ShowRegistrationButton (setting-on? "service.SHOW_REGISTRATION_BUTTON" (not (setting-on? "service.DISABLE_REGISTRATION" #f))) 'ShowMilestonesDashboardPage #t
+    (put! rq 'IsLandingPageOrganizations #f 'ShowRegistrationButton (setting-on? "service.SHOW_REGISTRATION_BUTTON" (registration-open?)) 'ShowMilestonesDashboardPage #t
       'ShowFooterVersion (setting-on? "other.SHOW_FOOTER_VERSION" #t) 'DisableDownloadSourceArchives #f 'EnableSwagger (setting-on? "api.ENABLE_SWAGGER" #t) 'EnableOpenIDSignIn #f 'RunModeIsProd #t
       'PageStartTime (milliseconds) 'Context (new-object 'Context) 'CurrentURL (current-url rq) 'Link (link rq) 'PageData page 'DisableMigrations #f 'DisableStars #f 'DisableForks #f 'EnableActions #t 'EnableFederation #f
       'UnitWikiGlobalDisabled #f 'UnitIssuesGlobalDisabled #f 'UnitPullsGlobalDisabled #f 'UnitProjectsGlobalDisabled #f 'UnitActionsGlobalDisabled #f 'AllLangs all-languages
@@ -170,7 +173,7 @@
     (plain 404 "Not found.\n")))
 
 ;; only to a path of this site: "/x", never "//x" or "/\x"
-(def (own-path? s) (and (> (string-length s) 0) (char=? (string-ref s 0) #\/) (not (and (> (string-length s) 1) (memv (string-ref s 1) '(#\/ #\\)))) (not (string-index s #\newline)) (not (string-index s #\return))))
+(def (own-path? s) (and (> (string-length s) 0) (char=? (string-ref s 0) #\/) (not (and (> (string-length s) 1) (memv (string-ref s 1) '(#\/ #\\)))) (andmap (lambda (c) (char>? c #\space)) (string->list s)))) ; browsers leave out tabs: "/<tab>/evil" is another site
 
 ;; a form sent from another site (Forgejo looks at the same headers)
 (def (from-elsewhere? rq)

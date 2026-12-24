@@ -13,7 +13,7 @@
 
 | | |
 |---|---|
-| Accounts | signing in with a password, the dashboard, settings (profile, password, addresses, SSH keys, access tokens), rights by an organisation's teams |
+| Accounts | registering (with a mail to confirm, a captcha, allowed and blocked domains), signing in with a password, a forgotten password, the dashboard, settings (profile, password, addresses, SSH keys, access tokens), rights by an organisation's teams |
 | Code | browsing, raw files, history, commits and diffs, archives |
 | Git | clone, fetch and push over HTTP and SSH, deploy keys |
 | Issues | reading, writing, labels, milestones, assignees, reactions, pins, locks |
@@ -22,7 +22,7 @@
 | Releases | releases, tags, their files and feeds |
 | REST API | `/api/v1` for users, repositories, code, issues, pull requests, reviews, releases, notifications, organisations and teams, to read and to change |
 
-**Not there yet:** making accounts or repositories, administration pages, most settings of a repository (its branches and tags are there), organisation pages, two-factor sign-in, checking signatures (a branch that takes signed commits only takes none), commit statuses by the API, webhooks, Actions, packages, LFS, wikis, projects, code colours, languages other than English. An address it doesn't know is a 404, though Forgejo's pages link to it. [AGENTS.md](AGENTS.md) has the whole list, and every known difference from Forgejo.
+**Not there yet:** making repositories, mails about issues and pull requests, administration pages, most settings of a repository (its branches and tags are there), organisation pages, two-factor sign-in, checking signatures (a branch that takes signed commits only takes none), commit statuses by the API, webhooks, Actions, packages, LFS, wikis, projects, code colours, languages other than English. An address it doesn't know is a 404, though Forgejo's pages link to it. [AGENTS.md](AGENTS.md) has the whole list, and every known difference from Forgejo.
 
 ## Try it
 
@@ -111,6 +111,7 @@ For a Forgejo **installed without a container**, the same rules apply (tried the
 - every folder that `app.ini` names is mounted at the same path as outside, `-v /var/lib/forgejo:/var/lib/forgejo` for example, and `app.ini` itself with `:ro`;
 - `FORGERBIL_CONFIG` says where `app.ini` is;
 - a PostgreSQL that `app.ini` looks for at `localhost` is only found with `--network host` instead of `-p`; `-e FORGERBIL_LISTEN=inet4:127.0.0.1:3000` then keeps the pages behind the proxy;
+- the same goes for a mail server at `localhost` (`[mailer]`), and `PROTOCOL = sendmail` or `smtp+unix` doesn't work from the container: there is no sendmail in it;
 - the server runs as the user who owns the files: `--user UID:GID`, and with rootless podman `--userns keep-id:uid=UID,gid=GID`.
 
 Use the ports Forgejo had (the first number of each `-p`), and the proxy in front needs no change: addresses, links, access tokens, SSH keys and the host key stay the same, so git asks nobody anything. People sign in once more. Settings given to Forgejo as `FORGEJO__section__KEY` are in `app.ini` already; Forgerbil reads only that file.
@@ -134,7 +135,7 @@ If SSH keys were added or removed in between and Forgejo uses OpenSSH (its usual
 
 ### What git.cons.io still needs
 
-Its SSH server (Forgejo's built-in one, as user `gitea`) is the case that swaps without a change. Before the swap makes sense: two-factor sign-in, organisation pages, making accounts and repositories, e-mail and webhooks. Whether anything else is missing, `tools/swap-check.sh` on a copy of its database will tell.
+Its SSH server (Forgejo's built-in one, as user `gitea`) is the case that swaps without a change. Before the swap makes sense: two-factor sign-in, organisation pages, making repositories, mails about issues and webhooks. Whether anything else is missing, `tools/swap-check.sh` on a copy of its database will tell.
 
 ## Speed
 

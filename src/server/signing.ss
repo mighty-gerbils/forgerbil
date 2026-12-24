@@ -1,0 +1,179 @@
+;;; signing.ss: signing in and out, a new account, the mail that confirms it, and a forgotten password (routers/web/auth/auth.go, password.go).
+;;; Not here yet: a second factor (such an account can't sign in, nor choose a new password by mail), "remember me", other services' accounts.
+;;; Stricter than Forgejo: a forgotten password's form doesn't tell which addresses have an account, wrong passwords are counted at the confirmation
+;;; too, a link stays good until the new password is a right one, and a new password ends every session.
+(import :std/error :std/net/uri :std/string/misc
+        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "accounts" "mail" "captcha" (only-in "issue-write" id-of) (only-in "issue-sets" fault) (only-in "orgs" refusal? refusal-words) (only-in "settings-pages" mail-password-changed!))
+(export signing-names signing-page waiting-page)
+
+(def pages (hash ("login" (cons (lambda (rq) (login rq)) (lambda (rq) (login! rq)))) ("logout" (cons #f (lambda (rq) (logout! rq)))) ("sign_up" (cons (lambda (rq) (sign-up rq)) (lambda (rq) (sign-up! rq))))
+                 ("activate" (cons (lambda (rq) (activate rq)) (lambda (rq) (activate! rq)))) ("activate_email" (cons (lambda (rq) (confirm-email! rq)) (lambda (rq) (confirm-email! rq))))
+                 ("forgot_password" (cons (lambda (rq) (forgotten rq)) (lambda (rq) (forgotten! rq)))) ("recover_account" (cons (lambda (rq) (recover rq)) (lambda (rq) (recover! rq))))))
+(def signing-names (hash-keys pages))
+(def (signing-page rq name)
+  (let* ((p (hash-ref pages name)) (handler (cond ((member (rq-method rq) '("GET" "HEAD")) (car p)) ((equal? (rq-method rq) "POST") (cdr p)) (else #f)))) (if handler (handler rq) (not-found rq))))
+
+(def (wrong! rq words . marks) (put! rq 'Flash (flash 'ErrorMsg words) 'HasError #t) (for-each (cut put! rq <> #t) marks))
+(def (typed! rq f . names) (for-each (lambda (n) (put! rq (string->symbol n) (form-value f n))) names)) ; what somebody typed stays in the form
+(def (too-many) (plain 429 "Too many wrong passwords. Try again in ten minutes.\n"))
+
+;; where somebody wanted to go before they had to sign in
+(def (wanted! rq) (let (to (query rq "redirect_to")) (when (own-path? to) (set-cookie! rq "redirect_to" (uri-encode to) #f))))
+(def (on-way! rq)
+  (let (to (cookie rq "redirect_to")) (when to (set-cookie! rq "redirect_to" "" 0)) (let (to (and to (with-catch false (lambda () (uri-decode to))))) (redirect (if (and to (own-path? to)) to "/")))))
+;; a session for u: every way in ends here. A second factor can't be asked for yet, so whoever has one stays out
+(def (sign-in! rq u)
+  (if (second-factor? u) (plain 403 "This account needs a second factor, which this server can't ask for yet.\n")
+    (begin
+      (end-session! (rq-session rq)) (set-cookie! rq (session-cookie) (new-session! (id-of u)) #f)
+      (run! "UPDATE user SET last_login_unix = ? WHERE id = ?" (current-seconds) (id-of u))
+      (on-way! rq))))
+
+;;; In and out
+
+(def (inside?) (setting-on? "service.ENABLE_INTERNAL_SIGNIN" #t))
+(def (asks-at-login?) (setting-on? "service.REQUIRE_CAPTCHA_FOR_LOGIN" #f))
+(def (login-page rq status)
+  (put! rq 'Title (tr "sign_in") 'OAuth2Providers [] 'SignInLink "/user/login" 'PageIsSignIn #t 'PageIsLogin #t 'EnableInternalSignIn (inside?) 'DisablePassword (not (inside?)))
+  (when (asks-at-login?) (captcha-data! rq)) (page rq status "user/auth/signin"))
+(def (login rq) (wanted! rq) (if (rq-user rq) (on-way! rq) (login-page rq 200)))
+(def (login! rq)
+  (let* ((f (form rq)) (name (string-trim (form-value f "user_name"))) (password (form-value f "password")))
+    (def (again words . marks) (typed! rq f "user_name") (apply wrong! rq words marks) (login-page rq 200))
+    (cond
+     ((not (inside?)) (plain 403 "Signing in with a password is switched off here.\n")) ((too-many-tries? name) (too-many))
+     ((and (captcha-on?) (asks-at-login?) (not (captcha-right? f))) (again (tr "form.captcha_incorrect") 'Err_Captcha))
+     ((checked-user name password #t) => (lambda (u) (if (on? (hash-ref u 'prohibit_login)) (begin (end-session! (rq-session rq)) (shut-out rq)) (sign-in! rq u))))
+     (else (wrong-try! name) (again (tr "form.username_password_incorrect"))))))
+(def (logout! rq) (end-session! (rq-session rq)) (set-cookie! rq (session-cookie) "" 0) (redirect "/"))
+(def (shut-out rq) (put! rq 'Title (tr "auth.prohibit_login")) (page rq 200 "user/auth/prohibit_login"))
+
+;;; Somebody has a session, but may not go on: every address but a few of these pages leads here. why: closed or password
+
+(def (waiting-page rq u why)
+  (let* ((names (rq-path rq)) (here? (lambda l (member names l))))
+    (def (as-them) (set! (rq-user rq) u) (put! rq 'IsSigned #t 'SignedUserID (id-of u) 'SignedUser (user-object u))) ; for what the page says; nothing else is reached
+    (cond
+     ((eq? why 'password) (if (here? '("user" "settings" "change_password")) (begin (as-them) (choose-password rq u)) (begin (when (equal? (rq-method rq) "GET") (set-cookie! rq "redirect_to" (uri-encode (current-url rq)) #f)) (redirect "/user/settings/change_password"))))
+     ((on? (hash-ref u 'prohibit_login)) (as-them) (shut-out rq))
+     ((here? '("user" "activate") '("user" "activate_email") '("user" "forgot_password") '("user" "recover_account")) (as-them) (signing-page rq (cadr names)))
+     ((not (mail-confirmed?)) (as-them) (shut-out rq))
+     (else (as-them) (activate-page rq 'Title (tr "auth.active_your_account"))))))
+
+;; an administrator made the account, or wants another password
+(def (choose-password rq u)
+  (def (show) (put! rq 'Title (tr "auth.must_change_password") 'ChangePasscodeLink "/user/settings/change_password" 'HideNavbarLinks #t) (page rq 200 "user/auth/change_passwd"))
+  (if (not (equal? (rq-method rq) "POST")) (show)
+    (let* ((f (form rq)) (new (form-value f "password")))
+      (typed! rq f "password")
+      (cond
+       ((fault f (list (list "password" (tr-text "form.Password") 255))) => (lambda (why) (wrong! rq why 'Err_Password) (show)))
+       ((not (string=? new (form-value f "retype"))) (wrong! rq (tr "form.password_not_match") 'Err_Password) (show))
+       ((right-password? new u) (wrong! rq "The new password has to be another one than before." 'Err_Password) (show))
+       ((password-fault new) => (lambda (why) (wrong! rq why 'Err_Password) (show)))
+       (else
+        (in-transaction (lambda () (set-password! u new))) (mail-password-changed! u) (end-other-sessions! (id-of u) (rq-session rq)) (log-line "password changed: " (hash-ref u 'name))
+        (flash! rq "success" (words "settings.change_password_success")) (on-way! rq))))))
+
+;;; A new account
+
+(def (sign-up-page rq)
+  (put! rq 'Title (tr "sign_up") 'SignUpLink "/user/sign_up" 'OAuth2Providers [] 'PageIsSignUp #t 'UsernamePrefix (setting "service.USERNAME_PREFIX" ""))
+  (unless (registration-open?) (put! rq 'DisableRegistration #t 'DisableRegistrationReason (tr "auth.disable_register_prompt")))
+  (captcha-data! rq) (page rq 200 "user/auth/signup"))
+(def (sign-up rq) (wanted! rq) (if (rq-user rq) (on-way! rq) (sign-up-page rq)))
+(def (sign-up! rq)
+  (cond
+   ((rq-user rq) (redirect "/")) ((not (registration-open?)) (plain 403 "Nobody can register here.\n"))
+   (else
+    (let* ((f (form rq)) (of (cut form-value f <>)) (name (of "user_name")) (email (of "email")) (password (of "password")))
+      (def (again words . marks) (typed! rq f "user_name" "email" "password" "retype") (apply wrong! rq words marks) (sign-up-page rq))
+      (def (field-fault name key most (needed? #t)) (fault f (list (append (list name (tr-text key) most) (if needed? [] [#t])))))
+      (cond
+       ((field-fault "user_name" "form.UserName" 1000000) => (cut again <> 'Err_UserName))
+       ((not (good-name? name)) (again (string-append (tr-text "form.UserName") (tr-text (if (setting-on? "service.ALLOW_DOTS_IN_USERNAMES" #t) "form.username_error" "form.username_error_no_dots"))) 'Err_UserName))
+       ((field-fault "user_name" "form.UserName" 40) => (cut again <> 'Err_UserName)) ((field-fault "email" "form.Email" 254) => (cut again <> 'Err_Email)) ((field-fault "password" "form.Password" 255 #f) => (cut again <> 'Err_Password))
+       ((and (captcha-on?) (not (captcha-right? f))) (again (tr "form.captcha_incorrect") 'Err_Captcha))
+       ((not (address? email)) (again (tr "form.email_invalid"))) ((not (allowed-domain? (address? email))) (again (tr "auth.email_domain_blacklisted")))
+       ((not (string=? password (of "retype"))) (again (tr "form.password_not_match") 'Err_Password)) ((password-fault password) => (cut again <> 'Err_Password))
+       (else
+        (let (made (in-transaction (lambda () (or (sign-up-fault name email) (new-user! name email password)))))
+          (if (pair? made) (again (car made) (cadr made)) (begin (log-line "new account: " (hash-ref made 'name)) (welcome rq made))))))))))
+(def (welcome rq u)
+  (put! rq 'Title (tr "sign_up"))
+  (mail-new-user! u (rows "SELECT * FROM user WHERE type = 0 AND is_admin = 1 AND is_active = 1 ORDER BY id"))
+  (cond
+   ((on? (hash-ref u 'is_active)) (flash! rq "success" (words "auth.sign_up_successful")) (sign-in! rq u)) ((not (mail-confirmed?)) (activate-page rq 'ManualActivationOnly #t))
+   (else (mail-activation! u) (mail-limit! (mail-key u)) (activate-page rq 'IsSendRegisterMail #t 'Email (hash-ref u 'email) 'ActiveCodeLives (friendly-minutes (code-minutes))))))
+(def (mail-key u) (string-append "to " (hash-ref u 'lower_name)))
+
+;;; The link in the mail about it. Whoever opens it has to know the password as well
+
+(def (activate-page rq . what) (apply put! rq what) (page rq 200 "user/auth/activate"))
+(def (code-user code purpose) (let* ((t (code-row code purpose)) (u (and t (user-by-id (hash-ref t 'uid))))) (values u t)))
+(def (waits? u) (and u (not (on? (hash-ref u 'is_active))) (not (on? (hash-ref u 'prohibit_login)))))
+(def (activate rq)
+  (let ((code (query rq "code")) (u (rq-user rq)))
+    (if (string=? code "")
+      (cond
+       ((not (waits? u)) (not-found rq)) ((not (mail-confirmed?)) (activate-page rq 'IsActivatePage #t 'ServiceNotEnabled #t)) ((mail-limited? (mail-key u)) (activate-page rq 'IsActivatePage #t 'ResendLimited #t))
+       (else (mail-activation! u) (mail-limit! (mail-key u)) (activate-page rq 'IsActivatePage #t 'ActiveCodeLives (friendly-minutes (code-minutes)))))
+      (let-values (((u t) (code-user code "user_activation"))) (if u (activate-page rq 'Code code 'NeedsPassword #t) (activate-page rq 'IsCodeInvalid #t))))))
+(def (activate! rq)
+  (let* ((f (form rq)) (of (lambda (name) (let (s (form-value f name)) (if (string=? s "") (query rq name) s)))) (code (of "code")) (password (form-value f "password")) (email (form-value f "email")) (me (rq-user rq)))
+    (if (string=? code "")
+      (cond
+       ((not (waits? me)) (not-found rq)) ((or (string=? email "") (not (mail-confirmed?))) (redirect "/user/activate"))
+       ((mail-limited? (string-append "change " (mail-key me))) (redirect "/user/activate"))
+       ((with-catch (lambda (e) (if (refusal? e) (refusal-words e) (raise e))) (lambda () (in-transaction (lambda () (replace-first-email! me email) #f))))
+        => (lambda (why) (wrong! rq (tr "auth.change_unconfirmed_email_error" (html why))) (activate-page rq)))
+       (else (mail-limit! (string-append "change " (mail-key me))) (mail-limit! (mail-key me) #f) (redirect "/user/activate")))
+      (let-values (((u t) (code-user code "user_activation")))
+        (cond
+         ((not u) (activate-page rq 'IsCodeInvalid #t)) ((string=? password "") (activate-page rq 'Code code 'NeedsPassword #t)) ((too-many-tries? (hash-ref u 'name)) (too-many))
+         ((not (right-password? password u)) (wrong-try! (hash-ref u 'name)) (activate-page rq 'IsPasswordInvalid #t))
+         (else
+          (in-transaction (lambda () (forget-code! t) (activate-user! u))) (log-line "account activated: " (hash-ref u 'name))
+          (flash! rq "success" (words "auth.account_activated")) (sign-in! rq (user-by-id (id-of u)))))))))
+;; the link that confirms a further address
+(def (confirm-email! rq)
+  (let*-values (((email) (query rq "email")) ((u t) (code-user (query rq "code") (string-append "email_activation:" email))))
+    (when u
+      (in-transaction (lambda () (forget-code! t) (run! "UPDATE email_address SET is_activated = 1 WHERE uid = ? AND lower_email = ?" (id-of u) (string-downcase email)) (run! "UPDATE user SET updated_unix = ? WHERE id = ?" (current-seconds) (id-of u))))
+      (mail-limit! (mail-key u) #f) (flash! rq "success" (words "settings.add_email_success")))
+    (redirect "/user/settings/account")))
+
+;;; A forgotten password
+
+(def (forgotten-page rq . what) (put! rq 'Title (tr "auth.forgot_password_title")) (apply put! rq what) (page rq 200 "user/auth/forgot_passwd"))
+(def (forgotten rq) (if (mail-on?) (forgotten-page rq 'IsResetRequest #t 'Email (query rq "email")) (forgotten-page rq 'IsResetDisable #t)))
+(def (local? u) (or (memv (hash-ref u 'login_type) '(0 1 #f)) (and (eqv? (hash-ref u 'login_type) 6) (not (string=? (text (hash-ref u 'passwd)) "")))))
+(def (forgotten! rq)
+  (if (not (mail-on?)) (not-found rq)
+    (let* ((email (string-trim (form-value (form rq) "email"))) (key (string-append "reset " (string-downcase email))) (u (row "SELECT u.* FROM user u JOIN email_address e ON e.uid = u.id WHERE e.lower_email = ? AND u.type = 0" (string-downcase email))))
+      (cond
+       ((mail-limited? key) (forgotten-page rq 'ResendLimited #t 'Email email)) ; the same whether there is such an account or not
+       (else
+        (mail-limit! key)
+        (when (and u (local? u) (not (mail-limited? (mail-key u)))) (mail-reset! u) (mail-limit! (mail-key u)))
+        (forgotten-page rq 'IsResetSent #t 'IsResetRequest #t 'Email email 'ResetPwdCodeLives (friendly-minutes (code-minutes))))))))
+
+;; => (values user why-not): of the link; the words are HTML
+(def (recovering rq code)
+  (let-values (((u t) (code-user code "password_reset")))
+    (put! rq 'Title (tr "auth.reset_password") 'Code code 'IsResetForm #t) (when (rq-user rq) (put! rq 'user_signed_in #t))
+    (when u (put! rq 'user_email (hash-ref u 'email)))
+    (values u (cond ((not u) (words "auth.invalid_code_forgot_password" "/user/forgot_password")) ((not (local? u)) (words "auth.non_local_account"))
+                    ((second-factor? u) "This account has a second factor, which this server can't ask for yet: its password can't be changed by mail here.")
+                    ((and (rq-user rq) (not (eqv? (id-of u) (id-of (rq-user rq))))) (words "auth.reset_password_wrong_user" (hash-ref (rq-user rq) 'email) (hash-ref u 'email))) (else #f)))))
+(def (recover-page rq) (page rq 200 "user/auth/reset_passwd"))
+(def (recover rq) (let-values (((u why) (recovering rq (query rq "code")))) (when why (wrong! rq why)) (recover-page rq)))
+(def (recover! rq)
+  (let* ((f (form rq)) (code (let (s (form-value f "code")) (if (string=? s "") (query rq "code") s))) (new (form-value f "password")))
+    (let-values (((u why) (recovering rq code)))
+      (cond
+       (why (wrong! rq why) (put! rq 'IsResetForm #f) (recover-page rq))
+       ((or (fault f (list (list "password" (tr-text "form.Password") 255))) (password-fault new)) => (lambda (why) (wrong! rq why 'Err_Password) (recover-page rq)))
+       (else ; with the password go the code itself, "remember me" everywhere, and every session
+        (in-transaction (lambda () (set-password! u new))) (end-other-sessions! (id-of u) #f) (mail-password-changed! u) (log-line "password set anew by mail: " (hash-ref u 'name))
+        (sign-in! rq (user-by-id (id-of u))))))))

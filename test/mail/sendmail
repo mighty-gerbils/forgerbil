@@ -1,0 +1,3 @@
+#!/bin/sh
+# A sendmail that keeps what it is given: one file for each mail beside it, the program's arguments in the first line. For the tests.
+f=$(mktemp "$(dirname "$0")/mails/new-XXXXXX") && { printf '%s\n' "$*"; cat; } > "$f" && mv "$f" "$(dirname "$0")/mails/$(date +%s).$$"
