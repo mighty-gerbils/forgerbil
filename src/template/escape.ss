@@ -328,7 +328,7 @@
 (def (unescaped s)
   (let loop ((i 0) (out []))
     (let (amp (index-any s '(#\&) i))
-      (if (not amp) (apply string-append (reverse (cons (from s i) out)))
+      (if (not amp) (string-concatenate (reverse (cons (from s i) out)))
         (let* ((semi (index-any s '(#\;) amp)) (name (and semi (< (- semi amp) 10) (substring s (+ amp 1) semi)))
                (char (cond ((not name) #f)
                            ((assoc name '(("amp" . "&") ("lt" . "<") ("gt" . ">") ("quot" . "\"") ("apos" . "'") ("num" . "#") ("quest" . "?"))) => cdr)

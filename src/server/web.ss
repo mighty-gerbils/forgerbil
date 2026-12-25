@@ -1,5 +1,5 @@
 ;;; web.ss: a request, its session, and a page as an answer.
-(import :std/error :std/io :std/net/http/server :std/net/uri :std/net/address :std/string/misc :std/encoding/hex :std/encoding/base64 :std/encoding/json (only-in :std/crypto/random random-bytes) (only-in :std/crypto/digest sha256)
+(import "../text/lists" :std/error :std/io :std/net/http/server :std/net/uri :std/net/address :std/string/misc :std/encoding/hex :std/encoding/base64 :std/encoding/json (only-in :std/crypto/random random-bytes) (only-in :std/crypto/digest sha256)
         "../template/value" "../template/render" "settings" "locale" "helpers" "db" "model" "password" "multipart")
 (export #t)
 
@@ -24,7 +24,7 @@
   (using (req (rq-raw rq) : Request)
     (let loop ((chunks []) (size 0))
       (let* ((chunk (make-u8vector 65536)) (n (req.body.read chunk 0 65536 0)))
-        (cond ((zero? n) (apply u8vector-append (reverse chunks)))
+        (cond ((zero? n) (u8vector-concatenate (reverse chunks)))
               ((> (+ size n) limit) (raise (plain 413 "The request is too large.\n")))
               (else (loop (cons (subu8vector chunk 0 n) chunks) (+ size n))))))))
 ;; the fields of a form, however it was sent: name=value&…, in parts, or a JSON object. Files are left out, but for a picture
@@ -174,7 +174,7 @@
     (when (and s (not (string=? s "")))
       (set-cookie! rq "flash" "" 0)
       (unless (hash-get (rq-data rq) 'Flash)
-        (let (l (filter-map (lambda (p) (let (kind (assoc (car p) flash-kinds)) (and kind [(cdr kind) (or (cdr p) "")]))) (decoded-query s))) (when (pair? l) (put! rq 'Flash (apply flash (apply append l)))))))))
+        (let (l (filter-map (lambda (p) (let (kind (assoc (car p) flash-kinds)) (and kind [(cdr kind) (or (cdr p) "")]))) (decoded-query s))) (when (pair? l) (put! rq 'Flash (apply flash (append-all l)))))))))
 ;; the clock that somebody has running on an issue, for the top of every page
 (def (running-clock u)
   (let (w (row "SELECT s.created_unix, issue.\"index\" AS n, issue.is_pull, r.owner_name, r.name FROM stopwatch s JOIN issue ON issue.id = s.issue_id JOIN repository r ON r.id = issue.repo_id WHERE s.user_id = ? LIMIT 1" (hash-ref u 'id)))

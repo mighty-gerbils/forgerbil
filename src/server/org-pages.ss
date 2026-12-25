@@ -1,8 +1,8 @@
 ;;; org-pages.ss: organisations' own pages (routers/web/org, services/context/org.go): /<name>, /org/create, /org/<name>/members, teams,
 ;;; dashboard and settings. What happens is in orgs.ss. Who may is decided here, in `with-org`: a **security boundary**.
 ;;; Not here yet, so left out of the menu of settings: packages, Actions, storage.
-(import (only-in "action-settings" settings-of-actions make-actions-place) (only-in "packages" packages-on?) (only-in "package-rules" rules-page) (only-in "repositories" try-making) "invitations" (only-in "accounts" address?) (only-in "mail" mail-on?) :std/net/http/server :std/string/misc "../text/patterns" :std/crypto/digest
-        (only-in "pulls" ref-name?) "pictures" (only-in "people-changes" rename-account!) (only-in "oauth" oauth-on? apps-of app-object) (only-in "oauth-pages" apps-page! apps-post!) "../template/value" "settings" "locale" "helpers" "db" (only-in "quota" quota-on?) (only-in "storage-page" storage-overview!) "git" "model" "web" "page" "markup" (only-in "renderers" shown-as) "language" "activity" "orgs" (only-in "repo" text? lines-of) (only-in "accounts" words site? site-schemes)
+(import "../text/lists" (only-in "action-settings" settings-of-actions make-actions-place) (only-in "packages" packages-on?) (only-in "package-rules" rules-page) (only-in "repositories" try-making) "invitations" (only-in "accounts" address?) (only-in "mail" mail-on?) :std/net/http/server :std/string/misc "../text/patterns" :std/crypto/digest
+        (only-in "pulls" ref-name?) "pictures" (only-in "funding" put-funding!) (only-in "people-changes" rename-account!) (only-in "oauth" oauth-on? apps-of app-object) (only-in "oauth-pages" apps-page! apps-post!) "../template/value" "settings" "locale" "helpers" "db" (only-in "quota" quota-on?) (only-in "storage-page" storage-overview!) "git" "model" "web" "page" "markup" (only-in "renderers" shown-as) "language" "activity" "orgs" (only-in "repo" text? lines-of) (only-in "accounts" words site? site-schemes)
         (only-in "issues" set-field! label-object like unique append-map*) (only-in "issue-write" insert! id-of) (only-in "issue-forms" go-to json-answer whole yes? longer? sign-in-first) (only-in "issue-sets" fault colour-of change-label! delete-label! label-sets label-set)
         (only-in "settings-pages" try-to told sent-on wrong!) "hook-pages" (only-in "api" make-call found-page) (only-in "api-orgs" team-json) (only-in "api-objects" null))
 (export filters! list-params repos-found! usual-order orders order-asked show-profile! marked-text page-number size-of following?
@@ -131,6 +131,7 @@
   (let* ((repo (repo-by-name owner ".profile")))
     (when (and repo (not (on? (hash-ref repo 'is_fork))) (not (on? (hash-ref repo 'is_private))) (not (on? (hash-ref repo 'is_empty))) (can? (access-mode me owner repo) repo 1 1))
       (let* ((directory (repo-path repo)) (branch (text (hash-ref repo 'default_branch))) (id (and (ref-name? branch) (commit-id directory (string-append "refs/heads/" branch)))) (found (and id (profile-readme directory id))))
+        (put-funding! (lambda l (apply put! rq l)) repo (field (user-object owner) 'DisplayName []))
         (when found
           (let (bytes (blob directory (cdr found)))
             (when (and (text? bytes) (< (u8vector-length bytes) 1048576))
@@ -307,7 +308,7 @@
                      (cons type (cond ((not sent) 0) ((>= mode 3) most) (else (max 0 (min most (whole (or (cdr sent) "")))))))))
        unit-names))
 (def (least units)                          ; the least of what is given, without external trackers and wikis: MinUnitAccessMode
-  (let (l (filter-map (lambda (p) (and (> (cdr p) 0) (not (memv (car p) '(6 7))) (cdr p))) units)) (if (null? l) 0 (apply min l))))
+  (let (l (filter-map (lambda (p) (and (> (cdr p) 0) (not (memv (car p) '(6 7))) (cdr p))) units)) (if (null? l) 0 (least-of l))))
 (def (team-form rq o t get?)
   (assign-org! rq o)
   (put! rq 'Title (text (hash-ref (ctx-row o) 'full_name)) 'PageIsOrgTeams #t 'Units (units-shown) 'Team (if t (team-object t) no-team))

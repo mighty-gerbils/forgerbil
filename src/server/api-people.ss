@@ -1,7 +1,7 @@
 ;;; api-people.ss: the API's addresses for one's own account and what concerns people: addresses, settings, followers, access tokens,
 ;;; what happened (feeds, the heatmap), GPG keys to read (routers/api/v1/user). Who asks may see an account or not: `user-named`;
 ;;; what of a feed: the repositories of `seen-condition`, which knows the token, and people who don't hide what they do.
-(import :std/string/misc (only-in "oauth" oauth-on? app-by-id redirects good-redirect? new-app! change-app! new-secret! delete-app!) "../template/value" "settings" "locale" "helpers" "db" "model" (only-in "gpg-keys" add-gpg-key! verify-gpg-key! delete-gpg-key! gpg-key-by) (only-in "signatures" key-emails) "web" "api" "api-objects" "accounts" (only-in "activity" kind) (only-in "people-pages" from-follow)
+(import "../text/lists" :std/string/misc (only-in "oauth" oauth-on? app-by-id redirects good-redirect? new-app! change-app! new-secret! delete-app!) "../template/value" "settings" "locale" "helpers" "db" "model" (only-in "gpg-keys" add-gpg-key! verify-gpg-key! delete-gpg-key! gpg-key-by) (only-in "signatures" key-emails) "web" "api" "api-objects" "accounts" (only-in "activity" kind) (only-in "people-pages" from-follow)
         (only-in "api-read" ok id-of row-id listed! user-named) (only-in "orgs" refusal? refusal-words organization? member-of? follow! unfollow!) (only-in "api-orgs" enter-org!) (only-in "issue-view" issue-by-id)
         (only-in "settings-pages" themes))
 (export #t)
@@ -47,12 +47,12 @@
 (def setting-fields '(("full_name" "full_name" text) ("website" "website" text) ("description" "description" text) ("location" "location" text) ("pronouns" "pronouns" text) ("language" "language" text) ("theme" "theme" text) ("diff_view_style" "diff_view_style" text)
                       ("enable_repo_unit_hints" "enable_repo_unit_hints" yes) ("hide_email" "keep_email_private" yes) ("hide_pronouns" "keep_pronouns_private" yes) ("hide_activity" "keep_activity_private" yes)))
 (def (settings-json u)
-  (list->vector (apply append (map (lambda (f) (let (v (hash-ref u (string->symbol (cadr f)))) [(car f) (if (eq? (caddr f) 'yes) (flag? v) (text v))])) setting-fields))))
+  (list->vector (append-all (map (lambda (f) (let (v (hash-ref u (string->symbol (cadr f)))) [(car f) (if (eq? (caddr f) 'yes) (flag? v) (text v))])) setting-fields))))
 (define-own! "GET" "settings" (lambda (c) (ok (settings-json (call-user c)))))
 (define-own! "PATCH" "settings"
   (lambda (c)
     (let* ((given (body c (map (lambda (f) [(car f) (caddr f)]) setting-fields))) (u (call-user c)) (one! (lambda (name fits?) (let (s (given name)) (when (and s (not (string=? s "")) (not (fits? s))) (stop 422 (string-append "[" name "]: unknown"))))))
-           (columns (apply append (map (lambda (f) (let (v (given (car f) 'not)) (cond ((eq? v 'not) []) ((eq? (caddr f) 'yes) [(cadr f) (if v 1 0)]) (else [(cadr f) v])))) setting-fields))))
+           (columns (append-all (map (lambda (f) (let (v (given (car f) 'not)) (cond ((eq? v 'not) []) ((eq? (caddr f) 'yes) [(cadr f) (if v 1 0)]) (else [(cadr f) v])))) setting-fields))))
       (short*! given '("full_name" 100) '("website" 255) '("description" 255) '("location" 50) '("pronouns" 50))
       (let (s (given "website")) (when (and s (not (string=? s "")) (not (site? s))) (stop 422 "[Website]: Url")))
       (one! "language" (lambda (s) (ormap (lambda (l) (string=? (field l 'Lang []) s)) (all-languages)))) (one! "theme" (cut member <> (themes))) (one! "diff_view_style" (cut member <> '("unified" "split")))

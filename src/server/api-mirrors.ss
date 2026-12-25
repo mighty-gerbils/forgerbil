@@ -1,5 +1,5 @@
 ;;; api-mirrors.ss: the API's addresses for mirrors and for bringing repositories here (routers/api/v1/repo/mirror.go, migrate.go)
-(import (only-in "api-pulls" code) (only-in "api-write" nothing) (only-in "api-read" ok) :std/string/misc "../template/value" "settings" "helpers" "db" "model" "web" "orgs" "api" "api-objects" "repositories" (only-in "issue-write" id-of) (only-in "repo-changes" set-units!) (only-in "api-repos" name! size! made) (only-in "api-orgs" whole-token!) (only-in "api-repo-settings" define-admin! owner-only! mirror-times units-sent) "mirror-rows" "mirrors" (only-in "forges" kind-by-name))
+(import (only-in "lfs" lfs-on?) (only-in "lfs-away" check-endpoint!) (only-in "locale" tr-text) (only-in "api-pulls" code) (only-in "api-write" nothing) (only-in "api-read" ok) :std/string/misc "../template/value" "settings" "helpers" "db" "model" "web" "orgs" "api" "api-objects" "repositories" (only-in "issue-write" id-of) (only-in "repo-changes" set-units!) (only-in "api-repos" name! size! made) (only-in "api-orgs" whole-token!) (only-in "api-repo-settings" define-admin! owner-only! mirror-times units-sent) "mirror-rows" "mirrors" (only-in "forges" kind-by-name))
 (export set-mirror-times!)
 
 (def (on!) (unless (mirrors-on?) (stop 400 "Mirror feature is disabled")))
@@ -41,7 +41,7 @@
   (let (m (mirror-of repo))
     (if (not (and m (or (sent? "mirror_interval") (sent? "enable_prune")))) void
       (let* ((interval (if (sent? "mirror_interval") (or (interval-of (given "mirror_interval")) (stop 422 (string-append "invalid mirror interval: no time, or below minimum interval: " (go-duration (least-interval))))) (hash-ref m 'interval))) (prune? (if (sent? "enable_prune") (given "enable_prune") (on? (hash-ref m 'enable_prune)))))
-        (lambda () (set-mirror! repo #f (call-user c) interval prune?))))))
+        (lambda () (set-mirror! repo #f (call-user c) interval prune? 'same))))))
 
 ;;; Bringing one here: the answer comes when it is done
 
@@ -64,7 +64,7 @@
         (cond ((organization? owner) (unless (org-owner? (id-of me) (id-of owner)) (stop 403 "Given user is not owner of organization."))) ((not (eqv? (id-of me) (id-of owner))) (stop 403 "Given user is not an organization."))))
       (when (setting-on? "repository.DISABLE_MIGRATIONS" #f) (stop 403 "the site administrator has disabled migrations"))
       (when (and mirror? (new-pulls-off?)) (stop 403 "the site administrator has disabled the creation of new pull mirrors"))
-      (when (given "lfs" #f) (stop 501 "Files of LFS can't be brought along on this server yet."))
+      (when (and (given "lfs" #f) (lfs-on?)) (try-address (lambda () (check-endpoint! (of "lfs_endpoint") me)) (lambda (kind host) (stop 422 (tr-text "repo.migrate.invalid_lfs_endpoint")))))
       (when (and (member service '("onedev" "codebase" "pagure" "bitbucketdc")) (or (ormap (cut given <> #f) '("milestones" "labels" "issues" "pull_requests" "releases")))) (stop 501 "Issues, pull requests and releases of this service can't be brought along on this server: only the code and the wiki, as \"git\"."))
       (when (and mirror? (not (string=? (of "mirror_interval") "")) (not (interval-of (of "mirror_interval")))) (stop 422 (string-append "interval " (of "mirror_interval") " is set below Minimum Interval of " (go-duration (least-interval)))))
       (try-address

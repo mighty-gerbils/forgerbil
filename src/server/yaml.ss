@@ -5,7 +5,7 @@
 (export parse-yaml)
 
 (def (bad n) (raise (string-append "yaml: line " (number->string n) ": it can't be read")))
-(def (str . xs) (apply string-append xs))
+(def (str . xs) (string-concatenate xs))
 (def (from s n) (substring s n (string-length s)))
 (def (upto s n) (substring s 0 n))
 (def (starts? s p) (string-prefix? p s))
@@ -21,8 +21,8 @@
   (let loop ((l (string->list s)) (line []) (out []))
     (def (done) (let (line (if (and (pair? line) (char=? (car line) #\return)) (cdr line) line)) (list->string (reverse line))))
     (cond ((null? l) (reverse (if (null? line) out (cons (done) out)))) ((char=? (car l) #\newline) (loop (cdr l) [] (cons (done) out))) (else (loop (cdr l) (cons (car l) line) out)))))
-(def (join l sep) (if (null? l) "" (apply string-append (car l) (let loop ((l (cdr l))) (if (null? l) [] (cons* sep (car l) (loop (cdr l))))))))
-(def (replace-all s a b) (let loop ((i 0) (acc [])) (let (j (index-of s a i)) (if j (loop (+ j (string-length a)) (cons* b (substring s i j) acc)) (apply string-append (reverse (cons (from s i) acc)))))))
+(def (join l sep) (if (null? l) "" (string-concatenate (cons* (car l) (let loop ((l (cdr l))) (if (null? l) [] (cons* sep (car l) (loop (cdr l)))))))))
+(def (replace-all s a b) (let loop ((i 0) (acc [])) (let (j (index-of s a i)) (if j (loop (+ j (string-length a)) (cons* b (substring s i j) acc)) (string-concatenate (reverse (cons (from s i) acc)))))))
 
 ;; a line: (number indent text)
 (def (parse-yaml text)

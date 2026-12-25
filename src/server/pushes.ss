@@ -161,7 +161,7 @@
 (def (messages-of l)                        ; n, n paths, a kind, words; and again
   (let loop ((l l) (out []))
     (let (n (and (pair? l) (string->number (car l))))
-      (if (or (not n) (< (length* l (+ n 3)) (+ n 3))) (apply string-append (reverse out))
+      (if (or (not n) (< (length* l (+ n 3)) (+ n 3))) (string-concatenate (reverse out))
         (let (l (let skip ((l (cdr l)) (n n)) (if (zero? n) l (skip (cdr l) (- n 1))))) (loop (cddr l) (cons (cadr l) out)))))))
 
 ;; can it be merged? 0 conflict, 1 being looked at, 2 yes, 4 error, 5 nothing changes, 6 all of it is there already

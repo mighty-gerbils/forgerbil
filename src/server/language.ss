@@ -1,5 +1,5 @@
 ;;; language.ss: how much of a repository is in which language (models/repo/language_stats.go).
-(import (only-in "helpers" current-seconds) :std/error :std/io :std/string/misc "../template/value" "settings" "db" "git" "colours" "../highlight/linguist")
+(import "../text/lists" (only-in "helpers" current-seconds) :std/error :std/io :std/string/misc "../template/value" "settings" "db" "git" "colours" "../highlight/linguist")
 (export language-stats color count-languages!)
 
 ;; github/linguist's colours, by way of go-enry 2.9.6 (data/language-colors.tsv)
@@ -9,15 +9,15 @@
 
 ;; the five largest, in tenths of a percent that add up to a hundred, and the others together
 (def (language-stats id)
-  (let* ((l (map (lambda (r) (cons (hash-ref r 'language) (hash-ref r 'size))) (rows "SELECT language, size FROM language_stat WHERE repo_id = ? ORDER BY size DESC" id))) (total (apply + (map cdr l))))
+  (let* ((l (map (lambda (r) (cons (hash-ref r 'language) (hash-ref r 'size))) (rows "SELECT language, size FROM language_stat WHERE repo_id = ? ORDER BY size DESC" id))) (total (sum-of (map cdr l))))
     (if (zero? total) []
-      (let* ((shares (map (lambda (p) (cons (car p) (/ (* 1000 (cdr p)) total))) l)) (small? (lambda (p) (<= (cdr p) 1))) (kept (filter (lambda (p) (not (small? p))) shares)) (rest (apply + (map cdr (filter small? shares))))
+      (let* ((shares (map (lambda (p) (cons (car p) (/ (* 1000 (cdr p)) total))) l)) (small? (lambda (p) (<= (cdr p) 1))) (kept (filter (lambda (p) (not (small? p))) shares)) (rest (sum-of (map cdr (filter small? shares))))
              (all (rounded (if (> rest 0) (append kept [(cons "other" rest)]) kept))) (named (filter (lambda (p) (not (equal? (car p) "other"))) all)) (top (first named 5))
-             (other (apply + (map cdr (filter (lambda (p) (not (memq p top))) all)))))
+             (other (sum-of (map cdr (filter (lambda (p) (not (memq p top))) all)))))
         (map (lambda (p) (new-object 'LanguageStat 'Language (car p) 'Percentage (/ (exact->inexact (cdr p)) 10.) 'Color (color (car p)))) (if (> other 0) (append top [(cons "other" other)]) top))))))
 (def (first l n) (if (or (zero? n) (null? l)) [] (cons (car l) (first (cdr l) (- n 1)))))
 (def (rounded shares)                       ; the largest remainders get what the whole numbers leave
-  (let* ((whole (map (lambda (p) (floor (cdr p))) shares)) (left (- 1000 (apply + whole))) (order (list-sort > (map (lambda (p w) (- (cdr p) w)) shares whole))) (least (if (and (> left 0) (<= left (length order))) (list-ref order (- left 1)) 2)))
+  (let* ((whole (map (lambda (p) (floor (cdr p))) shares)) (left (- 1000 (sum-of whole))) (order (list-sort > (map (lambda (p w) (- (cdr p) w)) shares whole))) (least (if (and (> left 0) (<= left (length order))) (list-ref order (- left 1)) 2)))
     (let loop ((s shares) (w whole) (left left) (out []))
       (if (null? s) (reverse out)
         (let (up? (and (> left 0) (>= (- (cdar s) (car w)) least))) (loop (cdr s) (cdr w) (if up? (- left 1) left) (cons (cons (caar s) (if up? (+ 1 (car w)) (car w))) out)))))))
@@ -79,7 +79,7 @@
               (def (line!) (let loop ((l [])) (let (b (byte!)) (if (or (not b) (= b 10)) (list->string (reverse l)) (loop (cons (integer->char b) l))))))
               (def (take! n keep)              ; n bytes, of which so many are kept
                 (let loop ((n n) (keep keep) (parts []))
-                  (if (or (zero? n) (and (= from to) (not (more!)))) (apply u8vector-append (reverse parts))
+                  (if (or (zero? n) (and (= from to) (not (more!)))) (u8vector-concatenate (reverse parts))
                     (let* ((k (min n (- to from))) (part (min k keep)) (p (subu8vector buffer from (+ from part)))) (set! from (+ from k)) (loop (- n k) (- keep part) (cons p parts))))))
               (let loop ((l small))
                 (when (pair? l)

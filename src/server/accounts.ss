@@ -1,7 +1,7 @@
 ;;; accounts.ss: what somebody can change about their own account, as rows: SSH keys, access tokens, the password, e-mail addresses,
 ;;; preferences (models/asymkey, models/auth/access_token.go, services/user). Callers know who asks and hold the transaction.
 ;;; What can't be done is raised as a `refusal`; its words are HTML, ready to be shown.
-(import :std/error :std/io :std/os/process :std/string/misc "../text/patterns" :std/encoding/hex :std/encoding/base64 (only-in :std/net/uri uri-encode uri-decode) (only-in :std/crypto/random random-bytes) (only-in :std/crypto/digest sha256 sha1)
+(import "../text/lists" :std/error :std/io :std/os/process :std/string/misc "../text/patterns" :std/encoding/hex :std/encoding/base64 (only-in :std/net/uri uri-encode uri-decode) (only-in :std/crypto/random random-bytes) (only-in :std/crypto/digest sha256 sha1)
         "../template/value" "settings" "locale" "helpers" "db" "git" "model" "password" "reports" "outside" "mail" (only-in "web" good-key log-line cookie set-cookie! new-session! session-cookie) (only-in "orgs" draw-picture! refusal refusal? refusal-words make-refusal) (only-in "issue-write" insert! id-of))
 (export #t)
 
@@ -50,7 +50,7 @@
     (let*-values (((lines) (map (lambda (l) (if (string-suffix? "\r" l) (substring l 0 (- (string-length l) 1)) l)) (string-split s #\newline)))
                   ((type data comment)
                    (if (string-prefix? "---- BEGIN SSH2 PUBLIC KEY ----" s) (values "" (ssh2-data lines) "")
-                     (let* ((line (apply string-append lines)) (i (string-index line #\space)) (rest (if i (substring line (+ i 1) (string-length line)) "")) (j (string-index rest #\space)))
+                     (let* ((line (string-concatenate lines)) (i (string-index line #\space)) (rest (if i (substring line (+ i 1) (string-length line)) "")) (j (string-index rest #\space)))
                        (cond ((not i) (values "" line "")) (j (values (substring line 0 i) (substring rest 0 j) (string-trim (substring rest (+ j 1) (string-length rest))))) (else (values (substring line 0 i) rest "")))))))
       (let* ((bytes (or (key-data data) (wrong "this isn't the data of a key"))) (fields (or (key-fields bytes) (wrong "the data of the key isn't whole"))) (own (if (pair? fields) (utf8 (car fields)) "")) (type (if (string=? type "") own type)))
         (unless (string=? type own) (wrong (string-append "key type and content does not match: " type " - " own)))
@@ -140,7 +140,7 @@
   (let ((least (or (string->number (setting "security.MIN_PASSWORD_LENGTH" "8")) 8)) (needed (letters-needed)))
     (when (< (u8vector-length (string->utf8 s)) least) (deny! "auth.password_too_short" least))
     (unless (andmap (lambda (k) (ormap (lambda (c) (string-index (cadr k) c)) (string->list s))) needed)
-      (raise (make-refusal (string-append (words "form.password_complexity") "<ul>" (apply string-append (map (lambda (k) (string-append "<li>" (words (caddr k)) "</li>")) needed)) "</ul>"))))
+      (raise (make-refusal (string-append (words "form.password_complexity") "<ul>" (string-concatenate (map (lambda (k) (string-append "<li>" (words (caddr k)) "</li>")) needed)) "</ul>"))))
     (when (setting-on? "security.PASSWORD_CHECK_PWN" #f)
       (let (known? (with-catch (lambda (e) (log-line "error: whether a password is a known one can't be asked: " (call-with-output-string (cut display-exception e <>))) (deny! "auth.password_pwned_err")) (lambda () (stolen? s))))
         (when known? (deny! "auth.password_pwned" "https://haveibeenpwned.com/Passwords"))))))
@@ -165,12 +165,12 @@
 
 (def (emails-of u) (rows "SELECT * FROM email_address WHERE uid = ? ORDER BY id" (id-of u)))
 (def (own-email u id) (row "SELECT * FROM email_address WHERE id = ? AND uid = ?" id (id-of u)))
-(def (glob->regexp g) (string-append "^" (apply string-append (map (lambda (c) (case c ((#\*) ".*") ((#\?) ".") (else (if (or (char-alphabetic? c) (char-numeric? c) (char=? c #\-)) (string c) (string #\\ c))))) (string->list g))) "$"))
+(def (glob->regexp g) (string-append "^" (string-concatenate (map (lambda (c) (case c ((#\*) ".*") ((#\?) ".") (else (if (or (char-alphabetic? c) (char-numeric? c) (char=? c #\-)) (string c) (string #\\ c))))) (string->list g))) "$"))
 (def (address? s)                           ; plainer than what mail allows: no quotes, comments or names
   (let (m (rx-find "^([a-zA-Z0-9!#$%&'*+/=?^_`{|}~][a-zA-Z0-9!#$%&'*+/=?^_`{|}~-]*(?:\\.[a-zA-Z0-9!#$%&'*+/=?^_`{|}~-]+)*)@([a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?)$" s))
     (and m (not (text-at (caddr m) "..")) (caddr m))))
 (def (allowed-domain? domain)
-  (let* ((among (lambda (names) (filter (lambda (g) (not (string=? g ""))) (apply append (map (cut listed <> "") names))))) (yes (among '("service.EMAIL_DOMAIN_ALLOWLIST" "service.EMAIL_DOMAIN_WHITELIST"))) (no (among '("service.EMAIL_DOMAIN_BLOCKLIST"))) (domain (string-downcase domain))
+  (let* ((among (lambda (names) (filter (lambda (g) (not (string=? g ""))) (append-all (map (cut listed <> "") names))))) (yes (among '("service.EMAIL_DOMAIN_ALLOWLIST" "service.EMAIL_DOMAIN_WHITELIST"))) (no (among '("service.EMAIL_DOMAIN_BLOCKLIST"))) (domain (string-downcase domain))
          (in? (lambda (l) (ormap (lambda (g) (and (rx-find (glob->regexp g) domain) #t)) l))))
     (if (pair? yes) (in? yes) (not (in? no)))))
 (def (add-email! u s)

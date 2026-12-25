@@ -1,6 +1,6 @@
 ;;; quota.ss: how much somebody's things may take up (models/quota): what is used, the rules, groups of them, and whether there is room for more.
 ;;; [quota] ENABLED switches it on. What stores something asks `enough-room!` before it does; main.ss and api.ss answer what that raises.
-(import :std/string/misc "../text/patterns" :std/encoding/json "../template/value" "settings" "helpers" "db" (only-in "model" text))
+(import "../text/lists" :std/string/misc "../text/patterns" :std/encoding/json "../template/value" "settings" "helpers" "db" (only-in "model" text))
 (export #t)
 
 (defstruct over-quota (id name))            ; whose room is used up
@@ -43,7 +43,7 @@
       (filter values (map (lambda (s) (group-named (string-trim s))) (string-split (setting "quota.DEFAULT_GROUPS" "") #\,))))))
 (def (usual-limit) (bytes-setting (setting "quota.default.TOTAL" "-1")))
 
-(def (rule-sum r used) (apply + (map (lambda (n) (vector-ref used n)) (quota-rule-subjects r))))
+(def (rule-sum r used) (sum-of (map (lambda (n) (vector-ref used n)) (quota-rule-subjects r))))
 (def (rule-fits? r used) (or (= (quota-rule-limit r) -1) (<= (rule-sum r used) (quota-rule-limit r))))
 ;; => none (the rule isn't about it), yes or no: a rule about the whole is one about its parts
 (def (rule-says r used n)

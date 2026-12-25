@@ -8,7 +8,7 @@
 (def never "0001-01-01T00:00:00Z")          ; Go's time that isn't set
 (def (time-of n) (rfc3339 (or n 0)))
 (def (time-or-null n) (if (no-time? n) null (rfc3339 n)))
-(def (outer path) (string-append (app-url) (substring path 1 (string-length path))))
+(def outer outside-link)
 (def (repo-page-url repo) (outer (repo-link repo)))
 (def (repo-api-url repo) (string-append (app-url) "api/v1/repos" (repo-link repo)))
 (def (number v) (or v 0))

@@ -1,10 +1,10 @@
 ;;; jobs.ss: a workflow's text into its jobs (act's jobparser): matrices spread out, reusable workflows (`uses:`) put in place, and each job as a workflow of
 ;;; its own, which is what a runner is given. What can't be known before other jobs are done is marked, and read again then.
 ;;; Each reusable workflow has a namespace: a job of another one is written `__namespace.<namespace>.<job>`.
-(import :std/string/misc "../text/patterns" (only-in :std/crypto/digest sha256) (only-in :std/encoding/hex hex-encode) "yaml-tree" "expressions")
+(import "../text/lists" :std/string/misc "../text/patterns" (only-in :std/crypto/digest sha256) (only-in :std/encoding/hex hex-encode) "yaml-tree" "expressions")
 (export #t)
 
-(def (not-a-workflow . words) (raise (make-yaml-error (apply string-append words))))
+(def (not-a-workflow . words) (raise (make-yaml-error (string-concatenate words))))
 (def (table-of . l) (let (t (make-hash-table-string)) (let loop ((l l)) (when (pair? l) (hash-put! t (car l) (cadr l)) (loop (cddr l)))) t))
 (def (node->table n) (if (map? n) (node->value n) (make-hash-table-string)))
 (def (text-table n)                         ; a map of texts
@@ -167,7 +167,7 @@
                  (unmatched (filter (lambda (i) (and (known? i) (let (l (filter (cut agree? <> i (cut member <> keys)) made)) (for-each (lambda (t) (for-each (lambda (k) (hash-put! t k (hash-ref i k))) (hash-keys i))) l) (null? l)))) included)))
             (list-sort (lambda (x y) (string<? (matrix-name x) (matrix-name y))) (append made extra unmatched)))))))
 (def (true _) #t)
-(def (append-map proc l) (apply append (map proc l)))
+(def (append-map proc l) (append-all (map proc l)))
 (def (same-value? a b)
   (cond ((and (hash-table? a) (hash-table? b)) (and (= (hash-length a) (hash-length b)) (andmap (lambda (k) (and (hash-key? b k) (same-value? (hash-ref a k) (hash-ref b k)))) (hash-keys a))))
         ((and (pair? a) (pair? b)) (and (same-value? (car a) (car b)) (same-value? (cdr a) (cdr b)))) (else (equal? a b))))
@@ -387,7 +387,7 @@
                                    (let loop ((l (node-value v)) (i 0))
                                      (if (null? l) []
                                          (let (n (car l))
-                                           (def (at . rest) (apply string-append "key \"" k "\"[" (number->string i) "]" rest))
+                                           (def (at . rest) (string-concatenate (cons* "key \"" k "\"[" (number->string i) "]" rest)))
                                            (unless (map? n) (not-a-workflow (at " had unexpected type " (kind n) "; a map with a key \"cron\" was expected")))
                                            (for-each (lambda (p) (let ((kk (node-value (car p))) (s (node-string (cdr p))))
                                                                    (unless (member kk '("cron" "timezone")) (not-a-workflow (at " had unexpected key \"" kk "\"; one of [\"cron\" \"timezone\"] was expected")))

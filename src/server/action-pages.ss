@@ -1,7 +1,7 @@
 ;;; action-pages.ss: /<owner>/<name>/actions: the list of runs, one run with its jobs, logs and artifacts, and the buttons there
 ;;; (routers/web/repo/actions). A SECURITY BOUNDARY: who may look is asked by `repo-page` and here (unit 10); what changes something
 ;;; asks for the right to write Actions, and switching workflows or deleting runs for an administrator of the repository.
-(import :std/io :std/net/http/server :std/string/misc "../text/patterns"
+(import "../text/lists" :std/io :std/net/http/server :std/string/misc "../text/patterns"
         "../template/value" "settings" "locale" "helpers" "db" "git" "model" "web" "page" (except-in "repo" status-object) (only-in "markup" markdown->html make-links make-names) (only-in "issue-write" id-of now) (only-in "issues" user-or-ghost issue-link)
         (only-in "issue-forms" define-form! define-open-form! define-long-action! json-answer json-error go-to whole yes?) (only-in "settings-pages" told) (only-in "code-pages" ago workflow-badge) (only-in "pulls" on-pull-page!) (only-in "action-settings" status-words status-object)
         "action-logs" "action-runs" (except-in "action-events" text-at first-line) (only-in "action-tasks" steps-of task-by-id runner-by-id delete-run! alive) (only-in "runner-api" give-artifact in-folder)
@@ -38,14 +38,18 @@
 
 (def (online-labels repo)
   (let (l (rows (string-append "SELECT agent_labels FROM action_runner WHERE (repo_id = ? OR owner_id = ? OR (repo_id = 0 AND owner_id = 0)) AND last_online > ? AND " alive) (id-of repo) (hash-ref repo 'owner_id) (- (now) 60)))
-    (apply append (map (lambda (r) (json-list (hash-ref r 'agent_labels))) l))))
+    (append-all (map (lambda (r) (json-list (hash-ref r 'agent_labels))) l))))
+(def (workflow-fault path s)               ; above the file itself
+  (and (rx-find "^\\.(?:forgejo|gitea|github)/workflows.*\\.ya?ml$" path)
+       (with-catch (lambda (e) (if (yaml-error? e) [(tr "actions.runs.invalid_workflow_helper" (yaml-error-words e))] (raise e))) (lambda () (workflow-events (read-workflow s) cron-wrong) #f))))
+(file-faults (cons workflow-fault (file-faults)))
 (def (what-is-wrong w labels)               ; => words, or "", and the tree if there is one
   (with-catch
    (lambda (e) (if (yaml-error? e) (values (tr-text "actions.runs.invalid_workflow_helper" (yaml-error-words e)) #f) (raise e)))
    (lambda ()
      (let* ((events (workflow-events (read-workflow (workflow-text w)) cron-wrong)) (tree (read-workflow (workflow-text w))) (n (node-at tree "jobs")) (jobs (if (and n (eq? (node-kind n) 'map)) (map cdr (node-value n)) [])))
        (values (cond ((null? jobs) (tr-text "actions.runs.no_job")) ((andmap (lambda (j) (pair? (job-needs j))) jobs) (tr-text "actions.runs.no_job_without_needs"))
-                     ((find (lambda (l) (not (or (string-contains l "${{") (member l labels)))) (apply append (map job-labels jobs))) => (lambda (l) (tr-text "actions.runs.no_matching_online_runner.helper" l))) (else ""))
+                     ((find (lambda (l) (not (or (string-contains l "${{") (member l labels)))) (append-all (map job-labels jobs))) => (lambda (l) (tr-text "actions.runs.no_matching_online_runner.helper" l))) (else ""))
                tree)))))
 (def (dispatch-object p)
   (let* ((n (cdr p)) (of (cut input-field n <>)) (options (and (eq? (node-kind n) 'map) (node-at n "options"))))
@@ -132,7 +136,7 @@
         [(step first (if (over? status) status 6) (of 'started) (of 'stopped) 0 length*) (step last* (if (over? status) (case status ((1) 1) ((4) 4) (else 3)) 5) (of 'stopped) (of 'stopped) length* 0)]
         (let* ((begun (find (lambda (s) (or (ran? s) (eqv? (hash-ref s 'status) 6))) l)) (back (reverse l)) (ran (find ran? back)) (done (find (lambda (s) (over? (hash-ref s 'status))) back))
                (before (if begun (step first 1 (of 'started) (hash-ref begun 'started) 0 (or (hash-ref begun 'log_index) 0)) (step first status (of 'started) (of 'stopped) 0 length*)))
-               (index (apply + (hash-ref before 'log_length) (map (lambda (s) (or (hash-ref s 'log_length) 0)) l))) (ran (or ran before)) (begun-after? (or (eqv? (hash-ref ran 'status) 2) (and done (eq? done (car back)))))
+               (index (+ (hash-ref before 'log_length) (sum-of (map (lambda (s) (or (hash-ref s 'log_length) 0)) l)))) (ran (or ran before)) (begun-after? (or (eqv? (hash-ref ran 'status) 2) (and done (eq? done (car back)))))
                (after (if begun-after? (step last* 6 (hash-ref ran 'stopped) 0 index (- length* index)) (step last* 5 0 0 0 0))))
           (when (over? status) (hash-put! after 'status status) (hash-put! after 'stopped (of 'stopped)))
           (append [before] l [after])))))

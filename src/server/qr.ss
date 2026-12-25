@@ -1,4 +1,5 @@
 ;;; qr.ss: bytes as a QR code (ISO/IEC 18004), in the smallest of its 40 sizes that holds them.
+(import "../text/lists")
 (export qr-code)
 
 (def levels '((L 1) (M 0) (Q 3) (H 2)))     ; how much may be spoilt: 7, 15, 25, 30 %; the number a code names it by
@@ -49,7 +50,7 @@
 (def (mixed data level version)
   (let* ((count (of blocks level version)) (more (of correction level version)) (all (room version)) (short-ones (- count (remainder all count))) (short (- (quotient all count) more)) (by (divisor more))
          (parts (let loop ((i 0) (at 0) (out [])) (if (= i count) (reverse out) (let (to (+ at short (if (< i short-ones) 0 1))) (loop (+ i 1) to (cons (subu8vector data at to) out))))))
-         (ends (map (cut remainder-of <> by) parts)) (across (lambda (l n) (apply append (map (lambda (i) (filter-map (lambda (b) (and (< i (u8vector-length b)) (u8vector-ref b i))) l)) (iota n))))))
+         (ends (map (cut remainder-of <> by) parts)) (across (lambda (l n) (append-all (map (lambda (i) (filter-map (lambda (b) (and (< i (u8vector-length b)) (u8vector-ref b i))) l)) (iota n))))))
     (list->u8vector (append (across parts (+ short 1)) (across ends more)))))
 
 ;;; The square: cells are 1 for dark; fixed: what isn't data

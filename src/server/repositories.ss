@@ -2,8 +2,8 @@
 ;;; init.go, generate.go, fork.go, modules/repository/create.go). git's part is made in a folder aside, before the database is asked:
 ;;; a big fork must not hold its lock. Then, in one transaction, the rows are written and the folder takes its place.
 ;;; Callers check who may; the limits, the names and what is there already are looked at here.
-(import (only-in "lfs" copy-lfs!) :std/string/misc "../text/patterns" :std/encoding/hex (only-in :std/crypto/random random-bytes) (only-in :std/crypto/digest sha256)
-        "../template/value" "settings" "locale" "helpers" "db" (only-in "quota" enough-room!) "events" "git" "model" "web" "repo" "glob" "expand" "sealed" "factors" "issues" "issue-write" "issue-sets" (only-in "pulls" branch-commit ref-name?) "pushes" "merges" "code-write" "orgs")
+(import "../text/lists" (only-in "lfs" copy-lfs!) :std/string/misc "../text/patterns" :std/encoding/hex (only-in :std/crypto/random random-bytes) (only-in :std/crypto/digest sha256)
+        "../template/value" "settings" "locale" "helpers" "db" (only-in "quota" enough-room!) "events" "git" "model" "web" "repo" "glob" "expand" "sealed" "factors" "issues" "issue-write" "issue-sets" (only-in "pulls" branch-commit ref-name?) "pushes" "merges" "will-sign" (only-in "signatures" trust-model) "code-write" "orgs")
 (export #t)
 
 ;; why one can't be made. kind: limit exists files reserved pattern chars option hooks forked template; what: the name or number meant
@@ -11,7 +11,7 @@
 (def (fault! kind what) (raise (make-fault-of-repo kind what)))
 (def (try-making thunk otherwise) (let (r (with-catch (lambda (e) (if (fault-of-repo? e) e (raise e))) thunk)) (if (fault-of-repo? r) (otherwise (fault-of-repo-kind r) (fault-of-repo-what r)) r)))
 
-(def (string-append* l) (apply string-append l))
+(def (string-append* l) (string-concatenate l))
 ;;; Names and limits
 
 (def (number-setting name default) (let (n (string->number (setting name ""))) (if (exact-integer? n) n default)))
@@ -39,7 +39,7 @@
 (def kept-options (make-hash-table-string))
 (def (option-names kind)                    ; read once
   (or (hash-get kept-options kind)
-      (let (l (unique (list-sort string<? (apply append (map (lambda (folder) (filter (lambda (n) (file? (string-append folder "/" n))) (folder-names folder))) (option-folders kind)))))) (hash-put! kept-options kind l) l)))
+      (let (l (unique (list-sort string<? (append-all (map (lambda (folder) (filter (lambda (n) (file? (string-append folder "/" n))) (folder-names folder))) (option-folders kind)))))) (hash-put! kept-options kind l) l)))
 (def (file? path) (let (i (with-catch false (lambda () (file-info path)))) (and i (eq? (file-info-type i) 'regular))))
 (def (option-text kind name)
   (unless (member name (option-names kind)) (fault! 'option name))
@@ -91,12 +91,12 @@
 (def (shown? private? owner) (and (not private?) (eqv? (or (hash-ref owner 'visibility) 0) 0)))
 
 ;; the first commit: lines for update-index, over a tree or none
-(def (first-commit! path tree lines author committer branch)
+(def (first-commit! doer model path tree lines author branch) ; model: the number of the trust it will have
   (let* ((tree (with-index path (lambda (git)
                                   (when tree (surely! (git ["read-tree" tree] "") "read a tree"))
                                   (unless (null? lines) (unless (git ["update-index" "--add" "--replace" "-z" "--index-info"] (string-append* lines)) (fault! 'template "its files can't be kept by these names")))
                                   (string-trim (surely! (git ["write-tree"] "") "write a tree")))))
-         (id (commit! path tree [] "Initial commit" author committer)))
+         (id (signed-as (signs-first? doer) (trust-model (hash (trust_model model))) author (lambda (by) (commit! path tree [] "Initial commit" author by)))))
     (surely! (git-text path "update-ref" (string-append "refs/heads/" branch) id) "make a branch")))
 (def (file-line path name mode bytes)
   (string-append mode " " (string-trim (surely! (git-fed path ["hash-object" "-w" "--stdin"] bytes []) "keep a file")) "\t" name "\x0;"))
@@ -151,7 +151,7 @@
    (apply rows (string-append "SELECT * FROM webhook WHERE " condition " ORDER BY id") values*)))
 
 ;; the rows and the folder together, or neither. write: (lambda () …) => the new row. => the row, as it is afterwards
-(def (put-in-place! doer owner name aside write)
+(def (put-in-place! doer owner name aside write (new? #t)) ; new?: is it told in the feeds
   (let ((place (folder-of owner name)) (moved? #f) (size (folder-size aside)))
     (let (repo (with-catch
                 (lambda (e) (when moved? (with-catch (lambda (_) (log-line "error: a folder without its repository was left: " place)) (lambda () (remove-folder! place)))) (raise e))
@@ -160,7 +160,7 @@
                    (lambda ()
                      (let (repo (write))
                        (run! "UPDATE repository SET size = ? + coalesce(lfs_size, 0), git_size = ? WHERE id = ?" size size (id-of repo))
-                       (feed! doer repo 'code 1 "" 0)
+                       (when new? (feed! doer repo 'code 1 "" 0))
                        (let (folder (path-directory place)) (unless (file-exists? folder) (create-directory folder)))
                        (rename-file aside place) (set! moved? #t)
                        repo))))))
@@ -185,7 +185,7 @@
                 (readme (readme-text (if (string=? (of "readme") "") "Default" (of "readme")) (list (cons "Name" name) (cons "Description" (of "description")) (cons "CloneURL.SSH" (ssh-link row)) (cons "CloneURL.HTTPS" https) (cons "OwnerName" (hash-ref owner 'name)))))
                 (ignored (string-append* (map (lambda (n) (string-append "# ---> " n "\n" (option-text "gitignore" n) "\n")) (if (string=? (of "gitignores") "") [] (string-split (of "gitignores") #\,)))))
                 (license (if (string=? (of "license") "") "" (license-text (of "license") (hash-ref owner 'name) (cdr who) name))) (line (lambda (file s) (if (string=? s "") [] [(file-line aside file "100644" (string->utf8 s))]))))
-           (first-commit! aside #f (append [(file-line aside "README.md" "100644" (string->utf8 readme))] (line ".gitignore" ignored) (line "LICENSE" license)) (identity doer) (identity doer) branch)))
+           (first-commit! doer (trust-number (of "trust")) aside #f (append [(file-line aside "README.md" "100644" (string->utf8 readme))] (line ".gitignore" ignored) (line "LICENSE" license)) (identity doer) branch)))
        (finish-folder! aside (shown? private? owner))
        (let (repo (put-in-place! doer owner name aside
                     (lambda ()
@@ -216,7 +216,7 @@
        (new-folder! aside (if (string=? format "") "sha1" format) branch)
        (when start                          ; the template's objects are lent while the commit is made, then those it needs are copied
          (parameterize ((more-environment (cons (string-append "GIT_ALTERNATE_OBJECT_DIRECTORIES=" (absolute directory) "/objects") (more-environment))))
-           (first-commit! aside (commit-tree (read-commit directory start)) (template-lines aside directory start (template-words owner name (of "description") template)) (identity owner) (identity owner) branch)
+           (first-commit! owner (or (hash-ref template 'trust_model) 0) aside (commit-tree (read-commit directory start)) (template-lines aside directory start (template-words owner name (of "description") template)) (identity owner) branch)
            (surely! (git-text aside "repack" "-a" "-d" "-q") "copy the template's files")))
        (finish-folder! aside (shown? private? owner))
        (let (repo (put-in-place! doer owner name aside

@@ -154,7 +154,7 @@
 (define-look! "runs"
   (lambda (c)
     (let* ((statuses (statuses-asked c)) (events (filter (lambda (s) (not (string=? s ""))) (all-asked c "event"))) (n (asked-number c "run_number")) (same (filter-map (lambda (p) (let (s (asked c (car p))) (and (not (string=? s "")) (cons (cdr p) s)))) '(("head_sha" . "commit_sha") ("ref" . "ref") ("workflow_id" . "workflow_id")))))
-      (let-values (((l total) (found-page c "action_run" (apply string-append "repo_id = ?" (one-of "status" statuses) (one-of "event" events) (if (> n 0) " AND \"index\" = ?" "") (map (lambda (p) (string-append " AND " (car p) " = ?")) same))
+      (let-values (((l total) (found-page c "action_run" (string-concatenate (cons* "repo_id = ?" (one-of "status" statuses) (one-of "event" events) (if (> n 0) " AND \"index\" = ?" "") (map (lambda (p) (string-append " AND " (car p) " = ?")) same)))
                                 (append [(row-id (call-repo c))] statuses events (if (> n 0) [n] []) (map cdr same)) "id DESC")))
         (ok (vector "workflow_runs" (map (cut run-json c <> (call-repo c)) l) "total_count" total))))))
 (define-look! "runs/:" (lambda (c id) (ok (run-json c (the-run c id) (call-repo c)))))

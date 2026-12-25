@@ -3,7 +3,7 @@
 ;;; algorithm of our own key, whatever it says itself.
 (import :std/ffi :std/crypto/hmac (only-in :std/crypto/digest sha256) (only-in :std/crypto/random random-bytes) :std/encoding/base64 :std/encoding/json :std/string/misc
         "../template/value" (only-in "helpers" current-seconds) (only-in "password" same?) (only-in "sealed" signature-right? der der-number) (only-in "webauthn" url-base64 url-bytes))
-(export bcrypt bcrypt-right? algorithms symmetric? new-private-key make-key signer-algorithm signer-id key->jwk sign-token read-token)
+(export signer-public public-parts der-inside der-after der-number-at sign-bytes sign-digest bcrypt bcrypt-right? algorithms symmetric? new-private-key make-key signer-algorithm signer-id key->jwk sign-token read-token)
 (C-ffi-macrology)
 (C-include "<openssl/evp.h>")
 (C-include "<openssl/pem.h>")
@@ -28,10 +28,15 @@ static EVP_PKEY *fg_key (const unsigned char *pem, int size) { BIO *b = BIO_new_
 static int fg_public (const unsigned char *pem, int pem_size, unsigned char *out, int size)
 { EVP_PKEY *key = fg_key (pem, pem_size); int n = key ? i2d_PUBKEY (key, NULL) : -1; unsigned char *p = out; if (n > 0 && n <= size) n = i2d_PUBKEY (key, &p); else n = -1; EVP_PKEY_free (key); ERR_clear_error (); return n; }
 static int fg_sign (const unsigned char *pem, int pem_size, int hash, const unsigned char *data, int size, unsigned char *out, int out_size)
-{ int n = -1; size_t have = out_size; const EVP_MD *md = hash == 256 ? EVP_sha256 () : hash == 384 ? EVP_sha384 () : hash == 512 ? EVP_sha512 () : NULL;
+{ int n = -1; size_t have = out_size; const EVP_MD *md = hash == 256 ? EVP_sha256 () : hash == 384 ? EVP_sha384 () : hash == 512 ? EVP_sha512 () : hash == 1 ? EVP_sha1 () : NULL;
   EVP_PKEY *key = fg_key (pem, pem_size); EVP_MD_CTX *c = EVP_MD_CTX_new ();
   if (key && c && EVP_DigestSignInit (c, NULL, md, NULL, key) == 1 && EVP_DigestSign (c, out, &have, data, size) == 1) n = (int) have;
   EVP_MD_CTX_free (c); EVP_PKEY_free (key); ERR_clear_error (); return n; }
+/* RSA over a SHA-256 that is known already */
+static int fg_sign_digest (const unsigned char *pem, int pem_size, const unsigned char *digest, unsigned char *out, int out_size)
+{ int n = -1; size_t have = out_size; EVP_PKEY *key = fg_key (pem, pem_size); EVP_PKEY_CTX *c = key ? EVP_PKEY_CTX_new (key, NULL) : NULL;
+  if (c && EVP_PKEY_sign_init (c) == 1 && EVP_PKEY_CTX_set_rsa_padding (c, RSA_PKCS1_PADDING) == 1 && EVP_PKEY_CTX_set_signature_md (c, EVP_sha256 ()) == 1 && EVP_PKEY_sign (c, out, &have, digest, 32) == 1) n = (int) have;
+  EVP_PKEY_CTX_free (c); EVP_PKEY_free (key); ERR_clear_error (); return n; }
 END-C
 )
 (def-C (crypt* (password :- :u8vector) (setting :- :u8vector) (out :- :u8vector) (size :- :fixnum)) => :fixnum "fg_crypt((char*)___arg1, (char*)___arg2, (unsigned char*)___arg3, ___arg4)")
@@ -39,6 +44,8 @@ END-C
 (def-C (public* (pem :- :u8vector) (pem-size :- :fixnum) (out :- :u8vector) (size :- :fixnum)) => :fixnum "fg_public((unsigned char*)___arg1, ___arg2, (unsigned char*)___arg3, ___arg4)")
 (def-C (sign* (pem :- :u8vector) (pem-size :- :fixnum) (hash :- :fixnum) (data :- :u8vector) (size :- :fixnum) (out :- :u8vector) (out-size :- :fixnum))
   => :fixnum "fg_sign((unsigned char*)___arg1, ___arg2, ___arg3, (unsigned char*)___arg4, ___arg5, (unsigned char*)___arg6, ___arg7)")
+(def-C (sign-digest* (pem :- :u8vector) (pem-size :- :fixnum) (digest :- :u8vector) (out :- :u8vector) (out-size :- :fixnum))
+  => :fixnum "fg_sign_digest((unsigned char*)___arg1, ___arg2, (unsigned char*)___arg3, (unsigned char*)___arg4, ___arg5)")
 (def (filled size write)                    ; write: buffer, size => how many bytes, or -1; => them, or #f
   (let* ((b (make-u8vector size 0)) (n (write b size))) (and (>= n 0) (subu8vector b 0 n))))
 
@@ -76,6 +83,9 @@ END-C
 (def (inside b i) (let-values (((start _) (at-der b i))) start))
 (def (after b i) (let-values (((_ end) (at-der b i))) end))
 (def (number-at b i) (let-values (((start end) (at-der b i))) (if (and (> (- end start) 1) (zero? (u8vector-ref b start))) (subu8vector b (+ start 1) end) (subu8vector b start end))))
+;; an RSA key's SubjectPublicKeyInfo => its modulus and exponent, as bytes
+(def (public-parts b) (let (i (inside b (+ 1 (inside b (after b (inside b 0)))))) (values (number-at b i) (number-at b (after b i)))))
+(def der-inside inside) (def der-after after) (def der-number-at number-at)
 (def (coordinate algorithm) (case (caddr (assoc algorithm algorithms)) ((256) 32) ((384) 48) (else 66)))
 (def (public-numbers k)                     ; what a JWK says of it
   (let* ((b (signer-public k)) (bits (+ 1 (inside b (after b (inside b 0))))) (n (u8vector-length b)) (left (- n bits)) (wrong (lambda () (error "the private key is of another kind than" (signer-algorithm k)))))
@@ -96,12 +106,14 @@ END-C
     (if (eq? kind 'hmac) (hmac-of k data)
       (let (s (or (filled 1024 (cut sign* (signer-secret k) (u8vector-length (signer-secret k)) hash data (u8vector-length data) <> <>)) (error "a token can't be signed")))
         (if (eq? kind 'ec) (let* ((size (coordinate (signer-algorithm k))) (i (inside s 0))) (u8vector-append (padded (number-at s i) size) (padded (number-at s (after s i)) size))) s))))) ; the two numbers side by side, not as DER
+(def (sign-bytes k hash data) (or (filled 1024 (cut sign* (signer-secret k) (u8vector-length (signer-secret k)) hash data (u8vector-length data) <> <>)) (error "this can't be signed"))) ; hash: 1, 256, 384 or 512
 (def (right? k data s)
   (with ([_ kind hash . _] (assoc (signer-algorithm k) algorithms))
     (case kind
       ((hmac) (same? (url-base64 (hmac-of k data)) (url-base64 s)))
       ((ec) (let (size (coordinate (signer-algorithm k))) (and (= (u8vector-length s) (* 2 size)) (signature-right? (signer-public k) hash data (der 48 (der-number (subu8vector s 0 size)) (der-number (subu8vector s size (* 2 size))))))))
       (else (signature-right? (signer-public k) hash data s)))))
+(def (sign-digest k digest) (or (and (= 32 (u8vector-length digest)) (filled 1024 (cut sign-digest* (signer-secret k) (u8vector-length (signer-secret k)) digest <> <>))) (error "this can't be signed"))) ; RSA over a SHA-256
 ;; claims: what go-json writes as an object
 (def (sign-token k claims)
   (let* ((head (if (signer-public k) (go-map 'alg (signer-algorithm k) 'kid (signer-id k) 'typ "JWT") (go-map 'alg (signer-algorithm k) 'typ "JWT"))) (part (lambda (v) (url-base64 (string->utf8 (go-json v))))) (data (string-append (part head) "." (part claims))))

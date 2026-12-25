@@ -2,7 +2,7 @@
 ;;; Everything read here comes from somebody else. A SECURITY BOUNDARY: what isn't understood isn't a signature; a name or a subkey counts only
 ;;; when the key itself has signed it. OpenSSL does the arithmetic (sealed.ss).
 (import :std/string/misc :std/encoding/base64 :std/encoding/hex :std/crypto/digest (only-in "sealed" signature-right? der der-number public-key ec rsa))
-(export armoured read-signature signature-kind signature-issuer signature-made signed-by-key? read-keys (struct-out pgp-key) (struct-out key-ring) packet-text packet-key ssh-signature-right? key-packets armour key-can-sign?)
+(export armoured read-signature signature-kind signature-issuer signature-made signed-by-key? read-keys (struct-out pgp-key) (struct-out key-ring) packet-text packet-key ssh-signature-right? key-packets armour key-can-sign? packets packed packet-tag packet-body mpi bytes-of)
 
 ;;; Bytes. Whatever reads past the end, or can't be, raises 'odd
 
@@ -25,7 +25,7 @@
          (let loop ((l (cdr from)) (out []) (head? (string-prefix? "PGP" kind)))
            (cond
             ((or (null? l) (> (length out) 20000)) #f)
-            ((string-prefix? "-----" (car l)) (and (string=? (car l) (string-append "-----END " kind "-----")) (with-catch (lambda (_) #f) (lambda () (base64-decode (apply string-append (reverse out)))))))
+            ((string-prefix? "-----" (car l)) (and (string=? (car l) (string-append "-----END " kind "-----")) (with-catch (lambda (_) #f) (lambda () (base64-decode (string-concatenate (reverse out)))))))
             ((and head? (string=? (car l) "")) (loop (cdr l) out #f))
             ((and head? (string-contains (car l) ": ")) (loop (cdr l) out #t)) ((and head? (string-contains (car l) ":")) (loop (cdr l) out #t))
             ((and (string-prefix? "PGP" kind) (string-prefix? "=" (car l))) (loop (cdr l) out #f)) ; a checksum, which says nothing about who wrote it
@@ -123,7 +123,7 @@
 (def (until-key l) (let loop ((l l) (mine [])) (if (or (null? l) (eqv? 6 (packet-tag (car l)))) (values (reverse mine) l) (loop (cdr l) (cons (car l) mine)))))
 (def (ring-of key l)
   (let ((names []) (subkeys []) (expires 0) (first-named #f) (gone? #f))
-    (def (signed? s . parts) (and s (or (string=? (signature-issuer s) "") (string=? (signature-issuer s) (pgp-key-id key))) (signed-by-key? s key (apply u8vector-append (key-bytes key) parts) weak?: #t)))
+    (def (signed? s . parts) (and s (or (string=? (signature-issuer s) "") (string=? (signature-issuer s) (pgp-key-id key))) (signed-by-key? s key (u8vector-concatenate (cons* (key-bytes key) parts)) weak?: #t)))
     (def (read-one b) (or-false (lambda () (signature-of b)))) ; one of a kind that isn't known is somebody else's word
     (let loop ((l l) (about #f))            ; about: what the signatures that follow are of: #f the key, a name's bytes, a subkey, or 'other
       (when (pair? l)
@@ -160,13 +160,13 @@
              (or-false
               (lambda ()
                 (let loop ((l (packets b)) (mine? #f) (out []))
-                  (if (null? l) (apply u8vector-append (reverse out))
+                  (if (null? l) (u8vector-concatenate (reverse out))
                     (let* ((p (car l)) (mine? (if (eqv? 6 (packet-tag p)) (string=? id (pgp-key-id (key-of (packet-body p)))) mine?))) (loop (cdr l) mine? (if mine? (cons (packed (packet-tag p) (packet-body p)) out) out))))))))
         (u8vector))))
 (def (armour kind note b)                   ; note: a line's text, or #f
   (let* ((s (base64-encode b)) (n (string-length s)) (sum (checksum b)))
     (string-append "-----BEGIN " kind "-----\n" (if note (string-append "Note: " note "\n") "") "\n"
-                   (let loop ((i 0) (out [])) (if (>= i n) (apply string-append (reverse out)) (loop (+ i 64) (cons "\n" (cons (substring s i (min n (+ i 64))) out)))))
+                   (let loop ((i 0) (out [])) (if (>= i n) (string-concatenate (reverse out)) (loop (+ i 64) (cons "\n" (cons (substring s i (min n (+ i 64))) out)))))
                    (if (zero? n) "\n" "") "=" (base64-encode (bytes-of sum 3)) "\n-----END " kind "-----")))
 (def (checksum b)                           ; CRC-24
   (let loop ((i 0) (crc #xb704ce))

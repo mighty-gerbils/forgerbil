@@ -126,7 +126,7 @@
 (def (with-owner rq name rest use)          ; use: (lambda (place)), once the frame of its owner's pages is there
   (let ((u (user-by-name name)) (me (rq-user rq)))
     (if (and u (not (sees-owner? me u))) (not-found rq)
-      (with-person rq name (string-append "/-/projects" (apply string-append (map (lambda (n) (string-append "/" (path-escape n))) rest)))
+      (with-person rq name (string-append "/-/projects" (string-concatenate (map (lambda (n) (string-append "/" (path-escape n))) rest)))
         (lambda (u)
           (let* ((mode (owner-projects-mode me u)) (at (make-place u #f mode (string-append "/" (path-escape (hash-ref u 'name)) "/-"))))
             (if (< mode 1) (not-found rq)

@@ -3,7 +3,7 @@
 ;;; what it was got with, and ends with it. A layer can be taken from another image only by who may read that one.
 (import (only-in :std/os/fcntl O_CREAT O_APPEND) :std/io :std/net/http/server :std/string/misc "../text/patterns" :std/encoding/hex :std/encoding/json (only-in :std/crypto/random random-bytes) (only-in :std/crypto/digest sha256) (only-in :std/crypto/hmac hmac-sha256)
         "../template/value" "settings" "helpers" "db" "model" "web" "api" "jwt" "lfs" "packages" "registry" (only-in "npm" repository-of-url may-link?) (only-in "webauthn" url-bytes) (only-in "files" make-folders!) (only-in "issue-write" id-of insert!))
-(export images-call image-name? sha-name tagged-versions)
+(export image-token by-image-token images-call image-name? sha-name tagged-versions)
 
 (def version-header '("Docker-Distribution-Api-Version" . "registry/2.0"))
 (def (answer* status . headers) (make-answer status (cons version-header headers) (u8vector)))

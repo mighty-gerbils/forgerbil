@@ -6,7 +6,7 @@
 (export #t)
 
 (defstruct refusal (words) final: #t)
-(def (refuse! . words) (raise (make-refusal (apply string-append words))))
+(def (refuse! . words) (raise (make-refusal (string-concatenate words))))
 (def (at-now) (current-seconds))
 
 ;;; Names

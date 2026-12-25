@@ -6,7 +6,7 @@
 ;;; Nothing here asks another server inside a transaction. Callers ask who may.
 (import :std/string/misc "../text/patterns" :std/encoding/hex :std/encoding/base64 (only-in :std/crypto/random random-bytes)
         "../template/value" "settings" "locale" "helpers" "db" (only-in "quota" enough-room!) "events" "git" "model" "glob" "sealed" (only-in "factors" secret-key) (only-in "web" log-line) (only-in "repo" after-push ref-commit) (only-in "issue-write" id-of now insert! feed!)
-        "pushes" (only-in "language" count-languages!) (only-in "commits" first-of) "repositories" (only-in "repo-changes" wiki-path delete-repo!) (only-in "hook-sender" allowed-address? address-bytes addresses-of) "tasks" "mirror-rows" "remotes" "forges" "brought")
+        "pushes" (only-in "language" count-languages!) (only-in "commits" first-of) "repositories" (only-in "repo-changes" wiki-path delete-repo!) (only-in "hook-sender" allowed-address? address-bytes addresses-of) "tasks" "mirror-rows" "remotes" "forges" "brought" (only-in "lfs" lfs-on?) "lfs-away")
 (export #t (import: "remotes"))
 
 ;;; Settings
@@ -80,7 +80,8 @@
     (let-values (((user password) (cond ((string=? token "") (values (remote-user r) (remote-password r))) ((eqv? service 5) (values token "")) (else (values "oauth2" token)))))
       (make-remote (remote-scheme there) user password (remote-host there) (remote-port there) (remote-path there)))))
 (def (bring-code! doer repo r f info given until say)
-  (let* ((owner (user-by-id (hash-ref repo 'owner_id))) (found (allowed-remote! r doer #f)) (mirror? (on? (hash-ref repo 'is_mirror))) (interval (or (interval-of (or (given "interval") "")) (usual-interval))) (seconds (seconds-for "MIGRATE" 600)))
+  (let* ((owner (user-by-id (hash-ref repo 'owner_id))) (found (allowed-remote! r doer #f)) (mirror? (on? (hash-ref repo 'is_mirror))) (interval (or (interval-of (or (given "interval") "")) (usual-interval))) (seconds (seconds-for "MIGRATE" 600))
+         (endpoint (and (given "lfs") (lfs-on?) (or (given "lfs_endpoint") "")))) ; #f: without the files kept in LFS
     (with-folder-aside
      (lambda (aside)
        (with-folder-aside
@@ -90,10 +91,11 @@
                      (format (string-trim (or (git-text aside "rev-parse" "--show-object-format") "sha1"))) (shown (shown? (on? (hash-ref repo 'is_private)) owner)))
                 (settle-config! aside mirror?) (finish-folder! aside shown) (when wiki? (settle-config! aside-wiki mirror?) (finish-folder! aside-wiki shown))
                 (when (until) (error "canceled"))
-                (let ((done (swap-in! repo aside (and wiki? aside-wiki) home wiki-home format (and mirror? (cons r interval)) (not f))))
+                (let ((done (swap-in! repo aside (and wiki? aside-wiki) home wiki-home format (and mirror? [r interval endpoint]) (not f))))
                   (cond
                    ((not done) "The repository has gone meanwhile.")
                    (else
+                    (when endpoint (bring-lfs! done doer (lfs-endpoint r endpoint) until))
                     (let (opened (if f (begin (facts-known! done info given) (bring-items! doer done f (repo-path done) info (if mirror? (lambda (_) #f) given) say until)) []))
                       (after-push done owner) (tags-known! done)
                       (when f
@@ -121,7 +123,7 @@
                              (run! "UPDATE repository SET status = ?, is_empty = ?, default_branch = ?, wiki_branch = ?, object_format_name = ?, size = ?, git_size = ? WHERE id = ?" (if ready? 0 1) (if home 0 1) (or home (usual-branch)) (or wiki-home (usual-branch)) format size size (id-of repo))
                              (when mirror
                                (run! "DELETE FROM mirror WHERE repo_id = ?" (id-of repo))
-                               (let (id (insert! "mirror" 'repo_id (id-of repo) 'interval (cdr mirror) 'enable_prune 1 'updated_unix (now) 'next_update_unix (next-after (cdr mirror)) 'lfs_enabled 0 'lfs_endpoint "" 'encrypted_remote_address #f))
+                               (let (id (insert! "mirror" 'repo_id (id-of repo) 'interval (cadr mirror) 'enable_prune 1 'updated_unix (now) 'next_update_unix (next-after (cadr mirror)) 'lfs_enabled (if (caddr mirror) 1 0) 'lfs_endpoint (or (caddr mirror) "") 'encrypted_remote_address #f))
                                  (run! "UPDATE mirror SET encrypted_remote_address = ? WHERE id = ?" (seal-remote id (car mirror)) id)))
                              (move! path old) (move! aside path)
                              (when aside-wiki (unless (in-the-way? wiki) (move! aside-wiki wiki)))
@@ -139,7 +141,7 @@
      (list->vector
       (append ["clone_addr" (remote->url r #f)] (if id ["clone_addr_encrypted" (json-sealed "clone_addr_encrypted" id (remote->url r 'all))] []) ["auth_username" (or (remote-user r) "")]
               (if id ["auth_password_encrypted" (json-sealed "auth_password_encrypted" id (or (remote-password r) "")) "auth_token_encrypted" (json-sealed "auth_token_encrypted" id (or (given "token") ""))] [])
-              ["uid" 0 "repo_name" name "mirror" (yes "mirror") "lfs" #f "lfs_endpoint" "" "private" (or (yes "private") (always-private?)) "description" (or (given "description") "") "OriginalURL" (remote->url r #f) "GitServiceType" service "Wiki" (yes "wiki") "Issues" (item "issues") "Milestones" (item "milestones") "Labels" (item "labels")
+              ["uid" 0 "repo_name" name "mirror" (yes "mirror") "lfs" (yes "lfs") "lfs_endpoint" (or (given "lfs_endpoint") "") "private" (or (yes "private") (always-private?)) "description" (or (given "description") "") "OriginalURL" (remote->url r #f) "GitServiceType" service "Wiki" (yes "wiki") "Issues" (item "issues") "Milestones" (item "milestones") "Labels" (item "labels")
                      "Releases" (item "releases") "Comments" (or (item "issues") (item "pull_requests")) "PullRequests" (item "pull_requests") "ReleaseAssets" #f "MigrateToRepoID" 0 "mirror_interval" (or (given "interval") "")])))))
 ;; => the repository's row, with status 1; the work begins
 (def (take-over! doer owner name r service given)
@@ -227,6 +229,7 @@
                      (when (and w (equal? (remote-host w) (remote-host r)) (equal? (remote-scheme w) (remote-scheme r)))
                        (let-values (((code words) (fetch! wiki (make-remote (remote-scheme w) (remote-user r) (remote-password r) (remote-host w) (remote-port w) (remote-path w)) found #t seconds)))
                          (unless (eqv? code 0) (log-line "error: the wiki of the mirror " full ": " (said code words)))))))
+                 (when (and (on? (hash-ref m 'lfs_enabled)) (lfs-on?)) (bring-lfs! repo owner (lfs-endpoint r (text (hash-ref m 'lfs_endpoint))) false))
                  (pulled! owner repo directory changes)
                  (run! "UPDATE mirror SET updated_unix = ?, next_update_unix = ? WHERE id = ?" (now) (next-after (or (value "SELECT \"interval\" FROM mirror WHERE id = ?" (id-of m)) 0)) (id-of m))
                  #t)))))))))
@@ -278,14 +281,15 @@
      (release (if (on? (hash-ref release 'is_tag)) (run! "DELETE FROM release WHERE id = ?" (id-of release)) (run! "UPDATE release SET is_draft = 1, num_commits = 0, sha1 = '' WHERE id = ?" (id-of release)))))))
 
 ;; what an administrator of the repository sets
-(def (set-mirror! repo r u interval prune?) ; r: a new address, or #f
-  (when r (allowed-remote! r u #f))
+(def (set-mirror! repo r u interval prune? endpoint) ; r: a new address, or #f; endpoint: where the files kept in LFS are, "": beside it, #f: they stay there, 'same: as it was
+  (when r (allowed-remote! r u #f)) (when (string? endpoint) (check-endpoint! endpoint u))
   (let (m (mirror-of repo))
     (when r
       (keep-remote! m repo r)
       (let (wiki (wiki-path repo))
         (when (and (in-the-way? wiki) (string-suffix? ".git" (remote-path r))) (git-text wiki "config" "--replace-all" "remote.origin.url" (let (url (remote->url r 'name)) (string-append (substring url 0 (- (string-length url) 4)) ".wiki.git"))))))
     (run! "UPDATE mirror SET \"interval\" = ?, enable_prune = ?, next_update_unix = ? WHERE id = ?" interval (if prune? 1 0) (next-after interval) (id-of m))
+    (unless (eq? endpoint 'same) (run! "UPDATE mirror SET lfs_enabled = ?, lfs_endpoint = ? WHERE id = ?" (if endpoint 1 0) (or endpoint "") (id-of m)))
     (when r (run! "UPDATE mirror SET encrypted_remote_address = ? WHERE id = ?" (seal-remote (id-of m) r) (id-of m)))))
 (def (convert-mirror! repo)                 ; a repository like any other from now on
   (for-each (lambda (path) (when (in-the-way? path) (git-text path "config" "--remove-section" "remote.origin"))) [(repo-path repo) (wiki-path repo)])
@@ -344,6 +348,7 @@
         (git-text path "config" "--unset-all" (string-append "remote." name ".fetch")) ; older Forgejos wrote one: it would bring back what was pushed
         (with-key (and ssh? (or (unseal (secret-key) "pushmirror" "private_key" (id-of m) (or (hash-ref m 'private_key) (u8vector))) (error "the key can't be read")))
           (lambda (key)
+            (when (and code? (not ssh?) (lfs-on?)) (send-lfs! repo owner (lfs-endpoint r "")))
             (let-values (((code words) (git-away path r found ["push" "-f" "--mirror" "--" name] (seconds-for "MIRROR" 300) key: key)))
               (if (eqv? code 0) #f (string-append "push failed: " (without-persons (string-trim words)))))))))))
 (def (with-key private use)

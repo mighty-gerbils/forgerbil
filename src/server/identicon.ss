@@ -1,6 +1,6 @@
 ;;; identicon.ss: the picture of an account that has none, as Forgejo draws it (modules/avatar/identicon, after issue9/identicon, MIT):
 ;;; nine blocks out of what SHA-256 makes of a text, the right side the left one's mirror image.
-(import :std/crypto/digest "png")
+(import "../text/lists" :std/crypto/digest "png")
 (export identicon identicon-rows)
 
 ;; what a block shows: polygons in a square of s, by its half m and its quarter q, each closed by its first point
@@ -48,7 +48,7 @@
 ;; => the bytes of a PNG, size by size
 (def (identicon text size) (let-values (((rows colours) (identicon-rows text size))) (png size size colours rows)))
 (def (identicon-rows text size)             ; => rows and colours as `png` wants them
-  (let* ((sum (sha256 (string->utf8 text))) (pick (lambda (n . places) (modulo (bitwise-and 255 (apply + (map (cut u8vector-ref sum <>) places))) n)))
+  (let* ((sum (sha256 (string->utf8 text))) (pick (lambda (n . places) (modulo (bitwise-and 255 (sum-of (map (cut u8vector-ref sum <>) places))) n)))
          (one (pick 28 0 1 2)) (two (pick 28 3 4 5)) (middle (vector-ref middle-shapes (pick 7 6 7 8))) (angle1 (pick 4 9 10)) (angle2 (pick 4 11 12)) (colour (+ 1 (pick 124 11 12 15)))
          (pad (quotient (modulo size 3) 2)) (s (quotient size 3)) (m (quotient s 2)) (q (quotient s 4)) (wide (+ size 1)) (rows (make-u8vector (* size wide) 0)))
     (def (dot! x y) (u8vector-set! rows (+ (* y wide) x 1) 1))

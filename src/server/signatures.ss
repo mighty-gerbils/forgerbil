@@ -1,9 +1,9 @@
 ;;; signatures.ss: whose signature a commit or tag has, and what it is worth in a repository (models/asymkey/*_object_verification.go).
 ;;; A SECURITY BOUNDARY: "verified" is said here only, and rules that want signed commits believe it. Forgejo's rules, but an address counts only as
-;;; long as it is its owner's and confirmed (Forgejo keeps what it was when the key was added). There is no key of the server's own.
+;;; long as it is its owner's and confirmed (Forgejo keeps what it was when the key was added). The server's own key (own-key) counts for the server.
 (import :std/error :std/io :std/string/misc :std/encoding/json :std/encoding/base64
-        "../template/value" "settings" "helpers" "db" "git" "model" "openpgp")
-(export check signed-of load-signed! check-commits check-commit check-tag trust-of (struct-out verdict) verification-object verification-of-row signed-commit? right-by-key? key-emails gpg-parts gpg-key-object)
+        "../template/value" "settings" "helpers" "db" "git" "model" "openpgp" "own-key")
+(export check signed-of load-signed! check-commits check-commit check-tag trust-of trust-model (struct-out verdict) verification-object verification-of-row signed-commit? right-by-key? key-emails gpg-parts gpg-key-object)
 
 ;;; What is signed, and by what: bytes as git keeps them
 
@@ -16,7 +16,7 @@
     (let loop ((at 0) (signature []) (payload []) (signing? #f))
       (let* ((end (line-end b at)) (next (min n (+ end 1))) (header (and (not signing?) (find (lambda (w) (starts? b at end w)) sign-headers))))
         (cond
-         ((or (= at n) (= end at)) (if (null? signature) none-signed (cons (text-of (apply u8vector-append (reverse signature))) (apply u8vector-append (reverse (cons (subu8vector b at n) payload))))))
+         ((or (= at n) (= end at)) (if (null? signature) none-signed (cons (text-of (u8vector-concatenate (reverse signature))) (u8vector-concatenate (reverse (cons (subu8vector b at n) payload))))))
          ((and signing? (= 32 (u8vector-ref b at))) (loop next (cons (subu8vector b (+ at 1) next) signature) payload #t))
          ((and header (null? signature)) (loop next (cons (subu8vector b (+ at (u8vector-length header)) next) signature) payload #t))
          (header 'none)                     ; two of them: nobody can say which counts
@@ -33,7 +33,7 @@
   (let (new (filter (lambda (id) (and (object-id? id) (not (remembered [directory 'signed id] false)))) ids))
     (when (and (pair? new) (pair? (cdr new)))
       (let (all (u8vector))
-        (run-git directory ["cat-file" "--batch"] (lambda ((in : Writer)) (in.write (string->utf8 (apply string-append (map (cut string-append <> "\n") new))))) (lambda (out) (set! all (all-of out))) seconds: 60)
+        (run-git directory ["cat-file" "--batch"] (lambda ((in : Writer)) (in.write (string->utf8 (string-concatenate (map (cut string-append <> "\n") new))))) (lambda (out) (set! all (all-of out))) seconds: 60)
         (let loop ((at 0))                  ; "<id> commit <size>\n", the bytes, "\n"
           (when (< at (u8vector-length all))
             (let* ((end (line-end all at)) (w (string-split (text-of (subu8vector all at end)) #\space)) (size (and (= (length w) 3) (string->number (caddr w)))) (from (+ end 1)))
@@ -64,11 +64,14 @@
 (defstruct verdict (verified warning reason committer committer-name committer-email signer email key) final: #t)
 (def (check parts name email about)
   (let* ((committer (owner-of-address email)) (say (lambda (verified? warning? reason signer address key) (make-verdict verified? warning? reason committer name email signer address key))) (no (lambda (reason warning? key) (say #f warning? reason #f "" key))))
+    (def (by-us kind)                       ; signed by this server itself: nobody's account, unless somebody here has the key as theirs
+      (let (id (if about (let (x (remembered [(car about) 'ours (cdr about)] (lambda () (or (own-key-right? (car parts) (cdr parts)) 'no)))) (and (string? x) x)) (own-key-right? (car parts) (cdr parts))))
+        (and id (let (k (own-key)) (say #t #f (string-append (own-name k) " / " id) (hash (id 0) (name (own-name k)) (email (own-email k))) (own-email k) (cons kind id))))))
     (def (right signer address k) (say #t #f (string-append (hash-ref signer 'name) " / " (hash-ref k 'key_id)) signer address (cons 'gpg (hash-ref k 'key_id))))
     (def (by-ssh)
       (let (k (and committer (find (lambda (k) (eq? 'yes (kept-right about (hash-ref k 'content) (lambda () (if (ssh-signature-right? (hash-ref k 'content) (car parts) "git" (cdr parts)) 'yes 'no)))))
                                    (rows "SELECT * FROM public_key WHERE owner_id = ? AND verified = 1 AND type = 1 ORDER BY id" (hash-ref committer 'id)))))
-        (if k (say #t #f (string-append (hash-ref committer 'name) " / " (hash-ref k 'fingerprint)) committer email (cons 'ssh (hash-ref k 'fingerprint))) (no "gpg.error.no_gpg_keys_found" #f #f))))
+        (if k (say #t #f (string-append (hash-ref committer 'name) " / " (hash-ref k 'fingerprint)) committer email (cons 'ssh (hash-ref k 'fingerprint))) (or (by-us 'ssh) (no "gpg.error.no_gpg_keys_found" #f #f)))))
     (def (by-gpg)
       (let (s (read-signature (car parts)))
         (if (or (not s) (not (eqv? 0 (signature-kind s)))) (no "gpg.error.extract_sign" #f #f)
@@ -80,6 +83,7 @@
                 (and committer
                      (ormap (lambda (k) (and (or (on? (hash-ref k 'verified)) (member (string-downcase email) (map string-downcase (key-emails k)))) (let (used (right-by? s k (cdr parts) about)) (and used (right committer email used)))))
                             (rows "SELECT * FROM gpg_key WHERE owner_id = ? AND primary_key_id = '' ORDER BY id" (hash-ref committer 'id))))
+                (by-us 'gpg)
                 (if (pair? named) (no "gpg.error.probable_bad_signature" #t (cons 'gpg id)) (no "gpg.error.no_gpg_keys_found" #f (cons 'gpg id))))))))
     (cond ((eq? parts 'none) (no "gpg.error.not_signed_commit" #f #f)) ((string-prefix? "-----BEGIN SSH SIGNATURE-----" (car parts)) (by-ssh)) (else (by-gpg)))))
 (def (check-commit directory c) (check (signed-of directory (commit-hash c)) (commit-committer-name c) (commit-committer-email c) (cons directory (commit-hash c))))
@@ -97,8 +101,9 @@
       (and (value "SELECT tu.id FROM team_user tu JOIN team_repo tr ON tr.team_id = tu.team_id JOIN team_unit x ON x.team_id = tu.team_id WHERE tr.repo_id = ? AND x.type = 1 AND tu.uid = ? LIMIT 1" (hash-ref repo 'id) uid) #t)))
 (def (trust-of v repo)
   (if (not (verdict-verified v)) ""
-    (let* ((id (hash-ref (verdict-signer v) 'id)) (same? (and (verdict-committer v) (eqv? id (hash-ref (verdict-committer v) 'id)))) (model (trust-model repo)))
+    (let* ((id (hash-ref (verdict-signer v) 'id)) (nobody? (and (eqv? id 0) (not (verdict-committer v)) (equal? (verdict-email v) (verdict-committer-email v)))) (same? (or nobody? (and (verdict-committer v) (eqv? id (hash-ref (verdict-committer v) 'id))))) (model (trust-model repo)))
       (cond ((= model 1) (if same? "trusted" "unmatched"))
+            ((eqv? id 0) (if (and (= model 3) (not nobody?)) "untrusted" "trusted")) ; this server's
             ((eq? 'ssh (car (verdict-key v))) "trusted") ; the committer's own, always
             ((not (belongs? repo id)) (if same? "untrusted" "unmatched"))
             ((and (= model 3) (not same?)) "unmatched") (else "trusted")))))
@@ -106,7 +111,7 @@
 (def (verification-object v repo)           ; repo: its row
   (let* ((key (verdict-key v)) (gpg (and key (eq? 'gpg (car key)) (cdr key))))
     (new-object 'Verification 'Verified (verdict-verified v) 'Warning (verdict-warning v) 'Reason (verdict-reason v) 'TrustStatus (trust-of v repo)
-      'CommittingUser (person (verdict-committer v) (verdict-committer-name v) (verdict-committer-email v)) 'SigningUser (if (verdict-signer v) (user-object (verdict-signer v)) (void)) 'SigningEmail (verdict-email v)
+      'CommittingUser (person (verdict-committer v) (verdict-committer-name v) (verdict-committer-email v)) 'SigningUser (let (s (verdict-signer v)) (cond ((not s) (void)) ((eqv? 0 (hash-ref s 'id)) (person #f (hash-ref s 'name) (hash-ref s 'email))) (else (user-object s)))) 'SigningEmail (verdict-email v)
       'SigningKey (if gpg (new-object 'GPGKey 'KeyID gpg 'PaddedKeyID (padded-id gpg)) (void)) 'SigningSSHKey (if (and key (not gpg)) (new-object 'PublicKey 'Fingerprint (cdr key)) (void)))))
 (def (verification-of-row repo c) (verification-object (check-commit (repo-path repo) c) repo))
 (def (signed-commit? repo c) (not (eq? 'none (signed-of (repo-path repo) (commit-hash c)))))

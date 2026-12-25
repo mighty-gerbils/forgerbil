@@ -1,10 +1,10 @@
 ;;; settings-pages.ss: /user/settings: somebody's own account (routers/web/user/setting). Every page and form is about who is signed in;
 ;;; a number in a form only finds what is theirs. What happens is in accounts.ss.
 ;;; Not here yet, so left out of the pages: renaming, pictures, GPG keys, deleting an account.
-(import (only-in "package-rules" rules-page) (only-in "repositories" try-making) :std/error :std/net/http/server :std/string/misc "../text/patterns"
+(import "../text/lists" (only-in "package-rules" rules-page) (only-in "repositories" try-making) (only-in "choices" gravatar-off?) "adopt" (only-in "commits" first-of) :std/error :std/net/http/server :std/string/misc "../text/patterns"
         "pictures" (only-in "oauth" oauth-on? apps-of app-object grants-of) "people-changes" "../template/value" "settings" "locale" "helpers" "db" (only-in "quota" quota-on?) (only-in "storage-page" storage-overview!) "model" (only-in "gpg-keys" add-gpg-key! verify-gpg-key! delete-gpg-key! gpg-keys-of gpg-key-by) (only-in "signatures" gpg-key-object) "web" "page" "accounts" "mail" (only-in "issues" set-field!) (only-in "issue-write" id-of) (only-in "issue-sets" fault)
         (only-in "issue-forms" go-to json-answer whole yes? longer? sign-in-first) (only-in "orgs" refusal? refusal-words unblock!))
-(export settings-page try-to mail-password-changed! define-page! define-post! define-pages-below! link-to told sent-on told-by-mail! wrong! themes)
+(export adopted-or-why settings-page try-to mail-password-changed! define-page! define-post! define-pages-below! link-to told sent-on told-by-mail! wrong! themes)
 (def (bad text) (make-answer 400 '(("Content-Type" . "text/plain; charset=utf-8") ("X-Content-Type-Options" . "nosniff")) (string->utf8 text)))
 
 (def base "/user/settings")
@@ -49,7 +49,7 @@
 ;;; Profile
 
 (def (profile-page rq u)
-  (put! rq 'Title (tr-text "settings.profile") 'PageIsSettingsProfile #t 'AllowedUserVisibilityModes (map visibility (visibilities)) 'DisableGravatar (or (setting-on? "server.OFFLINE_MODE" #t) (setting-on? "picture.DISABLE_GRAVATAR" #f))
+  (put! rq 'Title (tr-text "settings.profile") 'PageIsSettingsProfile #t 'AllowedUserVisibilityModes (map visibility (visibilities)) 'DisableGravatar (gravatar-off?)
     'CooldownPeriod (or (string->number (setting "service.USERNAME_COOLDOWN_PERIOD" "0")) 0) 'CommonPronouns '("he/him" "she/her" "they/them" "it/its" "any pronouns") 'MaxAvatarFileSize (string->number (setting "picture.AVATAR_MAX_FILE_SIZE" "1048576"))
     'MaxAvatarWidth (string->number (setting "picture.AVATAR_MAX_WIDTH" "4096")) 'MaxAvatarHeight (string->number (setting "picture.AVATAR_MAX_HEIGHT" "4096")) 'UserRenameDisabled (not (local? u)) 'IsReverseProxy #f 'ValidSiteURLSchemes (site-schemes)
     'ValidSiteURLPattern (string-append "(" (joined (site-schemes) "|") ")://.+"))
@@ -175,7 +175,7 @@
 (define-post! "appearance/hints" (lambda (rq u f) (in-transaction (lambda () (change-user! u "enable_repo_unit_hints" (bit f "enable_repo_unit_hints")))) (looks rq "success" (words "settings.update_hints_success"))))
 (define-post! "appearance/hidden_comments"
   (lambda (rq u f)
-    (let (n (apply + (map (cut expt 2 <>) (apply append (map cdr (filter (lambda (g) (yes? (form-value f (car g)))) remark-groups))))))
+    (let (n (sum-of (map (cut expt 2 <>) (append-all (map cdr (filter (lambda (g) (yes? (form-value f (car g)))) remark-groups))))))
       (in-transaction (lambda () (put-user-setting! u "issue.hidden_comment_types" (number->string n)))) (looks rq "success" (words "settings.saved_successfully")))))
 
 ;;; SSH keys
@@ -255,7 +255,7 @@
                              (if (null? l) "" (string-append " AND (" (joined (map (lambda (_) "repository.lower_name LIKE ? ESCAPE '\\'") l) " OR ") (if (null? both) "" " OR (lower(repository.owner_name) LIKE ? ESCAPE '\\' AND repository.lower_name LIKE ? ESCAPE '\\')") ")"))
                              (if (null? but) "" (string-append " AND repository.id NOT IN (" (joined (map number->string but) ", ") ")")))
               (append values* [(id-of u) (id-of u)] l both)))))
-(def (like* s) (string-append "%" (apply string-append (map (lambda (c) (if (memv c '(#\% #\_ #\\)) (string #\\ c) (string c))) (string->list s))) "%"))
+(def (like* s) (string-append "%" (string-concatenate (map (lambda (c) (if (memv c '(#\% #\_ #\\)) (string #\\ c) (string c))) (string->list s))) "%"))
 (def (whole-list l most) (if (> (length l) most) (raise (bad "Too many repositories.\n")) l))
 ;; fields: of the address, or of a form that was wrong. It is built up with several requests, all but the last of them only reading
 (def (token-page rq u fields sent?)
@@ -303,16 +303,30 @@
                    (rows "SELECT user.* FROM org_user JOIN user ON user.id = org_user.org_id WHERE org_user.uid = ? AND user.type = 1 ORDER BY user.lower_name LIMIT ? OFFSET ?" (id-of u) size (* size (- (min at 100000) 1)))))
       (paged! rq total size at)
       (page rq 200 "user/settings/organization"))))
-(define-page! "repos"                       ; the same list for everybody: folders without a repository, for administrators, aren't shown
+(define-page! "repos"                       ; for who may take on or delete folders without a repository: the folders
   (lambda (rq u _)
-    (let* ((size (per-page)) (at (page-asked rq)))
-      (put! rq 'Title (tr-text "settings.repos") 'PageIsSettingsRepos #t 'allowAdopt #f 'allowDelete #f 'ContextUser (hash-get (rq-data rq) 'SignedUser)
-        'Repos (map (lambda (r)
-                      (let* ((x (small-repo r u)) (from (and (on? (hash-ref r 'is_fork)) (seen-repo (or (hash-ref r 'fork_id) 0) u))))
-                        (if from (set-field! x 'BaseRepo from) (set-field! x 'IsFork #f)) x)) ; of one they can't see any more, not even the name
-                    (rows "SELECT * FROM repository WHERE owner_id = ? ORDER BY updated_unix DESC LIMIT ? OFFSET ?" (id-of u) size (* size (- (min at 100000) 1)))))
-      (paged! rq (value "SELECT count(*) FROM repository WHERE owner_id = ?" (id-of u)) size at)
+    (let* ((size (per-page)) (at (page-asked rq)) (adopts? (may-adopt? u)) (deletes? (may-delete-folders? u))
+           (shown (lambda (r)
+                    (let* ((x (small-repo r u)) (from (and (on? (hash-ref r 'is_fork)) (seen-repo (or (hash-ref r 'fork_id) 0) u))))
+                      (if from (set-field! x 'BaseRepo from) (set-field! x 'IsFork #f)) x)))) ; of one they can't see any more, not even the name
+      (put! rq 'Title (tr-text "settings.repos") 'PageIsSettingsRepos #t 'allowAdopt adopts? 'allowDelete deletes? 'ContextUser (hash-get (rq-data rq) 'SignedUser))
+      (if (or adopts? deletes?)
+        (let* ((all (folders-of u)) (l (first-of (let (from (* size (- (min at 100000) 1))) (if (>= from (length all)) [] (list-tail all from))) size)) (t (make-hash-table)))
+          (for-each (lambda (name) (let (r (repo-by-name u name)) (when r (hash-put! t (string->symbol name) (shown r))))) l)
+          (put! rq 'Dirs l 'ReposMap t) (paged! rq (length all) size at))
+        (begin
+          (put! rq 'Repos (map shown (rows "SELECT * FROM repository WHERE owner_id = ? ORDER BY updated_unix DESC LIMIT ? OFFSET ?" (id-of u) size (* size (- (min at 100000) 1)))))
+          (paged! rq (value "SELECT count(*) FROM repository WHERE owner_id = ?" (id-of u)) size at)))
       (page rq 200 "user/settings/repos"))))
+(define-post! "repos/unadopted"
+  (lambda (rq u f)
+    (let ((name (form-value f "id")) (what (form-value f "action")) (to "/user/settings/repos"))
+      (cond ((and (string=? what "adopt") (may-adopt? u) (left-folder? u name)) (adopted-or-why rq to name (lambda () (adopt! u u name))))
+            ((and (string=? what "delete") (may-delete-folders? u) (left-folder? u name)) (delete-left-folder! u name) (told rq to "success" (tr "repo.delete_preexisting_success" name)))
+            (else (redirect to))))))
+(def (adopted-or-why rq to shown work)
+  (let (why (try-making (lambda () (work) #f) (lambda (kind what) (string-append (go-text what) " can't become a repository: " (symbol->string kind)))))
+    (if why (told rq to "error" why) (told rq to "success" (tr "repo.adopt_preexisting_success" shown)))))
 (define-page! "blocked_users"
   (lambda (rq u _)
     (put! rq 'Title (tr-text "settings.blocked_users") 'PageIsBlockedUsers #t

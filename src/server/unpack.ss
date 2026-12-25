@@ -1,6 +1,6 @@
 ;;; unpack.ss: looks into archives somebody sent: a .zip's list and single files, a .tar's files one after the other, plain or gzip.
 ;;; Nothing is ever written to the disk, names are only compared, and what comes out is counted: a small file that unpacks to a huge one is refused.
-(import :std/io :std/encoding/zlib :std/string/misc)
+(import :std/io :std/encoding/zlib :std/string/misc :std/os/process (only-in "git" starter starter?))
 (export #t)
 
 (def (bad-archive why) (error (string-append "bad archive: " why)))
@@ -48,7 +48,7 @@
 ;;; Tar
 
 ;; each: (lambda (name size (lambda (most) bytes)) …) for every plain file; what it doesn't read is skipped. A true answer ends it and is the result
-(def (tar-find open each most: (most 1073741824))   ; most: bytes altogether, unpacked
+(def (tar-find open each most: (most 1073741824) all?: (all? #f)) ; most: bytes altogether, unpacked; all?: folders and links too, as empty ones
   (call-with-reader* open
     (lambda ((r : Reader))
       (let ((block (make-u8vector 512)) (sink (make-u8vector 65536)) (left most))
@@ -69,13 +69,20 @@
                  (let* ((read? #f) (answer (each (or long (if (string=? before "") name (string-append before "/" name))) size
                                              (lambda (most) (when (> size most) (bad-archive "a file in it is too big")) (set! read? #t) (spend! size) (let (b (make-u8vector size)) (when (> size 0) (unless (full! b size) (bad-archive "it ends too early"))) b)))))
                    (or answer (begin (skip! (if read? pad (+ size pad))) (loop #f)))))
-                (else (skip! (+ size pad)) (loop #f))))))))))
+                (else (or (and all? (memv kind '(#\1 #\2 #\3 #\4 #\5 #\6)) (each (or long (if (string=? before "") name (string-append before "/" name))) 0 (lambda (_) (u8vector)))) (begin (skip! (+ size pad)) (loop #f))))))))))))
 (def (pax-path s)                           ; "23 path=…\n"
   (let loop ((l (string-split s #\newline)))
     (cond ((null? l) #f) ((let (i (string-index (car l) #\space)) (and i (let (rest (substring (car l) (+ i 1) (string-length (car l)))) (and (string-prefix? "path=" rest) (substring rest 5 (string-length rest)))))) => identity) (else (loop (cdr l))))))
-;; open: a path or bytes; gzip is unpacked, what else it may be is read as it is
+;; what a program makes of a file, to be read like one: (tar-find (unpacked-by "/usr/bin/bunzip2" "-c" path) …)
+(def (unpacked-by program . args)
+  (lambda (use)
+    (using (p (start-process! program (cons (path-strip-directory program) args) directory: "/tmp" environment: ["PATH=/usr/bin:/bin"] gxexec: starter? helper: starter) : Process)
+      (unwind-protect
+       (begin (with-catch void (lambda () (Closer-close (p.stdin)))) (use (p.stdout)))
+       (begin (with-catch void (lambda () (p.signal 9))) (with-catch void (lambda () (p.wait))) (p.close))))))
+;; open: a path, bytes or (lambda (use) …); gzip is unpacked, what else it may be is read as it is
 (def (call-with-reader* open use)
   (def (go (b : BufferedReader))
     (let* ((x (b.peek-u8)) (gzip? (eqv? x 31)))
       (if gzip? (using (r (open-inflate-reader b) : Reader) (unwind-protect (use r) (r.close))) (use (Reader b)))))
-  (if (u8vector? open) (go (open-buffered-reader open)) (call-with-file-reader open (lambda (r) (go (open-buffered-reader r))))))
+  (cond ((procedure? open) (open (lambda (r) (go (open-buffered-reader r))))) ((u8vector? open) (go (open-buffered-reader open))) (else (call-with-file-reader open (lambda (r) (go (open-buffered-reader r)))))))

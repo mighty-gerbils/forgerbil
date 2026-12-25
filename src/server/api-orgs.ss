@@ -1,7 +1,7 @@
 ;;; api-orgs.ss: the API's addresses for organisations, their members, teams, labels and who they blocked (routers/api/v1/org).
 ;;; Stricter than Forgejo: whoever may not see an organisation is told everywhere that it isn't there, also of its members and
 ;;; labels; a token for public things stays with public organisations, one for some repositories changes nothing here.
-(import :std/net/http/server :std/string/misc "../text/patterns"
+(import "../text/lists" :std/net/http/server :std/string/misc "../text/patterns"
         "../template/value" "settings" "helpers" "db" "model" "web" "issues" "orgs" "api" "api-objects" "api-read"
         (only-in "issue-sets" colour-of change-label! delete-label!) (only-in "issue-write" insert!) (only-in "invitations" by-invitation? invite! live?) (only-in "issue-forms" blank-text?) (only-in "api-write" nothing colour-asked label-fields))
 (export #t)
@@ -154,7 +154,7 @@
     (cond ((pair? by-map) (let (l (map (lambda (p) (cons (unit-named (car p)) (mode-named (cdr p)))) by-map)) (unless (= (length l) (length (unique (map car l)))) (stop 422 "[units_map]: the same unit twice")) (list-sort (lambda (a b) (< (car a) (car b))) l)))
           ((pair? by-name) (map (lambda (n) (cons n mode)) (unique (map unit-named by-name)))) (else #f))))
 (def (least units mode)                     ; the team's own mode, when each unit has its own: the least of them, trackers and wikis elsewhere left out
-  (let (l (filter (lambda (n) (> n 0)) (map cdr (filter (lambda (p) (not (memv (car p) '(6 7)))) units)))) (if (null? l) 0 (apply min l))))
+  (let (l (filter (lambda (n) (> n 0)) (map cdr (filter (lambda (p) (not (memv (car p) '(6 7)))) units)))) (if (null? l) 0 (least-of l))))
 (def (team-name! name) (unless (rx-find "^[0-9a-zA-Z_.-]+$" name) (stop 422 "[name]: AlphaDashDot")))
 (def (team-asked c needed)                  ; => the fields
   (let (given (body c (append needed team-fields))) (short! given '("name" 255) '("description" 255)) given))

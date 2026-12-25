@@ -1,7 +1,7 @@
 ;;; api-repo-settings.ss: the API's addresses for a repository's settings: changing, deleting, giving away, collaborators, teams, deploy
 ;;; keys, topics, who watches and stars it (routers/api/v1/repo, routers/api/v1/user/{star,watch}.go). What happens is in repo-changes.ss,
 ;;; as for the pages. As in Forgejo an archived repository's settings can be changed, or it could never be brought back.
-(import :std/net/http/server :std/string/misc "../text/patterns"
+(import "../text/lists" :std/net/http/server :std/string/misc "../text/patterns"
         "../template/value" "settings" "helpers" "db" "model" "web" "api" "api-objects" (except-in "api-read" words) "api-orgs" (only-in "api-write" admin! nothing) (only-in "api-repos" size! name! may-be!)
         (only-in "issue-view" unit-config config-on?) (only-in "pulls" text-of-config styles) (only-in "issue-write" blocked?) (only-in "accounts" key-line-of site?) "orgs" "repositories" "repo-changes"
         (only-in "repo-settings" outside-url? tracker-format?) (only-in "protection-pages" begin-at!))
@@ -92,7 +92,7 @@
      ((not (given "has_pull_requests" (has? 3))) (when (has? 3) (off! 3)))
      ((may? 3)
       (let* ((there? (has? 3)) (config (if there? (unit-config repo 3) (hash))) (style (lambda (k name) (given name (text-of-config config k (if there? "" "merge"))))))
-        (on! 3 (apply config-json (append (apply append (map (lambda (s) (with ([k name first] s) [(symbol->string k) (given name (if there? (config-on? config k (eq? k 'AllowRebaseUpdate)) first))])) pull-switches))
+        (on! 3 (apply config-json (append (append-all (map (lambda (s) (with ([k name first] s) [(symbol->string k) (given name (if there? (config-on? config k (eq? k 'AllowRebaseUpdate)) first))])) pull-switches))
                                           ["DefaultMergeStyle" (style 'DefaultMergeStyle "default_merge_style") "DefaultUpdateStyle" (style 'DefaultUpdateStyle "default_update_style") "DefaultAllowMaintainerEdit" (given "default_allow_maintainer_edit" (config-on? config 'DefaultAllowMaintainerEdit #f))]))
              0))))
     (for-each (lambda (p) (when (and (sent (car p)) (may? (cdr p))) (if (given (car p)) (on! (cdr p) #f 0) (off! (cdr p))))) '(("has_projects" . 8) ("has_releases" . 4) ("has_packages" . 9) ("has_actions" . 10)))

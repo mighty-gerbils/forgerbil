@@ -1,6 +1,6 @@
 ;;; api-admin.ss: the API's addresses for administrators (routers/api/v1/admin): accounts, their keys, tokens and addresses,
 ;;; organisations, tasks. A security boundary: each asks `admin!`, whatever the token says its scope is.
-(import (only-in "api-orgs" define-org! owner!) :std/string/misc "../template/value" "settings" (only-in "helpers" moment? moment-seconds) "db" "model" "web" "api" "api-objects" "accounts" "people-changes" "tasks" (only-in "sources" source-by-id outside-user!)
+(import "../text/lists" (only-in "api-orgs" define-org! owner!) :std/string/misc "../template/value" "settings" (only-in "helpers" moment? moment-seconds) "db" "model" "web" "api" "api-objects" "accounts" "people-changes" "tasks" (only-in "sources" source-by-id outside-user!) "adopt" (only-in "repositories" try-making)
         (only-in "api-read" ok id-of row-id listed!) (only-in "issues" like) (only-in "orgs" refusal? refusal-words new-org! organization?) (only-in "api-keys" key-added)
         (only-in "api-orgs" org-json org-fields checked-org! short! change visibility-name) (only-in "api-repos" repo-fields make-asked!) (only-in "api-people" token-routes!))
 (export #t)
@@ -25,7 +25,7 @@
            (parts (append (if (string=? login "") [] [["user.login_name = ?" login]]) (if (only-digits? source) [["user.login_source = ?" (string->number source)]] [])
                           (if (string=? codes "") [] [[(string-append "user.id " (if (said-yes? codes) "" "NOT ") "IN (SELECT uid FROM two_factor UNION SELECT user_id FROM webauthn_credential)")]])))
            (condition (joined (cons "user.type = 0" (map car parts)) " AND ")))
-      (let-values (((l total) (found-page c "user" condition (apply append (map cdr parts)) (order-asked c)))) (paged! c total #t) (ok (map (cut user-for c <>) l))))))
+      (let-values (((l total) (found-page c "user" condition (append-all (map cdr parts)) (order-asked c)))) (paged! c total #t) (ok (map (cut user-for c <>) l))))))
 (def (only-digits? s) (and (< 0 (string-length s) 16) (andmap char-numeric? (string->list s))))
 (def seen-numbers '(("public" . 0) ("limited" . 1) ("private" . 2)))
 (def (seen-asked given) (let (s (or (given "visibility") "")) (cond ((string=? s "") #f) ((assoc s seen-numbers) => cdr) (else (stop 422 "[Visibility]: In")))))
@@ -66,8 +66,8 @@
              (when (given "source_id") (let (s (source-by-id (given "source_id"))) (run! "UPDATE user SET login_type = ?, login_source = ?, login_name = ? WHERE id = ?" (if s (hash-ref s 'type) 1) (given "source_id") (given "login_name") (row-id u))))
              (unless (or (string=? password "") (memv (hash-ref (user-by-id (row-id u)) 'login_type) '(2 3 5))) (set-password! u password))
              (when (given "email") (set-main-email! u (given "email")))
-             (let (columns (append (apply append (map (lambda (n) (if (given n) [n (given n)] [])) texts))
-                                   (apply append (map (lambda (p) (let (v (given (car p) 'not)) (if (eq? v 'not) [] [(cdr p) (if v 1 0)]))) flags))
+             (let (columns (append (append-all (map (lambda (n) (if (given n) [n (given n)] [])) texts))
+                                   (append-all (map (lambda (p) (let (v (given (car p) 'not)) (if (eq? v 'not) [] [(cdr p) (if v 1 0)]))) flags))
                                     (if most ["max_repo_creation" most] []) (if seen ["visibility" seen] [])))
                (when (pair? columns) (apply set-account! u columns)))))))
       (unless (string=? password "") (end-other-sessions! (row-id u) #f))
@@ -132,3 +132,13 @@
       (ok (map (lambda (t) (vector "name" (field t 'Name []) "schedule" (field t 'Spec []) "next" (moment-of (field t 'Next [])) "prev" (moment-of (field t 'Prev [])) "exec_times" (field t 'ExecTimes []))) (part-of l c))))))
 (def (moment-of m) (cond ((integer? m) (if (zero? m) never (time-of m))) ((moment? m) (let (n (moment-seconds m)) (if (<= n 0) never (time-of n)))) (else never)))
 (define-admin-api! "POST" "cron/:" (lambda (c name) (unless (member name (task-names)) (missing)) (run-task! name) (nothing* 204)))
+
+;;; Folders without a repository
+
+(define-admin-api! "GET" "unadopted"
+  (lambda (c) (let (all (left-folders (asked c "query"))) (paged! c (length all) #f) (ok (part-of all c)))))
+(def (with-left-folder c owner name work)
+  (let (u (user-by-name owner)) (unless (and u (left-folder? u name)) (missing)) (work u)) (nothing* 204))
+(define-admin-api! "POST" "unadopted/:/:"
+  (lambda (c owner name) (with-left-folder c owner name (lambda (u) (let (why (try-making (lambda () (adopt! (call-user c) u name) #f) (lambda (kind what) (symbol->string kind)))) (when why (stop 422 (string-append "it can't become a repository: " why))))))))
+(define-admin-api! "DELETE" "unadopted/:/:" (lambda (c owner name) (with-left-folder c owner name (cut delete-left-folder! <> name))))

@@ -180,4 +180,4 @@
                     (cond ((member "hans" wanted) (named "zh-CN")) ((or (member "hk" wanted) (member "mo" wanted)) (named "zh-HK")) ((or (member "hant" wanted) (member "tw" wanted) (member "my" wanted)) (named "zh-TW")) (else (named "zh-CN"))))
                    ((string=? base "pt") (if (or (null? (cdr wanted)) (member "us" wanted)) (named "pt-BR") (named "pt-PT"))) (else #f))
              (car there)))))
-(def (joined-with l between) (if (null? l) "" (apply string-append (car l) (map (cut string-append between <>) (cdr l)))))
+(def (joined-with l between) (if (null? l) "" (string-concatenate (cons* (car l) (map (cut string-append between <>) (cdr l))))))

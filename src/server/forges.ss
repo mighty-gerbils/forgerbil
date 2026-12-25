@@ -3,7 +3,7 @@
 ;;; A SECURITY BOUNDARY: the address is one that somebody here named, so remotes.ss is asked again for every question and every redirect; name, password
 ;;; and token go to that host only; answers are limited in size and depth, and nothing in them is trusted: numbers, names of branches and commits
 ;;; are looked at here, texts lose their NULs. brought.ss writes the rows.
-(import :std/error :std/io :std/string/misc :std/encoding/base64 (only-in :std/net/ssl default-client-ssl-context insecure-client-ssl-context) (only-in :std/encoding/json string->json JSONReadOptions)
+(import "../text/lists" :std/error :std/io :std/string/misc :std/encoding/base64 (only-in :std/net/ssl default-client-ssl-context insecure-client-ssl-context) (only-in :std/encoding/json string->json JSONReadOptions)
         "../text/patterns" "../template/value" "settings" "helpers" "git" (only-in "web" log-line) (only-in "api" time-from) (only-in "hook-sender" why ask-by make-rules header-in read-by-parts parts-of) "mirror-rows" "remotes")
 (export #t)
 
@@ -56,7 +56,7 @@
 (def (whole-answer status reader length)
   (let (parts [])
     (read-by-parts reader length most-of-a-page (lambda (b start end) (set! parts (cons (subu8vector b start end) parts))))
-    (apply u8vector-append (reverse parts))))
+    (u8vector-concatenate (reverse parts))))
 (def (parsed-answer b)
   (if (too-deep? b) (raise (make-fault-of-forge 0 "The other server's answer is nested too deep"))
     (with-catch (lambda (_) (raise (make-fault-of-forge 0 "The other server's answer can't be read"))) (lambda () (string->json (text-of b) (JSONReadOptions object-as-hash: #t))))))
@@ -68,7 +68,7 @@
   (let* ((left (forge-left f)) (now (current-seconds)) (of (lambda (i) (let (l (vector-ref left i)) (if (or (not l) (> now (cdr l))) 1000000000 (car l))))))
     (let (best (let loop ((i 1) (best 0)) (if (< i (vector-length left)) (loop (+ i 1) (if (> (of i) (of best)) i best)) best)))
       (if (> (of best) 0) best
-        (let (soonest (apply min (map cdr (filter identity (vector->list left)))))
+        (let (soonest (least-of (map cdr (filter identity (vector->list left)))))
           (when (> (- soonest now) 7500) (raise (make-fault-of-forge 429 "The other server takes no more questions for hours: its limit is reached")))
           (pause! f (+ 1 (max 0 (- soonest now)))) (ready-key! f))))))
 (def (keep-left! f i headers)
@@ -118,7 +118,7 @@
            (link (void)) ; Forgejo and GitHub leave it out only when there is one page
            ((>= (length l) size) (loop (+ page 1) [] first))
            (else (void))))))))
-(def (all-pages f size path . query) (let (out []) (apply each-page f size (lambda (l) (set! out (cons l out))) path query) (apply append (reverse out))))
+(def (all-pages f size path . query) (let (out []) (apply each-page f size (lambda (l) (set! out (cons l out))) path query) (append-all (reverse out))))
 
 ;; a file that belongs to a release, written where take-part! puts it. fill: (lambda (reader length) …)
 (def (get-file f url fill) (let-values (((_ made) (ask-forge f url (lambda (status reader length) (if (= status 200) (fill reader length) (whole-answer status reader length))) "application/octet-stream" (max 600 (seconds-for "MIGRATE" 600))))) made))
@@ -137,7 +137,7 @@
   (using (r :- remote)
     (let* ((parts (address-parts r)) (host (if (string=? r.host "www.github.com") "github.com" r.host)) (n (length parts)))
       (let* ((start (string-append r.scheme "://" host (if r.port (string-append ":" (number->string r.port)) ""))) (folder (list-head* parts (- n 2))) (folder (if (and (eqv? kind 7) (pair? folder) (string=? (last folder) "git")) (list-head* folder (- (length folder) 1)) folder))
-             (path (joined (map path-escape (list-tail parts (- n 2))) "/")) (base (if (eqv? kind 4) start (string-append start (apply string-append (map (lambda (p) (string-append "/" (path-escape p))) folder)))))
+             (path (joined (map path-escape (list-tail parts (- n 2))) "/")) (base (if (eqv? kind 4) start (string-append start (string-concatenate (map (lambda (p) (string-append "/" (path-escape p))) folder)))))
              (tokens (filter (lambda (s) (not (string=? s ""))) (map string-trim (string-split token #\,)))) (basic (if (and r.user (not (string=? r.user ""))) [(cons "Authorization" (string-append "Basic " (base64-encode (string->utf8 (string-append r.user ":" (or r.password "")))))) ] []))
              (keys (cond ((null? tokens) [basic]) ((memv kind '(2 7)) (map (lambda (t) [(cons "Authorization" (string-append "Bearer " t))]) tokens)) ((eqv? kind 4) [[(cons "Authorization" (string-append "Bearer " (string-trim token)))]]) (else [[(cons "Authorization" (string-append "token " (string-trim token)))]])))
              (api (case kind ((2) (if (string=? base "https://github.com") "https://api.github.com/" (string-append base "/api/v3/"))) ((7) (string-append base "/api/v3/")) ((4) (string-append base "/api/v4/")) (else (string-append base "/api/v1/"))))
@@ -165,8 +165,8 @@
       [(cons "Authorization" (string-append "Bearer " t))])))
 
 (def (under? url base) (string-prefix? (string-append base "/") url))
-(def (repos f . more) (string-append "repos/" (forge-path f) (apply string-append (map (lambda (m) (if (number? m) (number->string m) m)) more))))
-(def (project f . more) (string-append "projects/" (number->string (forge-project f)) (apply string-append (map (lambda (m) (if (number? m) (number->string m) m)) more))))
+(def (repos f . more) (string-append "repos/" (forge-path f) (string-concatenate (map (lambda (m) (if (number? m) (number->string m) m)) more))))
+(def (project f . more) (string-append "projects/" (number->string (forge-project f)) (string-concatenate (map (lambda (m) (if (number? m) (number->string m) m)) more))))
 (def (github? f) (and (memv (forge-kind f) '(2 7)) #t)) (def (gitlab? f) (eqv? 4 (forge-kind f))) (def (gitea? f) (and (memv (forge-kind f) '(3 9)) #t)) (def (gogs? f) (eqv? 5 (forge-kind f)))
 ;; how many at a time
 (def page-sizes (make-hash-table))
@@ -256,7 +256,7 @@
 (def (rx-replace** p s make)
   (let loop ((from 0) (out []))
     (let (m (rx-positions p s from))
-      (if (not m) (apply string-append (reverse (cons (substring s from (string-length s)) out)))
+      (if (not m) (string-concatenate (reverse (cons (substring s from (string-length s)) out)))
         (loop (cdar m) (cons* (make (map (lambda (r) (and r (substring s (car r) (cdr r)))) m)) (substring s from (caar m)) out))))))
 
 ;;; Comments. kind: what sort it is in the table comment
@@ -274,7 +274,7 @@
     (cond
      ((gitlab? f)
       (let (path (project f (if (hash-ref i 'pull?) "/merge_requests/" "/issues/") there))
-        (append (apply append (map (lambda (d) (filter-map (cut note-in f <> number) (many (at d "notes")))) (all-pages f 100 (string-append path "/discussions") "per_page" 100)))
+        (append (append-all (map (lambda (d) (filter-map (cut note-in f <> number) (many (at d "notes")))) (all-pages f 100 (string-append path "/discussions") "per_page" 100)))
                 (filter-map (cut event-in <> number) (all-pages f 100 (string-append path "/resource_state_events") "per_page" 100)))))
      ((gogs? f) (map (cut comment-in f <> number #f) (filter (lambda (j) (and (not (string=? (word j "body") "")) (at j "user"))) (many (get f (repos f "/issues/" there "/comments"))))))
      (else (map (lambda (j) (comment-in f j number (repos f "/issues/comments/" (count* j "id") "/reactions"))) (all-pages f (size-of f) (repos f "/issues/" there "/comments") (per f) (size-of f)))))))

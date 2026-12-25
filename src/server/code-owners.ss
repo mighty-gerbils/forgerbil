@@ -1,7 +1,7 @@
 ;;; code-owners.ss: a CODEOWNERS file on the default branch says who is asked to review what (models/issues/pull.go, services/issue/pull.go):
 ;;; each line a regular expression, for the whole path of a file, and then users and @organisation/team. The file comes from whoever may
 ;;; push. Stricter than Forgejo: only teams that see the repository are asked, and only so many lines and files are looked at.
-(import :std/string/misc "../text/patterns" "../template/value" "helpers" "db" "git" "model" "protection" "web" (only-in "repo" file-warnings) "issues" "issue-write" "pulls" "merges" "reviews")
+(import "../text/lists" :std/string/misc "../text/patterns" "../template/value" "helpers" "db" "git" "model" "protection" "web" (only-in "repo" file-warnings) "issues" "issue-write" "pulls" "merges" "reviews")
 (export owners-in)
 
 (defstruct owned (rx not? users teams) final: #t)
@@ -12,7 +12,7 @@
             ((memv (car l) '(#\space #\tab)) (loop (cdr l) [] (done))) (else (loop (cdr l) (cons (car l) word) out))))))
 (def (owners-in s)                          ; => (values rules, what is wrong with it)
   (let loop ((l (string-split (string-subst s "\r\n" "\n") #\newline)) (n 1) (rules []) (wrong []))
-    (def (says . words) (string-append "Line: " (number->string n) ": " (apply string-append words)))
+    (def (says . words) (string-append "Line: " (number->string n) ": " (string-concatenate words)))
     (if (or (null? l) (> n 2000)) (values (reverse rules) (reverse (if (null? l) wrong (cons (string-append "File too big: truncated while on line " (number->string n)) wrong))))
       (let (words (tokens (car l)))
         (cond
@@ -45,8 +45,8 @@
        (let*-values (((rules _) (owners-in (text-of bytes))) ((files) (let cut ((l (files-changed directory from head)) (n 0) (out [])) (if (or (null? l) (= n 3000)) (reverse out) (cut (cdr l) (+ n 1) (cons (car l) out))))) ((end) (+ (time->seconds (current-time)) 3))
                      ((meant) (filter (lambda (r) (and (< (time->seconds (current-time)) end) (ormap (lambda (f) (let (fits? (and (rx-find (owned-rx r) f) #t)) (if (owned-not? r) (not fits?) fits?))) files))) rules))
                      ((unique) (lambda (l) (let loop ((l l) (seen []) (out [])) (cond ((null? l) (reverse out)) ((memv (id-of (car l)) seen) (loop (cdr l) seen out)) (else (loop (cdr l) (cons (id-of (car l)) seen) (cons (car l) out)))))))
-                     ((users) (filter (lambda (u) (and (eqv? (hash-ref u 'type) 0) (not (eqv? (id-of u) (id-of poster))) (can? (mode-of u (id-of repo)) repo 3 1))) (unique (apply append (map owned-users meant)))))
-                     ((teams) (filter (lambda (t) (and (eqv? (hash-ref t 'org_id) (hash-ref repo 'owner_id)) (value "SELECT id FROM team_repo WHERE team_id = ? AND repo_id = ?" (id-of t) (id-of repo)))) (unique (apply append (map owned-teams meant))))))
+                     ((users) (filter (lambda (u) (and (eqv? (hash-ref u 'type) 0) (not (eqv? (id-of u) (id-of poster))) (can? (mode-of u (id-of repo)) repo 3 1))) (unique (append-all (map owned-users meant)))))
+                     ((teams) (filter (lambda (t) (and (eqv? (hash-ref t 'org_id) (hash-ref repo 'owner_id)) (value "SELECT id FROM team_repo WHERE team_id = ? AND repo_id = ?" (id-of t) (id-of repo)))) (unique (append-all (map owned-teams meant))))))
          (lambda () (for-each (lambda (u) (ask! poster repo i u)) users) (for-each (lambda (t) (ask-team! poster repo i t)) teams)))))))
 (draft-no-more (lambda (repo i) (((who-owns) repo i))))
 (file-warnings (cons (lambda (path s) (and (member path places) (let-values (((_ wrong) (owners-in s))) (and (pair? wrong) (joined wrong "\n"))))) (file-warnings)))

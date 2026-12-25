@@ -1,6 +1,6 @@
 ;;; api-read.ss: what the API can be asked for: the server, users, repositories, code, issues, pull requests.
 ;;; The addresses and scopes are those of routers/api/v1/api.go.
-(import (only-in "repo" media-file) :std/error :std/io (only-in :std/net/http/server Request) :std/string/misc "../text/patterns"
+(import "../text/lists" (only-in "repo" media-file) :std/error :std/io (only-in :std/net/http/server Request) :std/string/misc "../text/patterns"
         "../template/value" "settings" "helpers" "db" "files" "model" "web" "git" "repo" "diff" "issues" "issue-view" "pulls" "commits" "api" "api-objects")
 (export #t)
 
@@ -47,7 +47,7 @@
   (let* ((u (user-by-name name)) (rq (call-rq c)) (now (and (not u) (member (rq-method rq) '("GET" "HEAD")) (user-moved name))))
     (when (and now (sees-user? c now))
       (using (req (rq-raw rq) : Request)
-        (raise (make-answer 301 (list (cons "Location" (string-append (let on ((l (rq-path rq))) (cond ((null? l) "") ((string=? (car l) name) (apply string-append "/" (path-escape (hash-ref now 'name)) (map (lambda (n) (string-append "/" (path-escape n))) (cdr l)))) (else (string-append "/" (path-escape (car l)) (on (cdr l)))))) (if req.url.query (string-append "?" req.url.query) "")))) (u8vector)))))
+        (raise (make-answer 301 (list (cons "Location" (string-append (let on ((l (rq-path rq))) (cond ((null? l) "") ((string=? (car l) name) (string-concatenate (cons* "/" (path-escape (hash-ref now 'name)) (map (lambda (n) (string-append "/" (path-escape n))) (cdr l))))) (else (string-append "/" (path-escape (car l)) (on (cdr l)))))) (if req.url.query (string-append "?" req.url.query) "")))) (u8vector)))))
     (if (and u (sees-user? c u)) u (stop 404 (string-append "user redirect does not exist [name: " name "]")))))
 (define-api! "GET" "users/:" ["user"] (lambda (c name) (ok (user-for c (user-named c name)))))
 
@@ -79,7 +79,7 @@
   (let* ((q (string-trim (asked c "q"))) (mode (asked c "mode")) (uid (asked-number c "uid")) (first (asked-number c "priority_owner_id")) (sort (asked c "sort")) (order (asked c "order")) (down? (string=? order "desc")) (topic? (asked? c "topic" #f))
          (words (filter (lambda (w) (not (string=? w ""))) (string-split (string-downcase q) #\,))) (slash (string-split (string-downcase q) #\/)) (star (asked-number c "starredBy")) (team (asked-number c "team_id"))
          (by-topic (lambda (w) (if topic? ["repository.id IN (SELECT rt.repo_id FROM repo_topic rt JOIN topic t ON t.id = rt.topic_id WHERE t.name = ?)" w] ["repository.id IN (SELECT rt.repo_id FROM repo_topic rt JOIN topic t ON t.id = rt.topic_id WHERE t.name LIKE ? ESCAPE '\\')" (like w)])))
-         (by-name (lambda (w) ["repository.lower_name LIKE ? ESCAPE '\\'" (like w)])) (by-text (lambda (w) ["lower(repository.description) LIKE ? ESCAPE '\\'" (like w)])) (either (lambda (l) (cons (joined (map (lambda (x) (string-append "(" (car x) ")")) l) " OR ") (apply append (map cdr l)))))
+         (by-name (lambda (w) ["repository.lower_name LIKE ? ESCAPE '\\'" (like w)])) (by-text (lambda (w) ["lower(repository.description) LIKE ? ESCAPE '\\'" (like w)])) (either (lambda (l) (cons (joined (map (lambda (x) (string-append "(" (car x) ")")) l) " OR ") (append-all (map cdr l)))))
          (by (if (string=? sort "") "repository.name" (or (way sort down?) (wrong (string-append "Invalid sort mode: \"" sort "\""))))))
     (unless (member order '("" "asc" "desc")) (wrong (string-append "Invalid sort order: \"" order "\"")))
     (unless (member mode '("" "source" "fork" "mirror" "collaborative")) (wrong (string-append "Invalid search mode: \"" mode "\"")))
@@ -176,7 +176,7 @@
 (define-repo-api! "raw/*" code 1 (by-path #f))
 (define-repo-api! "media/*" code 1 (by-path #t))
 (define-repo-api! "languages" code 1
-  (lambda (c) (ok (list->vector (apply append (map (lambda (r) [(hash-ref r 'language) (hash-ref r 'size)]) (rows "SELECT language, size FROM language_stat WHERE repo_id = ? ORDER BY size DESC" (row-id (call-repo c)))))))))
+  (lambda (c) (ok (list->vector (append-all (map (lambda (r) [(hash-ref r 'language) (hash-ref r 'size)]) (rows "SELECT language, size FROM language_stat WHERE repo_id = ? ORDER BY size DESC" (row-id (call-repo c)))))))))
 
 ;;; Labels and milestones
 

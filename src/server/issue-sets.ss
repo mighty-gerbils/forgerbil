@@ -20,7 +20,7 @@
 
 (def (colour-of s)                          ; "#aabbcc", or #f
   (let* ((s (string-downcase (string-trim s))) (s (if (memv (string-length s) '(3 6)) (string-append "#" s) s)) (m (rx-find "^#(?:([0-9a-f])([0-9a-f])([0-9a-f])|[0-9a-f]{6})$" s)))
-    (and m (if (= (string-length s) 4) (apply string-append "#" (map (lambda (c) (string-append c c)) (cdr m))) s))))
+    (and m (if (= (string-length s) 4) (string-concatenate (cons* "#" (map (lambda (c) (string-append c c)) (cdr m)))) s))))
 (def (new-label! repo name description colour exclusive?)
   (let (at (now)) (insert! "label" 'repo_id (id-of repo) 'org_id 0 'name name 'exclusive (if exclusive? 1 0) 'description description 'color colour 'num_issues 0 'num_closed_issues 0 'created_unix at 'updated_unix at 'archived_unix 0)))
 

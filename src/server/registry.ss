@@ -15,6 +15,10 @@
 
 (def registries (make-hash-table))          ; type => (proc . how errors are written)
 (def (define-registry! type error-answer proc) (hash-put! registries type (cons proc error-answer)))
+(def open-ways (make-hash-table))           ; type => (lambda (method rest) …): is this answered whoever asks? What does it gives nothing away
+(def (define-open-ways! type proc) (hash-put! open-ways type proc))
+(def callers (make-hash-table))             ; type => (lambda (rq) …): a call, for who shows in this kind's own way who they are, or #f: not in that way
+(def (define-caller! type proc) (hash-put! callers type proc))
 
 (def (plain-text status words* . headers) (make-answer status (append headers '(("Content-Type" . "text/plain;charset=utf-8") ("X-Content-Type-Options" . "nosniff"))) (string->utf8 words*)))
 (def (bare status . headers) (make-answer status headers (u8vector)))
@@ -24,10 +28,10 @@
 (def (refuse-access) (raise (plain-text 401 "reqPackageAccess\n" ask-again)))
 
 ;; who asks; a key in another program's own header is a token too
-(def (caller rq)
+(def (caller rq type)
   (with-catch (lambda (e) (if (answer? e) (raise (if (eqv? (answer-status e) 429) e (plain-text 401 "authGroup.Verify" ask-again))) (raise e)))
     (lambda ()
-      (let* ((key (header rq "X-NuGet-ApiKey")) (row (and key (not (header rq "Authorization")) (token-row key))) (c (if row (by-token rq row) (who-asks rq))))
+      (let* ((key (header rq "X-NuGet-ApiKey")) (row (and key (not (header rq "Authorization")) (token-row key))) (own (hash-get callers type)) (c (or (and own (own rq)) (if row (by-token rq row) (who-asks rq)))))
         (when (and (call-user c) (barred? (call-user c))) (raise (plain-text 401 "authGroup.Verify" ask-again))) c))))
 (def (mode-for c owner)                     ; the most its token allows too
   (let ((mode (package-mode (call-user c) owner)) (scope (call-scope c)) (only (call-only c)) (open? (public-owner? owner)))
@@ -38,18 +42,20 @@
      ((and scope (not (has-scope? scope #t "package"))) (min mode 1))
      (else mode))))
 (def (registry-call rq owner-name type rest)
-  (let ((owner (user-by-name owner-name)) (it (hash-get registries type)))
+  ;; <owner>/rpm.repo is a file of the kind rpm
+  (if (and (null? rest) (member type '("rpm.repo" "alt.repo"))) (registry-call rq owner-name (substring type 0 3) '(".repo"))
+   (let ((owner (user-by-name owner-name)) (it (hash-get registries type)))
     (cond
      ((not (and (packages-on?) it)) (plain-text 404 "404 page not found\n"))
      (else
-      (let (c (caller rq))
+      (let (c (caller rq type))
         (cond
          ((not owner) (plain-text 404 "Not found.\n"))
          (else
           (let (at (make-place rq c (call-user c) owner (mode-for c owner) type))
-            (when (< (place-mode at) 1) (refuse-access))
+            (when (< (place-mode at) 1) (let (open? (hash-get open-ways type)) (unless (and open? (open? (rq-method rq) rest)) (refuse-access))))
             (with-catch (lambda (e) (if (fault? e) ((cdr it) (fault-status e) (fault-words e)) (raise e)))
-              (lambda () (or ((car it) at (rq-method rq) rest) (plain-text 404 "404 page not found\n"))))))))))))
+              (lambda () (or ((car it) at (rq-method rq) rest) (plain-text 404 "404 page not found\n")))))))))))))
 (def (may-write! at) (unless (and (place-user at) (>= (place-mode at) 2)) (refuse-access)) (room-for-more! at))
 (def (room-for-more! at) (unless (equal? (rq-method (place-rq at)) "DELETE") (unless (room-for? (hash-ref (place-owner at) 'id) "size:assets:packages:all") (raise (plain-text 413 "quota exceeded")))))
 (def (loses! status words*) (raise (make-fault status words*)))
@@ -87,10 +93,10 @@
 (def (searched at)                          ; q= or text=, from and size => (values versions total): the latest of each package
   (let* ((rq (place-rq at)) (n (lambda (k) (let (n (string->number (query rq k))) (if (and (fixnum? n) (>= n 0)) n 0)))) (skip (if (string=? (query rq "skip") "") (n "from") (n "skip"))) (take (let (t (max (n "take") (n "size") (n "per_page"))) (if (zero? t) 50 (min t 100)))))
     (latest-versions at (string-trim (let (t (query rq "text")) (if (string=? t "") (query rq "q") t))) skip take)))
-(def (latest-versions at q skip take)
+(def (latest-versions at q skip take (order "package_version.created_unix DESC, package_version.id DESC"))
   (let (condition (string-append " FROM package_version JOIN package ON package.id = package_version.package_id WHERE package_version.id IN (SELECT max(package_version.id)" version-from "AND package.owner_id = ? AND package.type = ? AND package.lower_name LIKE ? ESCAPE '\\' GROUP BY package_version.package_id)"))
     (let (args [(id-of (place-owner at)) (place-type at) (string-append "%" (like-text (string-downcase q)) "%")])
-      (values (apply rows (string-append "SELECT package_version.*" condition " ORDER BY package_version.created_unix DESC, package_version.id DESC LIMIT ? OFFSET ?") (append args [take skip])) (apply value (string-append "SELECT count(*)" condition) args)))))
+      (values (apply rows (string-append "SELECT package_version.*" condition " ORDER BY " order " LIMIT ? OFFSET ?") (append args [take skip])) (apply value (string-append "SELECT count(*)" condition) args)))))
 (def (like-text s) (string-subst (string-subst (string-subst s "\\" "\\\\") "%" "\\%") "_" "\\_"))
 
 ;;; Fields of JSON somebody sent, of the kind they should be

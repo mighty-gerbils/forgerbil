@@ -65,7 +65,7 @@
          (part (lambda (type s) (string-append "Content-Type: " type "; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n" s "\r\n"))))
     (for-each (lambda (h) (when (or (string-index (cdr h) #\return) (string-index (cdr h) #\newline)) (error "a header of a mail in two lines" (car h)))) head)
     (string->utf8
-     (string-append (apply string-append (map (lambda (h) (string-append (car h) ": " (cdr h) "\r\n")) head))
+     (string-append (string-concatenate (map (lambda (h) (string-append (car h) ": " (cdr h) "\r\n")) head))
                     (if (setting-on? "mailer.SEND_AS_PLAIN_TEXT" #f) (part "text/plain" text)
                       (string-append "Content-Type: multipart/alternative;\r\n boundary=" mark "\r\n\r\n--" mark "\r\n" (part "text/plain" text) "--" mark "\r\n" (part "text/html" (quoted-printable body)) "--" mark "--\r\n"))))))
 (def (override) (settings-under "mailer.override_header."))
@@ -73,7 +73,7 @@
 ;; Our own HTML as text: paragraphs apart, a link's address behind it unless it is the link's words already
 (def (plain-text body)
   (let loop ((l (all-matches "<[^>]*>|[^<]+" (let (i (text-at body "<body>")) (if i (substring body i (string-length body)) body)))) (link #f) (out []))
-    (if (null? l) (tidy (apply string-append (reverse out)))
+    (if (null? l) (tidy (string-concatenate (reverse out)))
       (let* ((s (car l)) (m (rx-find "^<(/?)([a-zA-Z0-9]+)([^>]*)>?$" s)))
         (cond
          ((not (char=? (string-ref s 0) #\<)) (let (t (rx-replace* "\\s+" (unescaped s) " ")) (loop (cdr l) (and link (cons (car link) (string-append (cdr link) t))) (cons t out))))

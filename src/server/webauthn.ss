@@ -4,7 +4,7 @@
 (import :std/string/misc :std/encoding/json :std/encoding/base64 (only-in :std/crypto/digest sha256) (only-in :std/crypto/random random-bytes) "../template/value" "settings" "cbor" "sealed")
 (export new-challenge registering-options asserting-options check-registration check-assertion checked-counter url-base64 url-bytes)
 
-(def (no! . why) (error (apply string-append "security key: " why)))
+(def (no! . why) (error (string-concatenate (cons* "security key: " why))))
 (def (url-base64 bytes) (base64-encode bytes urlsafe: #t padding: #f))
 (def (url-bytes s (what "a field"))         ; => bytes, or an error
   (let (s (if (string? s) (string-trim-end s) (no! what " isn't there")))

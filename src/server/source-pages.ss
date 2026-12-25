@@ -1,6 +1,6 @@
 ;;; source-pages.ss: /admin/auths: where accounts come from besides this database (routers/web/admin/auths.go). `admin-page` has let only administrators in.
 ;;; Not here: PAM, which this server can't ask. Unlike Forgejo a source keeps its type, whatever a form says.
-(import :std/string/misc "../text/patterns" "../template/value" "locale" "helpers" "db" (only-in "model" text on?) "web" "page" (only-in "issue-forms" yes? whole longer?) (only-in "issue-write" id-of) (only-in "settings-pages" told sent-on) (only-in "accounts" words) (only-in "signing" wrong!) (only-in "ldap" ldap-filter) "sources" "providers")
+(import "../text/lists" :std/string/misc "../text/patterns" "../template/value" "locale" "helpers" "db" (only-in "model" text on?) "web" "page" (only-in "issue-forms" yes? whole longer?) (only-in "issue-write" id-of) (only-in "settings-pages" told sent-on) (only-in "accounts" words) (only-in "signing" wrong!) (only-in "ldap" ldap-filter) "sources" "providers")
 (export source-objects source-pages source-forms chosen-source)
 
 ;;; For the pages
@@ -14,7 +14,7 @@
       ((2 5) (let (n (hash-ref cfg "SecurityProtocol")) (put 'SecurityProtocol (type-object n)) (put 'SecurityProtocolName (if (<= 0 n 2) (list-ref protocols n) "")) (put 'UsePagedSearch (> (hash-ref cfg "SearchPageSize") 0))))
       ((6)
        (put 'Scopes (let (l (hash-ref cfg "Scopes")) (if (list? l) (filter string? l) [])))
-       (put 'CustomURLMapping (let (t (hash-ref cfg "CustomURLMapping")) (and (hash-table? t) (apply new-object 'CustomURLMapping (apply append (map (lambda (k) [(string->symbol k) (let (v (hash-get t k)) (if (string? v) v ""))]) '("AuthURL" "TokenURL" "ProfileURL" "EmailURL" "Tenant")))))))))
+       (put 'CustomURLMapping (let (t (hash-ref cfg "CustomURLMapping")) (and (hash-table? t) (apply new-object 'CustomURLMapping (append-all (map (lambda (k) [(string->symbol k) (let (v (hash-get t k)) (if (string? v) v ""))]) '("AuthURL" "TokenURL" "ProfileURL" "EmailURL" "Tenant")))))))))
     x))
 (def (source-object s cfg?)
   (let* ((of (cut hash-ref s <>)) (type (or (of 'type) 0)) (is (lambda (n) (eqv? type n))) (cfg (and cfg? (config-object s))))
@@ -64,7 +64,7 @@
       ((2 5) (hash-put! t "Enabled" #t) (unless (yes? (form-value f "use_paged_search")) (hash-put! t "SearchPageSize" 0)))
       ((6)
        (hash-put! t "Scopes" (let (l (filter (lambda (s) (not (string=? s ""))) (map string-trim (string-split (form-value f "oauth2_scopes") #\,)))) (and (pair? l) l)))
-       (hash-put! t "CustomURLMapping" (and (yes? (form-value f "oauth2_use_custom_url")) (list->vector (apply append (map (lambda (p) (let (s (string-trim (form-value f (cdr p)))) (if (string=? s "") [] [(car p) s]))) own-addresses)))))))
+       (hash-put! t "CustomURLMapping" (and (yes? (form-value f "oauth2_use_custom_url")) (list->vector (append-all (map (lambda (p) (let (s (string-trim (form-value f (cdr p)))) (if (string=? s "") [] [(car p) s]))) own-addresses)))))))
     t))
 ;; what was typed stays in the form for a new one
 (def (typed-all! rq f)

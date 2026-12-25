@@ -1,5 +1,5 @@
 ;;; sealed.ss: what is encrypted in Forgejo's database (modules/keying), one-time codes (RFC 6238), and signatures of security keys. By OpenSSL.
-(import :std/ffi :std/crypto/hmac :std/encoding/base32 (only-in :std/crypto/random random-bytes) "password")
+(import "../text/lists" :std/ffi :std/crypto/hmac :std/encoding/base32 (only-in :std/crypto/random random-bytes) "password")
 (export aes-cfb-decrypt aes-cfb-encrypt seal unseal one-time-code signed-by? signature-right? der der-number public-key ec rsa)
 (C-ffi-macrology)
 (C-include "<openssl/evp.h>")
@@ -67,7 +67,7 @@ END-C
     (let loop ((i 0))
       (when (< i 10)
         (quarter! 0 4 8 12) (quarter! 1 5 9 13) (quarter! 2 6 10 14) (quarter! 3 7 11 15) (quarter! 0 5 10 15) (quarter! 1 6 11 12) (quarter! 2 7 8 13) (quarter! 3 4 9 14) (loop (+ i 1))))
-    (list->u8vector (apply append (map (lambda (i) (let (w (vector-ref s i)) (map (lambda (k) (bitwise-and (arithmetic-shift w (* -8 k)) 255)) (iota 4)))) '(0 1 2 3 12 13 14 15))))))
+    (list->u8vector (append-all (map (lambda (i) (let (w (vector-ref s i)) (map (lambda (k) (bitwise-and (arithmetic-shift w (* -8 k)) 255)) (iota 4)))) '(0 1 2 3 12 13 14 15))))))
 (def (inner-nonce nonce) (u8vector-append (make-u8vector 4 0) (subu8vector nonce 16 24)))
 
 ;; Forgejo makes a key for each table out of app.ini's SECRET_KEY (HKDF, RFC 5869, without a salt); one of 32 bytes needs one round
@@ -94,7 +94,7 @@ END-C
 ;;; Is sig one of data by a key as security keys write it (COSE, RFC 9053; here as cbor.ss reads it)? => #t, #f, or bad: not a key we can use
 
 (def (der kind . parts)
-  (let* ((body (apply u8vector-append parts)) (n (u8vector-length body))) (u8vector-append (u8vector kind) (cond ((< n 128) (u8vector n)) ((< n 256) (u8vector 129 n)) (else (u8vector 130 (quotient n 256) (remainder n 256)))) body)))
+  (let* ((body (u8vector-concatenate parts)) (n (u8vector-length body))) (u8vector-append (u8vector kind) (cond ((< n 128) (u8vector n)) ((< n 256) (u8vector 129 n)) (else (u8vector 130 (quotient n 256) (remainder n 256)))) body)))
 (def (der-number b)                         ; a positive one
   (let* ((n (u8vector-length b)) (i (let loop ((i 0)) (if (and (< i (- n 1)) (zero? (u8vector-ref b i))) (loop (+ i 1)) i))) (b (subu8vector b i n))) (der 2 (if (bit-set? 7 (u8vector-ref b 0)) (u8vector-append (u8vector 0) b) b))))
 (def (public-key about . parts) (der 48 (der 48 about) (apply der 3 (u8vector 0) parts)))

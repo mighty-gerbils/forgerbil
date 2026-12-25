@@ -1,5 +1,5 @@
 ;;; activity.ss: what happened, as the dashboard shows it, one's own or an organisation's (models/activities): the feed and the heatmap.
-(import :std/string/misc :std/encoding/json "../text/patterns" "../template/value" "settings" "locale" "helpers" "db" "model" (only-in "signatures" check verification-object) "page" "web" "repo")
+(import "../text/lists" :std/string/misc :std/encoding/json "../text/patterns" "../template/value" "settings" "locale" "helpers" "db" "model" (only-in "signatures" check verification-object) "page" "web" "repo")
 (export dashboard feed-by show-heatmap! show-feed! day-start infos pushed kind)
 
 (def kinds
@@ -31,7 +31,7 @@
 (def (pushed content (repo #f))
   (let* ((p (or (parsed content) (make-hash-table))) (commits (get p 'Commits [])) (head (get p 'HeadCommit #f)))
     (new-object 'PushCommits 'Commits (map (cut push-commit <> repo) commits) 'Len (get p 'Len 0) 'CompareURL (get p 'CompareURL "")
-      'AvatarLink (lambda (ctx email) (let (u (owner-of-address email)) (if u (avatar-link u 56) "/assets/img/avatar_default.png"))))))
+      'AvatarLink (lambda (ctx email) (let (u (owner-of-address email)) (if u (avatar-link u 56) (email-picture email 56)))))))
 (def (push-commit c repo)                   ; repo: its row, or #f
   (let* ((s (get c 'Signature #f)) (parts (if (hash-table? s) (cons (get s 'Signature "") (string->utf8 (get s 'Payload ""))) 'none)))
   (new-object 'PushCommit 'Sha1 (get c 'Sha1 "") 'Message (get c 'Message "") 'AuthorEmail (get c 'AuthorEmail "") 'AuthorName (get c 'AuthorName "") 'Signature (if (eq? parts 'none) (void) #t) 'Verification (if repo (verification-object (check parts (get c 'CommitterName "") (get c 'CommitterEmail "") #f) repo) (void)))))
@@ -63,7 +63,7 @@
               (append [id] given (cond (all? []) (viewer [(hash-ref viewer 'id) (if (eqv? (hash-ref who 'type) 1) id (hash-ref viewer 'id))]) (else [])) values*)))))
 (def (show-heatmap! rq from given)
   (let (l (apply rows (string-append "SELECT action.created_unix / 900 * 900 AS at, count(action.user_id) AS n" from " GROUP BY at ORDER BY at") given))
-    (put! rq 'HeatmapData (map (lambda (r) (vector "timestamp" (hash-ref r 'at) "contributions" (hash-ref r 'n))) l) 'HeatmapTotalContributions (apply + (map (cut hash-ref <> 'n) l)))))
+    (put! rq 'HeatmapData (map (lambda (r) (vector "timestamp" (hash-ref r 'at) "contributions" (hash-ref r 'n))) l) 'HeatmapTotalContributions (sum-of (map (cut hash-ref <> 'n) l)))))
 (def (show-feed! rq viewer from given size number) ; => how many there are
   (put! rq 'Feeds (map (cut action-object <> viewer) (apply rows (string-append "SELECT action.*" from " ORDER BY action.created_unix DESC LIMIT ? OFFSET ?") (append given [size (* size (- number 1))]))))
   (apply value (string-append "SELECT count(*)" from) given))
@@ -79,7 +79,7 @@
     (when (setting-on? "service.ENABLE_USER_HEATMAP" #t)
       (let-values (((from given) (let (since (- (current-seconds) 32054400)) (if org (feed-of u org (string-append in-team " AND action.created_unix >= ?") since) (feed-of u #f " AND action.act_user_id = ? AND action.created_unix >= ?" id since)))))
         (let (l (apply rows (string-append "SELECT action.created_unix / 900 * 900 AS at, count(action.user_id) AS n" from " GROUP BY at ORDER BY at") given))
-          (put! rq 'HeatmapData (map (lambda (r) (vector "timestamp" (hash-ref r 'at) "contributions" (hash-ref r 'n))) l) 'HeatmapTotalContributions (apply + (map (cut hash-ref <> 'n) l))))))
+          (put! rq 'HeatmapData (map (lambda (r) (vector "timestamp" (hash-ref r 'at) "contributions" (hash-ref r 'n))) l) 'HeatmapTotalContributions (sum-of (map (cut hash-ref <> 'n) l))))))
     (let-values (((from given) (if day (feed-of u org (string-append in-team " AND action.created_unix >= ? AND action.created_unix <= ?") day (+ day 86399)) (feed-of u org in-team))))
       (let (count (apply value (string-append "SELECT count(*)" from) given))
         (put! rq 'Feeds (map (cut action-object <> u) (apply rows (string-append "SELECT action.*" from " ORDER BY action.created_unix DESC LIMIT ? OFFSET ?") (append given [size (* size (- number 1))])))

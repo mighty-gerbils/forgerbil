@@ -30,10 +30,10 @@
 | Code from the browser | writing, uploading, deleting files, patches, cherry-picks; branches, blame, search, graph, activity |
 | Wikis | pages, history, search, git; by page and API |
 | Projects | boards of repositories, people and organisations |
-| Packages | generic files, container images, npm, PyPI, Go, Helm, Composer, Maven, Cargo; rules for cleaning up |
-| Large files | Git LFS over HTTP and SSH, with locks |
+| Packages | generic files, container images, npm, PyPI, Go, Helm, Composer, Maven, Cargo, Debian, Alpine, Arch, RPM, ALT, NuGet, RubyGems, Conan, Conda, CRAN, Chef, pub, Swift, Vagrant; rules for cleaning up |
+| Large files | Git LFS over HTTP and SSH, with locks; files come along with repositories and mirrors |
 | Mirrors | bringing a repository here with its wiki, and from GitHub, GitLab, Forgejo, Gitea, Gogs and GitBucket its issues, pull requests, labels, milestones and releases; keeping it up to date, pushing to other servers |
-| Signatures | GPG and SSH keys, signed commits and tags, rules that want them |
+| Signatures | GPG and SSH keys, signed commits and tags, rules that want them, commits signed by the server itself (its key stays where Forgejo has it) |
 | Signing in elsewhere | through LDAP, OpenID Connect, GitHub, GitLab, Gitea and others; and an OAuth2 and OpenID Connect provider for other programs |
 | Actions | workflows as Forgejo's, run by its own `forgejo-runner`: pushes, pull requests, schedules, by hand; matrices, reusable workflows, secrets, variables, artifacts, logs; by page and API |
 | Quota | rules and groups, by the API |
@@ -41,7 +41,7 @@
 | Administration | accounts, organisations, repositories, webhooks for all, notices, reported content, tasks done by themselves; by page and API |
 | Languages | all of Forgejo's own, for pages and mails |
 
-**Not there yet:** some kinds of packages (Debian, RPM, Alpine, NuGet, RubyGems and others), files in LFS of repositories brought here. An address it doesn't know is a 404, though Forgejo's pages link to it. [AGENTS.md](AGENTS.md) has the whole list, and every known difference from Forgejo.
+**Not there yet:** bringing issues from OneDev, Codebase, Pagure and Bitbucket (code comes from anywhere), signing in with OpenID 2, Twitter or PAM. An address it doesn't know is a 404, though Forgejo's pages link to it. [AGENTS.md](AGENTS.md) has the whole list, and every known difference from Forgejo.
 
 ## Try it
 
@@ -91,7 +91,7 @@ There is nothing to convert by hand: Forgerbil opens the database, repositories 
 ### Before
 
 1. **The version has to be 14.0.2 or newer, up to 17.0.** A database older than 17.0.4 is made into 17.0.4's when Forgerbil first starts, as Forgejo itself would do it, in one step that is done or not done. From then on an older Forgejo can't use it any more: going back means Forgejo 17.0.4, or the database from before. With SQLite Forgerbil keeps that beside the new one (`forgejo.db.before-17.0.4-…`: delete it when all is well); **with PostgreSQL take a `pg_dump` first**. With `AUTO_MIGRATION = false` under `[database]` Forgerbil stops instead. A Forgejo older than 14.0.2 has to be brought to a newer one first, by its own instructions. (In December 2026 git.cons.io runs 16.0.7: that can be swapped directly.)
-2. **The database has to be SQLite or PostgreSQL** (`DB_TYPE` in `app.ini`), not MySQL. PostgreSQL without TLS for now: `SSL_MODE` has to be `disable`, `prefer` or `allow`. On another version or database Forgerbil stops at once and changes nothing.
+2. **The database has to be SQLite or PostgreSQL** (`DB_TYPE` in `app.ini`), not MySQL. `SSL_MODE` may be `disable`, `allow`, `prefer`, `require` (TLS, no certificate looked at), `verify-ca` or `verify-full` (one that is trusted, for that host; for an authority of your own set `SSL_CERT_FILE`). On another version or database Forgerbil stops at once and changes nothing.
 3. **See what would be missed.** This only reads, and lists what your forge uses and Forgerbil doesn't serve yet.
 
    ```sh

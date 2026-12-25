@@ -3,7 +3,7 @@
 ;;; A SECURITY BOUNDARY: `trust` decides whether a stranger's pull request runs at all, and `secrets-of` what a job is told.
 ;;; A job is a row whose workflow_payload is a workflow with this one job in it. Workflows are read outside of transactions; what follows is
 ;;; written in one, only if the job is still as it was.
-(import :std/string/misc "../text/patterns" :std/encoding/json
+(import "../text/lists" :std/string/misc "../text/patterns" :std/encoding/json
         "../template/value" "settings" "db" "git" "helpers" "model" "web" (only-in "files" new-uuid) "issue-write" (only-in "api-objects" duration) (only-in "protection" statuses-of) (only-in "api-git" say-status!) (only-in "accounts" new-secret) "action-values"
         (except-in "../actions/yaml-tree" between) (except-in "../actions/expressions" blocked? safe float-text plain) (except-in "../actions/jobs" true?))
 (export #t)
@@ -125,7 +125,7 @@
 ;;; Workflows of other files, for `uses:`. Only a job without `runs-on` is taken apart here; else it is the runner's work
 
 (def workflow-folders '(".forgejo/workflows" ".gitea/workflows" ".github/workflows"))
-(def (fail-yaml . l) (raise (make-yaml-error (apply string-append l))))
+(def (fail-yaml . l) (raise (make-yaml-error (string-concatenate l))))
 (def most-bytes 1000000)
 (def (file-at repo commit path)             ; => its text, or an error that says so
   (let* ((directory (repo-path repo)) (names (filter (lambda (x) (not (member x '("" ".")))) (string-split path #\/))) (e (and (pair? names) (entry-at directory (commit-tree (read-commit directory commit)) names))))
@@ -235,7 +235,7 @@
       (for-each
        (lambda (job)
          (when (eqv? (hash-ref job 'status) 7)
-           (let (states (apply append (map standing (full-needs job))))
+           (let (states (append-all (map standing (full-needs job))))
              (when (andmap over? states)
                (when (eqv? (hash-ref (or (job-by-id (id-of job)) (hash (status 0))) 'status) 7) ; a run that failed meanwhile has none left
                  (set! changed? (or (release! run job jobs states) changed?)))))))

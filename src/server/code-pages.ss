@@ -259,7 +259,7 @@
        (unless (string=? (cddr p) "")
          (let* ((u (user-with (cddr p))) (old (and u (hash-get known (id-of u)))))
            (if old (vector-set! old 0 (+ (vector-ref old 0) (car p)))
-             (let (v (vector (car p) (if u (display-name u) (cadr p)) (if u (hash-ref u 'lower_name) "") (string-append (app-url) (let (a (if u (avatar-link u 0) "/assets/img/avatar_default.png")) (substring a 1 (string-length a)))) (if u (string-append "/" (path-escape (hash-ref u 'name))) "")))
+             (let (v (vector (car p) (if u (display-name u) (cadr p)) (if u (hash-ref u 'lower_name) "") (outside-link (if u (avatar-link u 0) (email-picture (cddr p) 0))) (if u (string-append "/" (path-escape (hash-ref u 'name))) "")))
                (when u (hash-put! known (id-of u) v)) (set! l (cons v l)))))))
      (vector-ref (code-since directory since #f) 5))
     (map (lambda (v) (vector "name" (vector-ref v 1) "login" (vector-ref v 2) "avatar_link" (vector-ref v 3) "home_link" (vector-ref v 4) "commits" (vector-ref v 0))) (first-of (list-sort (lambda (a b) (> (vector-ref a 0) (vector-ref b 0))) (reverse l)) 10))))
@@ -321,7 +321,7 @@
       (let (p (or (hash-get people who) (let (p (vector fields 0 (make-hash-table-eqv))) (hash-put! people who p) p)))
         (vector-set! p 1 (+ 1 (vector-ref p 1))) (hash-update! (vector-ref p 2) week (lambda (w) [(+ (car w) added) (+ (cadr w) removed) (+ 1 (caddr w))]) [0 0 0])))
     (def (person) (or (hash-get known email)
-                      (let* ((u (user-with email)) (p (if u (cons (user-email u) ["name" (display-name u) "login" (hash-ref u 'lower_name) "avatar_link" (avatar-link u 0) "home_link" (string-append "/" (path-escape (hash-ref u 'name)))]) (cons email ["name" name "login" "" "avatar_link" "/assets/img/avatar_default.png" "home_link" ""])))) (hash-put! known email p) p)))
+                      (let* ((u (user-with email)) (p (if u (cons (user-email u) ["name" (display-name u) "login" (hash-ref u 'lower_name) "avatar_link" (avatar-link u 0) "home_link" (string-append "/" (path-escape (hash-ref u 'name)))]) (cons email ["name" name "login" "" "avatar_link" (email-picture email 0) "home_link" ""])))) (hash-put! known email p) p)))
     (def (line! l)
       (case state
         ((1) (set! name (as-text l)) (set! state 2)) ((2) (set! email (as-text l)) (set! state 3))

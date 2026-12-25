@@ -58,7 +58,7 @@
 
 ;;; Pages: for the repository's administrators only
 
-(def (settings-link repo . more) (apply string-append (repo-link repo) "/settings" more))
+(def (settings-link repo . more) (string-concatenate (cons* (repo-link repo) "/settings" more)))
 (def (people! rq repo o)                    ; who the lists offer
   (put! rq 'Users (map user-object (rule-readers repo)))
   (when (organization? (user-by-id (hash-ref repo 'owner_id)))
@@ -152,7 +152,7 @@
 
 (def (tag-form rq repo o old form)
   (let* ((pattern (string-trim (form-value form "name_pattern"))) (users (form-value form "allowlist_users")) (teams (form-value form "allowlist_teams"))
-         (again (lambda words (apply tags-page rq repo o 'Flash (flash 'ErrorMsg (apply string-append (tr-text "form.NamePattern") words)) 'Err_NamePattern #t 'PageIsEditProtectedTag (and old #t) 'name_pattern pattern 'allowlist_users users 'allowlist_teams teams []))))
+         (again (lambda words (apply tags-page rq repo o 'Flash (flash 'ErrorMsg (string-concatenate (cons* (tr-text "form.NamePattern") words))) 'Err_NamePattern #t 'PageIsEditProtectedTag (and old #t) 'name_pattern pattern 'allowlist_users users 'allowlist_teams teams []))))
     (cond
      ((string=? pattern "") (again (tr-text "form.require_error"))) ((longer? pattern longest-name) (again (tr-text "form.max_size_error" (number->string longest-name))))
      ((not (readable? pattern)) (again (tr-text (if (tag-expression pattern) "form.regex_pattern_error" "form.glob_pattern_error") pattern)))

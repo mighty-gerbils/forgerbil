@@ -1,9 +1,9 @@
 ;;; editor-pages.ss: a repository's code changed from the pages: writing, uploading and deleting files, patches, taking over or taking
 ;;; back a commit (routers/web/repo/editor.go, patch.go, cherry_pick.go). The commits are code-write.ss's; who may is asked here, and
 ;;; rules of a branch there. Stricter than Forgejo: an upload can be taken in or dropped by its uploader only, into the same repository.
-(import :std/io :std/net/http/server :std/string/misc "../text/patterns"
+(import "../text/lists" :std/io :std/net/http/server :std/string/misc "../text/patterns"
         "../template/value" "settings" "locale" "helpers" "db" "git" "model" "protection" "web" "page" "repo" "markup" (only-in "renderers" previewable) "diff" "multipart" "issues" "issue-view" "issue-write"
-        (only-in "files" new-uuid uploads-in allowed-bytes?) (only-in "commits" set-view!) (only-in "pulls" user-email merge-base) (only-in "merges" with-details git-fed) "code-write" "editorconfig"
+        (only-in "files" new-uuid uploads-in allowed-bytes?) (only-in "commits" set-view!) (only-in "pulls" user-email merge-base) (only-in "merges" with-details git-fed) "code-write" "will-sign" (only-in "own-key" own-key own-id) "editorconfig"
         (only-in "issue-forms" define-form! define-raw-form! json-answer html-answer fragment sign-in-first whole yes? longer?) (only-in "settings-pages" wrong!))
 (export #t)
 
@@ -24,9 +24,9 @@
                (put! rq 'BranchName default 'BranchNameSubURL "" 'TreePath "" 'CommitID "" 'IsViewBranch #t 'BranchLink (string-append (repo-link repo) "/src/branch/" (path-escape-segments default))) (use default #f []))
               (else (not-found rq))))))))
 (def (commit-rights u repo branch)          ; => (values may they commit to it, what the page says of that)
-  (let* ((rule (rule-for (id-of repo) branch)) (push? (may-push? u repo rule branch)) (signed? (and rule (on? (hash-ref rule 'require_signed_commits)))))
-    (values (and push? (not signed?))
-            (new-object 'CanCommitToBranchResults 'CanCommitToBranch (and push? (not signed?)) 'EditorEnabled #t 'UserCanPush (and push? #t) 'RequireSigned (and signed? #t) 'WillSign #f 'SigningKey "" 'WontSignReason "nokey"))))
+  (let* ((rule (rule-for (id-of repo) branch)) (push? (may-push? u repo rule branch)) (signed? (and rule (on? (hash-ref rule 'require_signed_commits)))) (will? (signs-change? u (repo-path repo) (branch-commit (repo-path repo) branch))) (ok? (and push? (or (not signed?) (eq? will? #t)) #t)))
+    (values ok?
+            (new-object 'CanCommitToBranchResults 'CanCommitToBranch ok? 'EditorEnabled #t 'UserCanPush (and push? #t) 'RequireSigned (and signed? #t) 'WillSign (eq? will? #t) 'SigningKey (if (eq? will? #t) (own-id (own-key)) "") 'WontSignReason (if (eq? will? #t) "" (symbol->string will?))))))
 (def (free-branch-name directory u)
   (let loop ((i 1)) (let (name (string-append (hash-ref u 'lower_name) "-patch-" (number->string i))) (cond ((> i 1000) "") ((branch-commit directory name) (loop (+ i 1))) (else name)))))
 (def (placeholder-address u) (string-append (hash-ref u 'lower_name) "@" (setting "service.NO_REPLY_ADDRESS" (string-append "noreply." (setting "server.DOMAIN" "localhost")))))
@@ -46,7 +46,7 @@
 ;; what an .editorconfig on the default branch says
 (def (settings-json repo path)
   (let (sections (sections-of repo))
-    (if (not sections) "null" (go-json (list->vector (apply append (map (lambda (p) (if (string=? (car p) "tab_width") [] [(car p) (cdr p)])) (editorconfig-for sections path))))))))
+    (if (not sections) "null" (go-json (list->vector (append-all (map (lambda (p) (if (string=? (car p) "tab_width") [] [(car p) (cdr p)])) (editorconfig-for sections path))))))))
 
 ;;; What is sent with every one of the forms: how to commit, and where
 
@@ -193,7 +193,7 @@
                                         (begin (set! name (part-file-name p)) (lambda (b start end) (set! size (+ size (- end start))) (when (> size most) (stop #f)) (set! parts (cons (subu8vector b start end) parts)))))) most: 20)))) #t))
         (plain 413 "This file is too large.\n"))
        (else
-        (let* ((clean (and name (no-nul? name) (clean-file-name name))) (bytes (apply u8vector-append (reverse parts))))
+        (let* ((clean (and name (no-nul? name) (clean-file-name name))) (bytes (u8vector-concatenate (reverse parts))))
           (cond
            ((not clean) (plain 400 "Upload file name is invalid\n")) ((not (allowed-bytes? (setting "repository.upload.ALLOWED_TYPES" "") clean (subu8vector bytes 0 (min 1024 (u8vector-length bytes))))) (plain 400 "This file extension or type is not allowed to be uploaded.\n"))
            (else

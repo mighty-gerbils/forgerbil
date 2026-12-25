@@ -1,7 +1,7 @@
 ;;; api-git.ss: the API's addresses about git's own objects, what other programs say of commits, comparing, a fork brought up to
 ;;; date, and what the server knows by itself (routers/api/v1/repo/{git_ref,tree,blob,tag,notes,status,compare,sync_fork,patch}.go, misc/).
-(import :std/string/misc "../text/patterns" :std/encoding/base64 :std/encoding/hex (only-in :std/crypto/digest sha1)
-        "../template/value" "settings" "locale" "helpers" "db" "git" "model" (only-in "signatures" check-tag) "protection" "web" "markup" (only-in "renderers" shown-as file->html) "issues" "issue-write" "pulls" "commits" "merges" "code-write" "templates" (only-in "repo" fork-state editorconfig-in reference-names anywhere) (only-in "editorconfig" editorconfig-for)
+(import "../text/lists" :std/string/misc "../text/patterns" :std/encoding/base64 :std/encoding/hex (only-in :std/crypto/digest sha1)
+        "../template/value" "settings" "locale" "helpers" "db" "git" "model" (only-in "signatures" check-tag) "own-key" "protection" "web" "markup" (only-in "renderers" shown-as file->html) "issues" "issue-write" "pulls" "commits" "merges" "code-write" "templates" (only-in "repo" previewer fork-state editorconfig-in reference-names anywhere) (only-in "editorconfig" editorconfig-for)
         "api" "api-objects" (only-in "issue-sets" label-sets label-set) (only-in "repositories" option-names option-text licenses)
         (only-in "api-read" code ok listed! directory-of empty? home-of row-id) (rename-in (only-in "api-read" named-commit) (named-commit commit-named))
         (only-in "api-write" nothing refuse) (only-in "api-code" code-writer! person file-options branch-asked named-times written-json text-or-none file-statuses))
@@ -213,10 +213,10 @@
                   "openRegistrations" (not (setting-on? "service.DISABLE_REGISTRATION" #f))
                   "usage" (if share? (list->vector (append ["users" (list->vector (append (some "total" (count "SELECT count(*) FROM user WHERE type = 0")) (some "activeHalfyear" (since 182)) (some "activeMonth" (since 30))))] (some "localPosts" (count "SELECT count(*) FROM issue")) (some "localComments" (count "SELECT count(*) FROM comment")))) (vector "users" (vector)))
                   "metadata" (vector))))))
-(def (no-key c) (make-answer 200 '(("Cache-Control" . "max-age=0, private, must-revalidate") ("X-Content-Type-Options" . "nosniff")) (u8vector))) ; this server signs nothing
-(define-api! "GET" "signing-key.gpg" misc no-key)
-(define-api! "GET" "signing-key.ssh" misc (lambda (c) (missing)))
-(define-repo-api! "signing-key.gpg" code #f no-key)
+(def (our-key c) (let (k (own-key)) (make-answer 200 '(("Content-Type" . "text/plain; charset=utf-8") ("Cache-Control" . "max-age=0, private, must-revalidate") ("X-Content-Type-Options" . "nosniff")) (if (and k (eq? (own-format k) 'openpgp)) (string->utf8 (own-public k)) (u8vector)))))
+(define-api! "GET" "signing-key.gpg" misc our-key)
+(define-api! "GET" "signing-key.ssh" misc (lambda (c) (let (k (own-key)) (if (and k (eq? (own-format k) 'ssh)) (make-answer 200 '(("Content-Type" . "text/plain; charset=utf-8") ("Cache-Control" . "max-age=0, private, must-revalidate") ("X-Content-Type-Options" . "nosniff")) (string->utf8 (own-public k))) (missing)))))
+(define-repo-api! "signing-key.gpg" code #f our-key)
 
 ;;; Markdown
 
@@ -225,12 +225,12 @@
 ;; mode: "markdown" is only that, its links lead from the context as it was sent; "gfm" names people, "comment" issues and commits too
 (def (marked-up c s mode context (wiki? #f) (branch ""))
   (let* ((repo (call-repo c)) (raw? (string=? mode "markdown")) (known (if repo (reference-names repo (call-user c) (repo-path repo)) anywhere)) (whole? (string=? mode "comment"))
-         (names (if raw? #f (make-names (app-url) (and whole? (base-of (if repo (repo-link repo) ""))) (names-user? known) (if (and whole? repo) (names-commit? known) false) (and repo (base-of (repo-link repo)))))))
+         (names (if raw? #f (make-names (app-url) (and whole? (base-of (if repo (repo-link repo) ""))) (names-user? known) (if (and whole? repo) (names-commit? known) false) (and repo (base-of (repo-link repo))) (previewer #f)))))
     (html-reply (or (markdown->html s (make-links (if raw? (rx-replace "/+$" context "") (base-of context)) (if (and wiki? (not raw?)) 'wiki branch) "" #f) names comment?: whole?) (stop 422 "This text can't be read as Markdown.")))))
 (def (marked-up-file c s context path branch wiki?)
   (let* ((base (rx-replace "/+$" (cond ((rx-find "^(?i:https?://)" context) context) (else (string-append (app-url) (rx-replace "^/+" context "")))) "")) (cut (string-rindex path #\/)) (raw (string-append base "/raw/" branch "/")))
     (html-reply (go-text (or (file->html path (string->utf8 s) (make-links base (if wiki? 'wiki branch) (if cut (substring path 0 cut) "") (not wiki?)) (string-append raw (path-escape-segments path)) (string-append raw (path-escape path))
-                                (let* ((repo (call-repo c)) (known (if repo (reference-names repo (call-user c) (repo-path repo)) anywhere))) (make-names (app-url) #f (names-user? known) (names-commit? known) (and repo (base-of (repo-link repo)))))) (stop 422 "This text can't be shown so."))))))
+                                (let* ((repo (call-repo c)) (known (if repo (reference-names repo (call-user c) (repo-path repo)) anywhere))) (make-names (app-url) #f (names-user? known) (names-commit? known) (and repo (base-of (repo-link repo))) (previewer #f)))) (stop 422 "This text can't be shown so."))))))
 (def markup-fields '(("text" text) ("mode" text) ("context" text) ("wiki" yes) ("filepath" text) ("branchpath" text)))
 (def (markup-api c)
   (signed! c)
@@ -249,4 +249,4 @@
   (lambda (c name)
     (let* ((directory (directory-of c)) (ref (string-trim (asked c "ref"))) (found (and (not (empty? c)) (commit-named directory (if (string=? ref "") (home-of c) ref)))) (sections (and found (editorconfig-in directory (car found)))) (told (and sections (editorconfig-for sections name))))
       (unless (pair? told) (missing))
-      (ok (list->vector (apply append (filter-map (lambda (k) (let (p (assoc k told)) (and p [k (cdr p)]))) '("charset" "indent_style" "indent_size" "end_of_line"))))))))
+      (ok (list->vector (append-all (filter-map (lambda (k) (let (p (assoc k told)) (and p [k (cdr p)]))) '("charset" "indent_style" "indent_size" "end_of_line"))))))))

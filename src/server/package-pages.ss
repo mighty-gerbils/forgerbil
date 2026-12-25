@@ -17,7 +17,7 @@
 (def (with-owner rq name rest use)          ; use: (lambda (owner mode)), once the frame of its owner's pages is there
   (let ((u (user-by-name name)) (me (rq-user rq)))
     (if (or (not (packages-on?)) (and u (or (not (sees-owner? me u)) (< (package-mode me u) 1)))) (not-found rq)
-      (with-person rq name (string-append "/-/packages" (apply string-append (map (lambda (n) (string-append "/" (path-escape n))) rest)))
+      (with-person rq name (string-append "/-/packages" (string-concatenate (map (lambda (n) (string-append "/" (path-escape n))) rest)))
         (lambda (u)
           (let (mode (package-mode me u))
             (if (< mode 1) (not-found rq)

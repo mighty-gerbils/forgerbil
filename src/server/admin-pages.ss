@@ -1,8 +1,8 @@
 ;;; admin-pages.ss: /admin: accounts, organisations, repositories, addresses, webhooks for everybody, notices, tasks and what app.ini says
 ;;; (routers/web/admin/*.go). Everything goes through `admin-page`, which lets only administrators in: a **security boundary**.
-(import (only-in "action-settings" settings-of-actions make-actions-place) (only-in "packages" packages-on?) (only-in "package-pages" admin-packages admin-packages-form) (only-in "lfs" lfs-on? lfs-folder) :std/string/misc "../text/patterns"
+(import "../text/lists" (only-in "action-settings" settings-of-actions make-actions-place) (only-in "packages" packages-on?) (only-in "package-pages" admin-packages admin-packages-form) (only-in "lfs" lfs-on? lfs-folder) :std/string/misc "../text/patterns"
         "pictures" (only-in "oauth" oauth-on? apps-of app-object built-in) (only-in "oauth-pages" apps-page! apps-post!) "../template/value" "settings" "locale" "helpers" "db" "git" "model" "web" "page" "accounts" "orgs" "org-pages" "people-changes" "reports" (only-in "report-pages" reports-page report-details act-on-report!) "tasks" "mail" (only-in "sources" outside-user!) "source-pages" (only-in "language" color) (only-in "issue-write" id-of) (only-in "issues" like set-field!)
-        (only-in "issue-forms" sign-in-first json-answer json-error go-to whole yes? longer?) (only-in "settings-pages" told sent-on) (only-in "signing" fault wrong! typed!) (only-in "people-pages" person-object) (only-in "repo-changes" delete-repo!) (only-in "repositories" try-making)
+        (only-in "issue-forms" sign-in-first json-answer json-error go-to whole yes? longer?) (only-in "settings-pages" told sent-on) (only-in "signing" fault wrong! typed!) (only-in "people-pages" person-object) (only-in "repo-changes" delete-repo!) (only-in "repositories" try-making) "adopt" "choices" (only-in "commits" first-of) (only-in "hook-sender" hooks-waiting) (only-in "mirrors" takings pulls pushings line-items) (only-in "settings-pages" adopted-or-why)
         (only-in "hook-pages" hooks-page make-hooked hook-shown handler-object types) (only-in "webhooks" hooks-of hook-by delete-hook!))
 (export admin-page)
 
@@ -19,7 +19,9 @@
           ([] (dashboard rq)) (["system_status"] (put! rq 'SysStatus (system-status)) (page rq 200 "admin/system_status"))
           (["users"] (users-page rq)) (["users" "new"] (new-user-page rq)) (["users" id] (with-account rq id (cut account-page rq <>))) (["users" id "edit"] (with-account rq id (cut edit-page rq <>)))
           (["orgs"] (orgs-page rq)) (["repos"] (repos-page rq)) (["emails"] (emails-page rq)) (["notices"] (notices-page rq))
-          (["config"] (config-page rq)) (["monitor" "cron"] (titled! rq "admin.monitor.cron" 'PageIsAdminMonitorCron) (put! rq 'Entries (tasks-shown)) (page rq 200 "admin/cron")) (["monitor" "stats"] (stats-page rq))
+          (["config"] (config-page rq)) (["config" "settings"] (choices-page rq)) (["monitor" "queue"] (queues-page rq)) (["monitor" "queue" n] (with-queue rq n (cut queue-page rq <>))) (["monitor" "stacktrace"] (threads-page rq)) (["monitor" "diagnosis"] (diagnosis))
+          (["repos" "unadopted"] (left-page rq))
+          (["monitor" "cron"] (titled! rq "admin.monitor.cron" 'PageIsAdminMonitorCron) (put! rq 'Entries (tasks-shown)) (page rq 200 "admin/cron")) (["monitor" "stats"] (stats-page rq))
           (["moderation" "reports"] (if (moderation?) (reports-page rq) (not-found rq))) (["moderation" "reports" "type" kind "id" id] (if (moderation?) (report-details rq kind id) (not-found rq)))
           (["packages"] (if (packages-on?) (admin-packages rq) (not-found rq)))
           (["applications"] (if (oauth-on?) (begin (apps!) (put! rq 'Applications (map app-object (apps-of 0)) 'BuiltinApplications (let (t (make-hash-table)) (for-each (lambda (b) (hash-put! t (string->symbol (car b)) #t)) built-in) t)) (page rq 200 "admin/applications/list")) (not-found rq)))
@@ -39,7 +41,9 @@
     (["users" id "avatar" "delete"] (with-account rq id (lambda (x) (drop-picture! 'user x) (go-to (user-link x)))))
     (["emails" "activate"] (activate-email! rq u f)) (["emails" "delete"] (remove-email! rq f))
     (["auths" . more] (source-forms rq u more f))
-    (["repos" "delete"] (remove-repo! rq u f))
+    (["repos" "delete"] (remove-repo! rq u f)) (["repos" "unadopted"] (left-form! rq u f))
+    (["config"] (choose-one! (let (k (of "key")) (string-trim (if (string=? k "") (query rq "key") k))) (of "value")))
+    (["monitor" "queue" n (or "set" "remove-all-items")] (with-queue rq n (lambda (_) (told rq (string-append "/admin/monitor/queue/" n) "error" "This server's queues can't be changed: how many work at once is fixed, and what waits isn't thrown away."))))
     (["abuse_reports" "act"] (if (moderation?) (act-on-report! rq u f) (not-found rq)))
     (["notices" "delete"]
      (let (ids (filter-map (lambda (p) (and (equal? (car p) "ids[]") (string? (cdr p)) (rx-find "^[0-9]{1,15}$" (cdr p)) (string->number (cdr p)))) f))
@@ -94,7 +98,7 @@
 ;; a list of accounts: conditions are ours, q what was asked for
 (def (accounts-found! rq conditions email? size parameters)
   (let* ((s (query rq "sort")) (sort (cond ((string=? s "") "alphabetically") ((assoc s account-orders) s) (else "recentupdate"))) (q (string-trim (query rq "q"))) (l (like (string-downcase q))) (at (page-at rq)) (conditions (filter identity conditions))
-         (where (string-append " FROM user WHERE " (joined (map car conditions) " AND ") (if (string=? q "") "" (string-append " AND (user.lower_name LIKE ? ESCAPE '\\' OR lower(user.full_name) LIKE ? ESCAPE '\\'" (if email? " OR lower(user.email) LIKE ? ESCAPE '\\'" "") ")")))) (given (append (apply append (map cdr conditions)) (if (string=? q "") [] (if email? [l l l] [l l]))))
+         (where (string-append " FROM user WHERE " (joined (map car conditions) " AND ") (if (string=? q "") "" (string-append " AND (user.lower_name LIKE ? ESCAPE '\\' OR lower(user.full_name) LIKE ? ESCAPE '\\'" (if email? " OR lower(user.email) LIKE ? ESCAPE '\\'" "") ")")))) (given (append (append-all (map cdr conditions)) (if (string=? q "") [] (if email? [l l l] [l l]))))
          (total (apply value (string-append "SELECT count(*)" where) given)) (l (apply rows (string-append "SELECT user.*" where " ORDER BY " (cdr (assoc sort account-orders)) " LIMIT ? OFFSET ?") (append given [size (* size (- at 1))]))))
     (put! rq 'SortType sort 'Keyword q 'Total total 'Users (map row-shown l) 'ShowUserEmail #t 'IsRepoIndexerEnabled #f 'Page (pagination total size at 5 (joined (append [(string-append "sort=" sort) (string-append "q=" (query-escape q))] parameters) "&")))
     l))
@@ -106,7 +110,7 @@
                                  (and two [(string-append (if (eqv? two 1) "(" "NOT (") "user.id IN (SELECT uid FROM two_factor) OR user.id IN (SELECT user_id FROM webauthn_credential))")])]
                              #t (size-of "USER_PAGING_NUM" "50") (filter-map (lambda (n) (and (not (string=? (of n) "")) (string-append (query-escape (string-append "status_filter[" n "]")) "=" (query-escape (of n))))) names))) (two-factor (make-hash-table)))
     (for-each (lambda (u) (hash-put! two-factor (id-of u) (and (second-factor? u) #t))) l)
-    (hash-put! (rq-page-data rq) 'adminUserListSearchForm (go-map 'StatusFilterMap (apply go-map (apply append (map (lambda (n) [(string->symbol n) (of n)]) names))) 'SortType (hash-get (rq-data rq) 'SortType)))
+    (hash-put! (rq-page-data rq) 'adminUserListSearchForm (go-map 'StatusFilterMap (apply go-map (append-all (map (lambda (n) [(string->symbol n) (of n)]) names))) 'SortType (hash-get (rq-data rq) 'SortType)))
     (put! rq 'UsersTwoFaStatus two-factor)
     (page rq 200 "admin/user/list")))
 (def (orgs-page rq)
@@ -131,7 +135,7 @@
     (page rq 200 "admin/user/view")))
 (def (edit-page rq u (status 200))
   (titled! rq "admin.users.edit_account" 'PageIsAdminUsers) (about! rq u)
-  (put! rq 'DisableGravatar #t 'MaxAvatarFileSize (or (string->number (setting "picture.AVATAR_MAX_FILE_SIZE" "1048576")) 1048576) 'MaxAvatarWidth (or (string->number (setting "picture.AVATAR_MAX_WIDTH" "4096")) 4096) 'MaxAvatarHeight (or (string->number (setting "picture.AVATAR_MAX_HEIGHT" "4096")) 4096) 'ValidSiteURLSchemes (site-schemes) 'ValidSiteURLPattern (string-append "(" (joined (site-schemes) "|") ")://.+"))
+  (put! rq 'DisableGravatar (gravatar-off?) 'MaxAvatarFileSize (or (string->number (setting "picture.AVATAR_MAX_FILE_SIZE" "1048576")) 1048576) 'MaxAvatarWidth (or (string->number (setting "picture.AVATAR_MAX_WIDTH" "4096")) 4096) 'MaxAvatarHeight (or (string->number (setting "picture.AVATAR_MAX_HEIGHT" "4096")) 4096) 'ValidSiteURLSchemes (site-schemes) 'ValidSiteURLPattern (string-append "(" (joined (site-schemes) "|") ")://.+"))
   (page rq status "admin/user/edit"))
 (def (new-user-page rq)
   (titled! rq "admin.users.new_account" 'PageIsAdminUsers)
@@ -279,3 +283,79 @@
       'Git (new-object 'Git 'DisableDiffHighlight #t 'MaxGitDiffLines (n "git.MAX_GIT_DIFF_LINES" 1000) 'MaxGitDiffLineCharacters (n "git.MAX_GIT_DIFF_LINE_CHARACTERS" 5000) 'GCArgs (s "git.GC_ARGS") 'Timeout (new-object 'Timeout 'Migrate (n "git.timeout.MIGRATE" 600) 'Mirror (n "git.timeout.MIRROR" 300) 'Clone (n "git.timeout.CLONE" 300) 'Pull (n "git.timeout.PULL" 300) 'GC (n "git.timeout.GC" 60)))
       'AccessLogTemplate "" 'LogSQL #f 'Loggers (go-map 'access off 'router off 'xorm off))
     (page rq 200 "admin/config")))
+
+;;; What is chosen here and kept in the database, before what app.ini says
+
+(def (choices-page rq)
+  (def (value-of v) (new-object 'Value 'Value (lambda _ v)))
+  (titled! rq "admin.config_settings" 'PageIsAdminConfig 'PageIsAdminConfigSettings)
+  (put! rq 'DefaultOpenWithEditorAppsString (editors-text usual-editors)
+    'SystemConfig (new-object 'SystemConfig 'Picture (new-object 'Picture 'DisableGravatar (value-of (gravatar-off?)) 'EnableFederatedAvatar (value-of (federated-pictures?)))
+                    'Repository (new-object 'Repository 'OpenWithEditorApps (new-object 'Value 'DynKey "repository.open-with.editor-apps" 'Value (lambda _ (new-object 'Editors 'ToTextareaString (editors-text (chosen-editors))))))))
+  (page rq 200 "admin/config_settings"))
+(def (choose-one! key value)
+  (let (text (cond ((member key '("picture.disable_gravatar" "picture.enable_federated_avatar")) (if (member value '("1" "t" "T" "true" "TRUE" "True")) "true" "false"))
+                   ((string=? key "repository.open-with.editor-apps")
+                    (let (l (filter-map (lambda (line)
+                                          (let* ((line (string-trim line)) (i (string-index line #\=)) (name (if i (string-trim (substring line 0 i)) "")) (link (if i (string-trim (substring line (+ i 1) (string-length line))) "")))
+                                            (and (not (string=? name "")) (not (string=? link "")) (not (rx-find "(?i)^(javascript|data|vbscript)\\s*:" link)) (vector "DisplayName" name "OpenURL" link))))
+                                        (string-split value #\newline)))
+                      (go-json (if (null? l) (void) l))))
+                   (else #f)))
+    (if (not text) (json-error "admin.config.set_setting_failed" key) (begin (choose! key text) (json-answer 200 (vector "ok" #t))))))
+
+;;; What waits, and who works on it
+
+(def (queues)                               ; (name what how-many-at-once working waiting) …; -1: that isn't counted
+  (let ((hooks (hooks-waiting)) (line (lambda (name l) [name "int64" 1 0 (length (line-items l))])))
+    (list ["webhooks" "int64" 4 (car hooks) (cdr hooks)] (line "mirrors, brought here" pulls) (line "mirrors, pushed to" pushings) (line "repositories to bring" takings) ["after pushes" "func()" 1 0 -1] ["workflows" "func()" 1 0 -1] ["mails" "mail" 1 0 -1])))
+(def (queue-object q)
+  (with ([name items most working waiting] q) (new-object 'Queue 'GetName name 'GetType "memory" 'GetItemTypeName items 'GetWorkerNumber most 'GetWorkerActiveNumber working 'GetWorkerMaxNumber most 'GetQueueItemNumber waiting)))
+(def (queues-page rq)
+  (titled! rq "admin.monitor.queues" 'PageIsAdminMonitorQueue)
+  (let (t (make-hash-table))
+    (let loop ((l (queues)) (n 1)) (unless (null? l) (hash-put! t n (queue-object (car l))) (loop (cdr l) (+ n 1))))
+    (put! rq 'Queues t) (page rq 200 "admin/queue")))
+(def (with-queue rq n body) (let ((l (queues)) (n (whole n))) (if (<= 1 n (length l)) (body (list-ref l (- n 1))) (not-found rq))))
+(def (queue-page rq q) (put! rq 'Title (tr-text "admin.monitor.queue" (car q)) 'PageIsAdminMonitor #t 'Queue (queue-object q)) (page rq 200 "admin/queue_manage"))
+
+;;; Threads. Gambit doesn't say what each does, but of some who they are
+
+(def (threads) (vector->list (thread-group->thread-vector (thread-thread-group (current-thread)))))
+(def (thread-words t) (let (n (thread-name t)) (if (symbol? n) (symbol->string n) "a thread")))
+(def (threads-page rq)
+  (titled! rq "admin.monitor" 'PageIsAdminMonitorStacktrace)
+  (let ((l (threads)) (show (query rq "show")))
+    (put! rq 'GoroutineCount (length l) 'ShowGoroutineList show)
+    (unless (string=? show "")
+      (let (counted (make-hash-table-string))
+        (for-each (lambda (t) (hash-update! counted (thread-words t) (cut + <> 1) 0)) l)
+        (put! rq 'ProcessCount (length l)
+          'ProcessStacks (map (lambda (name) (let (n (hash-ref counted name)) (new-object 'Process 'Type "none" 'Description (if (> n 1) (string-append name " * " (number->string n)) name) 'Stacks [] 'Children []))) (list-sort string<? (hash-keys counted))))))
+    (page rq 200 "admin/stacktrace")))
+(def (diagnosis)
+  (let (s (call-with-output-string
+           (lambda (out)
+             (def (line . l) (for-each (cut display <> out) l) (newline out))
+             (let (v (##process-statistics))
+               (line "Forgerbil, " (rfc3339 (current-seconds)) ", running since " (rfc3339 started)) (line (string-trim (or (git-text "/" "version") ""))) (line "")
+               (line "seconds of its own " (f64vector-ref v 0) ", of the system " (f64vector-ref v 1) ", collecting garbage " (f64vector-ref v 5)) (line "collections " (f64vector-ref v 6)) (line "bytes made " (f64vector-ref v 7) ", heap " (f64vector-ref v 15) ", in use " (f64vector-ref v 17)))
+             (line "") (for-each (lambda (q) (with ([name _ _ working waiting] q) (line name ": " working " worked on, waiting: " (if (< waiting 0) "not counted" waiting)))) (queues))
+             (line "") (for-each (lambda (t) (line "thread: " (thread-words t))) (threads)))))
+    (make-answer 200 (list '("Content-Type" . "text/plain; charset=utf-8") '("X-Content-Type-Options" . "nosniff") (cons "Content-Disposition" (string-append "attachment; filename=forgerbil-diagnosis-" (number->string (current-seconds)) ".txt"))) (string->utf8 s))))
+
+;;; Folders without a repository
+
+(def (left-page rq)
+  (titled! rq "admin.repositories" 'PageIsAdminRepositories)
+  (let* ((search? (yes? (query rq "search"))) (q (query rq "q")) (size (size-of "USER_PAGING_NUM" "50")) (at (page-at rq)) (all (if search? (left-folders q) [])) (from (* size (- at 1))))
+    (put! rq 'CurrentPage at 'search search? 'Page (pagination (length all) size at 5 ["search=true" (string-append "q=" (query-escape q))]))
+    (when search? (put! rq 'Keyword q 'Dirs (first-of (if (>= from (length all)) [] (list-tail all from)) size)))
+    (page rq 200 "admin/repo/unadopted")))
+(def (left-form! rq me f)
+  (let* ((of (cut form-value f <>)) (id (of "id")) (i (string-index id #\/)) (u (and i (user-by-name (substring id 0 i)))) (name (and u (substring id (+ i 1) (string-length id))))
+         (to (string-append "/admin/repos/unadopted?search=true&q=" (query-escape (of "q")) "&page=" (query-escape (of "page")))))
+    (cond ((not u) (redirect "/admin/repos")) ((not (left-folder? u name)) (redirect to))
+          ((string=? (of "action") "adopt") (adopted-or-why rq to id (lambda () (adopt! me u name))))
+          ((string=? (of "action") "delete") (delete-left-folder! u name) (log-line "the folder " id " deleted by " (hash-ref me 'name)) (told rq to "success" (words "repo.delete_preexisting_success" id)))
+          (else (redirect to)))))

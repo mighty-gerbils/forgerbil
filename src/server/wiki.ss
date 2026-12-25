@@ -2,7 +2,7 @@
 ;;; one Markdown file at its top. Commits are made of git's objects there, as in code-write.ss; rules for branches don't hold in wikis.
 ;;; Who may is asked by the callers. Git access to it is in repo.ss and ssh.ss, `as-wiki` in model.ss.
 (import :std/net/http/server :std/string/misc "../text/patterns"
-        "../template/value" "settings" "locale" "helpers" "db" "events" "git" "model" "web" "page" "repo" "markup" "odd" "issues" (only-in "issue-view" unit-config) (only-in "pulls" text-of-config) (only-in "merges" merging git-fed identity new-commit!)
+        "../template/value" "settings" "locale" "helpers" "db" "events" "git" "model" "web" "page" "repo" "markup" "odd" "issues" (only-in "issue-view" unit-config) (only-in "pulls" text-of-config) (only-in "merges" merging git-fed identity new-commit!) "will-sign" (only-in "signatures" trust-model)
         (only-in "code-write" with-index) (only-in "code-pages" grep) (only-in "commits" listed commit-page raw-diff number-of) (only-in "issue-forms" define-form! go-to longer?))
 (export #t)
 
@@ -71,7 +71,7 @@
                              (unless (or (not tree) (git ["read-tree" tree] "")) (error "git could not read a tree"))
                              (unless (git ["update-index" "--add" "-z" "--index-info"] lines) (return 'wrong))
                              (string-trim (or (git ["write-tree"] "") (error "git could not write a tree"))))))
-                   (me (identity u)) (at (string-append (number->string (current-seconds)) " +0000")) (id (new-commit! directory tree (if head [head] []) (string-append message "\n") me me at at)))
+                   (me (identity u)) (at (string-append (number->string (current-seconds)) " +0000")) (id (signed-as (signs-wiki? u directory head) (trust-model repo) me (lambda (by) (new-commit! directory tree (if head [head] []) (string-append message "\n") me by at at)))))
               (unless (git-text directory "update-ref" (string-append "refs/heads/" branch) id (or head "")) (return 'moved))
               (in-transaction (lambda () (tell! u repo 'wiki what (or new old) (if to message ""))))
               (or new old))))))))
@@ -112,7 +112,7 @@
                         ((equal? action "_revision") (revisions rq repo directory id e)) (else (view-page rq repo directory id web e)))))))))))))
 
 (def (view-page rq repo directory id web e)
-  (let* ((names (reference-names repo (rq-user rq) (repo-path repo))) (names (make-names (names-site names) (names-base names) (names-user? names) (lambda (_) #f) #f))
+  (let* ((names (reference-names repo (rq-user rq) (repo-path repo))) (names (make-names (names-site names) (names-base names) (names-user? names) (lambda (_) #f) #f (names-preview names)))
          (part (lambda (name) (and (not (string=? web name)) (page-here directory id name)))) (side (part "_Sidebar")) (foot (part "_Footer")) 
          (rendered (lambda (e contents) (let* ((s (text-of (blob directory e))) (small? (< (string-length s) 1048576))) (or (and small? (markdown->html s (make-links (go-text (hash-ref (rq-data rq) 'RepoLink)) 'wiki "" #f) names contents)) (html-text s)))))
          (contents (box "")) (shown! (lambda (e contents text status) (let-values (((s found) (mark-odd-html (go-text (rendered e contents)) "wiki"))) (put! rq text (html s) status (escape-status found))))))

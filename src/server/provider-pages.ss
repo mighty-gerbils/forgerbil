@@ -3,7 +3,7 @@
 ;;; server gave the same browser within a quarter of an hour, once, and for the service it was sent to; who somebody is comes from the service itself.
 ;;; Unlike Forgejo: a service's tokens aren't kept; a name that can't be one here is asked for (500 there); somebody else's account that is linked already is said;
 ;;; an organisation is never taken for a person by its name; pictures come from the outside or the service's own host only.
-(import :std/error :std/string/misc
+(import "../text/lists" :std/error :std/string/misc
         "../text/patterns" "../template/value" "settings" "locale" "helpers" "db" "model" "web" "page" "accounts" "captcha" "sources" "providers" (only-in "mail" mail-confirmed?) (only-in "hook-sender" fetch-outside parts-of) (only-in "orgs" refusal? refusal-words) (only-in "issue-forms" yes?) (only-in "issue-write" id-of insert!)
         (only-in "settings-pages" told) "signing")
 (export linking-names linking-page to-service from-service accents-off)
@@ -97,7 +97,7 @@
 
 ;; JSON as it was read => as Go writes a map: its names in order
 (def (in-order v)
-  (cond ((hash-table? v) (list->vector (apply append (map (lambda (k) [k (in-order (hash-ref v k))]) (list-sort string<? (hash-keys v)))))) ((list? v) (map in-order v)) (else v)))
+  (cond ((hash-table? v) (list->vector (append-all (map (lambda (k) [k (in-order (hash-ref v k))]) (list-sort string<? (hash-keys v)))))) ((list? v) (map in-order v)) (else v)))
 (def (fields-of p s)
   (let (of (lambda (f) (f p))) ['raw_data (go-json (in-order (somebody-raw p))) 'provider (hash-ref s 'name) 'email (of somebody-email) 'name (of somebody-name) 'first_name (of somebody-first) 'last_name (of somebody-last) 'nick_name (of somebody-nick) 'description (of somebody-about) 'avatar_url (of somebody-picture) 'location (of somebody-place)]))
 (def (note-again! u s p)                    ; what the service says of them now, if they are linked

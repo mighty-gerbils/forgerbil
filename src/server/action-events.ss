@@ -158,7 +158,7 @@
 ;;; By hand
 
 (defstruct not-started (kind words))        ; kind: missing (the workflow), ref, invalid, input: then the words are its name
-(def (cannot-start kind . l) (raise (make-not-started kind (apply string-append l))))
+(def (cannot-start kind . l) (raise (make-not-started kind (string-concatenate l))))
 (def (whole-ref repo ref)                   ; as git reads a short name
   (let (known (lambda (r) (and (ref-name? r) (commit-id (repo-path repo) r) r)))
     (or (and (string-prefix? "refs/" ref) (known ref)) (known (string-append "refs/tags/" ref)) (known (string-append "refs/heads/" ref)) (cannot-start 'ref "reference '" ref "' does not exist"))))

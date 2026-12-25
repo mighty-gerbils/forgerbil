@@ -16,7 +16,7 @@
 (def (size-bytes n)
   (if (< n 128) (u8vector n)
     (let loop ((n n) (l [])) (if (zero? n) (list->u8vector (cons (+ 128 (length l)) l)) (loop (quotient n 256) (cons (modulo n 256) l))))))
-(def (ber tag . parts) (let (b (apply u8vector-append parts)) (u8vector-append (u8vector tag) (size-bytes (u8vector-length b)) b)))
+(def (ber tag . parts) (let (b (u8vector-concatenate parts)) (u8vector-append (u8vector tag) (size-bytes (u8vector-length b)) b)))
 (def (ber-number n (tag 2))                 ; not below zero
   (let loop ((n n) (l [])) (if (and (zero? n) (pair? l)) (ber tag (list->u8vector (if (>= (car l) 128) (cons 0 l) l))) (loop (quotient n 256) (cons (modulo n 256) l)))))
 (def (ber-text s (tag 4)) (ber tag (if (string? s) (string->utf8 s) s)))
@@ -158,5 +158,5 @@
 (def (pieces s c) (let loop ((i 0) (from 0) (l [])) (cond ((= i (string-length s)) (reverse (cons (substring s from i) l))) ((char=? (string-ref s i) c) (loop (+ i 1) (+ i 1) (cons (substring s from i) l))) (else (loop (+ i 1) from l)))))
 (def (unescaped s)                          ; \2a is a byte => bytes
   (let loop ((l (string->list s)) (out []))
-    (cond ((null? l) (apply u8vector-append (reverse out))) ((not (char=? (car l) #\\)) (loop (cdr l) (cons (string->utf8 (string (car l))) out)))
+    (cond ((null? l) (u8vector-concatenate (reverse out))) ((not (char=? (car l) #\\)) (loop (cdr l) (cons (string->utf8 (string (car l))) out)))
           (else (let (n (and (pair? (cdr l)) (pair? (cddr l)) (string->number (string (cadr l) (caddr l)) 16))) (if (and n (exact-integer? n) (<= 0 n 255)) (loop (cdddr l) (cons (u8vector n) out)) (bad-filter)))))))

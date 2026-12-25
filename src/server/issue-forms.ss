@@ -225,6 +225,7 @@
           (page rq 200 "repo/issue/new")))))))
 (def (raw-query rq) (using (req (rq-raw rq) : Request) (or req.url.query "")))
 ;; what the repository gives as a start, put into the page; => was there one?
+(file-faults (cons (lambda (path s) (let (why (config-fault path s)) (and why [(string-trim why)]))) (file-faults)))
 (def (with-template! rq repo places key)
   (let*-values (((every) (append (repo-labels repo) (org-labels repo))) ((l others) (if (eq? key 'IssueTemplate) (templates-of repo) (values [] [])))
                 ((found bad) (use-template! rq repo places key (map (lambda (l) (cons (field l 'ID []) (go-text (field l 'Name [])))) every) (lambda (id) (query rq (string-append "field:" id))))))

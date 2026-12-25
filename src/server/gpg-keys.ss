@@ -51,5 +51,5 @@
 
 (def (exported-keys uid)                    ; /<name>.gpg
   (let* ((l (gpg-keys-of uid)) (one (lambda (k) (key-packets (or (value "SELECT content FROM gpg_key_import WHERE key_id = ?" (hash-ref k 'key_id)) "") (hash-ref k 'key_id)))) (parts (map one l)) (lost (filter-map (lambda (k b) (and (zero? (u8vector-length b)) (hash-ref k 'key_id))) l parts)))
-    (armour "PGP PUBLIC KEY BLOCK" (cond ((pair? lost) (string-append "The keys with the following IDs couldn't be exported and need to be reuploaded " (joined lost ", "))) ((null? l) "This user hasn't uploaded any GPG keys.") (else #f)) (apply u8vector-append parts))))
+    (armour "PGP PUBLIC KEY BLOCK" (cond ((pair? lost) (string-append "The keys with the following IDs couldn't be exported and need to be reuploaded " (joined lost ", "))) ((null? l) "This user hasn't uploaded any GPG keys.") (else #f)) (u8vector-concatenate parts))))
 (def (filter-map f a b) (filter identity (map f a b)))

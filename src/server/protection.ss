@@ -3,7 +3,7 @@
 ;;; A SECURITY BOUNDARY: every change of a branch or tag asks here before it happens: pushes by git's pre-receive hook (tools/hooks),
 ;;; merges, files, branches and tags of the pages and the API by themselves. What can't be told is refused.
 ;;; Stricter than Forgejo: who has lost the right to write is no longer let through by a list; a renamed file counts under both names;
-;;; a rule that asks for signed commits takes those only whose signatures are right (signatures.ss); this server signs nothing itself, so no merge and no change by a page.
+;;; a rule that asks for signed commits takes those only whose signatures are right (signatures.ss); a merge or a change by a page passes when this server signs it (will-sign.ss).
 (import :std/string/misc "../text/patterns" :std/text/rx :std/encoding/hex :std/encoding/json (only-in :std/crypto/random random-bytes)
         "../template/value" "glob" "settings" "helpers" "db" (only-in "quota" room-for?) "git" "model" (only-in "signatures" check-commits verdict-verified) (only-in "diff" empty-tree))
 (export #t)

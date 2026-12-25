@@ -160,8 +160,8 @@
               (text? (let-values (((_ found) (mark-odd (text-of bytes))))
                        (let (l (lines-of (text-of bytes)))
                          (put! rq 'EscapeStatus (escape-status found)
-                           'FileContent (html (apply string-append (numbered l (lambda (n line) (string-append "<li class=\"L" n "\" rel=\"L" n "\">" (html-text line) "</li>")))))
-                           'LineNums (html (apply string-append (numbered l (lambda (n _) (string-append "<span id=\"L" n "\">" n "</span>")))))))))
+                           'FileContent (html (string-concatenate (numbered l (lambda (n line) (string-append "<li class=\"L" n "\" rel=\"L" n "\">" (html-text line) "</li>")))))
+                           'LineNums (html (string-concatenate (numbered l (lambda (n _) (string-append "<span id=\"L" n "\">" n "</span>")))))))))
               ((of? "application/pdf") (put! rq 'IsPDFFile #t)) ((of? "video/") (put! rq 'IsVideoFile #t)) ((or (of? "audio/") (of? "application/ogg")) (put! rq 'IsAudioFile #t)) ((of? "image/") (put! rq 'IsImageFile #t)))
              (page rq 200 "repo/settings/lfs_file")))))
       (["find"]
@@ -208,27 +208,6 @@
       (if (null? l) (reverse out)
         (with ([at sha zone path] (car l))
           (loop (cdr l) (if (pair? b) (cdr b) []) (cons (new-object 'LFSResult 'Name path 'SHA sha 'When (make-moment at zone) 'BranchName (let (n (if (pair? b) (car b) "")) (substring n 0 (or (string-index n #\~) (string-length n))))) out)))))))
-;; every pointer that lies anywhere in the repository: ((sha oid . size) …)
-(def (pointers-in directory)
-  (let (ids [])
-    (run-git directory ["cat-file" "--batch-all-objects" "--batch-check=%(objectname) %(objecttype) %(objectsize)"] #f
-      (lambda (out) (each-line out (lambda (line) (let (w (string-split line #\space)) (when (and (= (length w) 3) (string=? (cadr w) "blob") (let (n (string->number (caddr w))) (and n (< 60 n 1024)))) (set! ids (cons (car w) ids)))))))
-      seconds: 600)
-    (filter-map (lambda (id) (let (p (pointer-of (or (git-bytes directory "cat-file" "blob" id) (u8vector)))) (and p (cons id p)))) (likely directory (reverse ids)))))
-;; of many small files those that begin like a pointer: git reads all in one go
-(def (likely directory ids)
-  (if (null? ids) []
-    (let* ((all (u8vector))
-           (_ (run-git directory ["cat-file" "--batch"] (lambda ((in : Writer)) (in.write (string->utf8 (apply string-append (map (cut string-append <> "\n") ids))))) (lambda (out) (set! all (all-of out))) seconds: 600)) (n (u8vector-length all)) (mark (string->utf8 "version https://git-lfs.github.com/spec/v1")))
-      (def (marked? at) (and (<= (+ at (u8vector-length mark)) n) (let loop ((i 0)) (or (= i (u8vector-length mark)) (and (eqv? (u8vector-ref mark i) (u8vector-ref all (+ at i))) (loop (+ i 1)))))))
-      (let loop ((at 0) (out []))           ; "<id> blob <size>\n", the bytes, "\n"
-        (let (end (let scan ((i at)) (cond ((>= i n) #f) ((= 10 (u8vector-ref all i)) i) (else (scan (+ i 1))))))
-          (if (not end) (reverse out)
-            (let* ((w (string-split (utf8->string (subu8vector all at end)) #\space)) (size (and (= (length w) 3) (string->number (caddr w))))) (if (not size) (loop (+ end 1) out) (loop (+ end 2 size) (if (marked? (+ end 1)) (cons (car w) out) out))))))))))
-(def (each-line out use)
-  (let (rest "")
-    (drain out (lambda (b n) (let loop ((s (string-append rest (text-of (subu8vector b 0 n))))) (let (i (string-index s #\newline)) (if i (begin (use (substring s 0 i)) (loop (substring s (+ i 1) (string-length s)))) (set! rest s))))))))
-
 (def (lfs-form rq u repo rest form)
   (let* ((link (string-append (repo-link repo) "/settings/lfs")) (locks (string-append link "/locks")) (id (id-of repo)))
     (match rest

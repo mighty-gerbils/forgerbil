@@ -1,6 +1,6 @@
 ;;; release-pages.ss: the pages of tags and releases, their feeds, forms and buttons (routers/web/repo/release.go, web/feed/release.go).
 ;;; What happens to a release is in releases.ss.
-(import :std/error :std/io :std/net/http/server :std/string/misc "../text/patterns"
+(import "../text/lists" :std/error :std/io :std/net/http/server :std/string/misc "../text/patterns"
         "../template/value" "settings" "locale" "helpers" "db" "files" "git" "model" (only-in "signatures" check-tag verification-object) "protection" "multipart" "web" "page" "repo" "issues" "issue-view" "issue-write" "issue-forms" "code-write" "releases" "archives" (only-in "merges" identity) (only-in "pulls" ref-name? branch-commit))
 (export archive-page feed-answer release-object listed-files)
 
@@ -93,10 +93,9 @@
                     ["    <item>\n      <title>" (xml title) "</title>\n      <link>" (xml link) "</link>\n      <description>" (xml words) "</description>\n" (if (string=? note "") "" (string-append "      <content:encoded>" (cdata note) "</content:encoded>\n")) "      <author>" (xml name) "</author>\n      <guid" (if note? " isPermaLink=\"false\"" "") ">" (xml id) "</guid>\n      <pubDate>" (if (> (vector-length i) 8) (mail-time at (vector-ref i 8)) (mail-time at)) "</pubDate>\n    </item>\n"])))))
     (make-answer 200 (list (cons "Content-Type" (if atom? "application/atom+xml;charset=utf-8" "application/rss+xml;charset=utf-8")) '("Cache-Control" . "max-age=0, private, must-revalidate") '("X-Content-Type-Options" . "nosniff"))
       (string->utf8
-       (apply string-append "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
-         (if atom?
-           (append ["<feed xmlns=\"http://www.w3.org/2005/Atom\">\n  <title>" (xml title) "</title>\n  <id>" (xml link) "</id>\n  <updated>" (rfc3339 at) "</updated>\n" (if (string=? about "") "" (string-append "  <subtitle>" (xml about) "</subtitle>\n")) "  <link href=\"" (xml link) "\"></link>\n"] (apply append (map one items)) ["</feed>"])
-           (append ["<rss version=\"2.0\" xmlns:content=\"http://purl.org/rss/1.0/modules/content/\">\n  <channel>\n    <title>" (xml title) "</title>\n    <link>" (xml link) "</link>\n    <description>" (xml about) "</description>\n    <pubDate>" (mail-time at) "</pubDate>\n"] (apply append (map one items)) ["  </channel>\n</rss>"])))))))
+       (string-concatenate (cons* "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" (if atom?
+           (append ["<feed xmlns=\"http://www.w3.org/2005/Atom\">\n  <title>" (xml title) "</title>\n  <id>" (xml link) "</id>\n  <updated>" (rfc3339 at) "</updated>\n" (if (string=? about "") "" (string-append "  <subtitle>" (xml about) "</subtitle>\n")) "  <link href=\"" (xml link) "\"></link>\n"] (append-all (map one items)) ["</feed>"])
+           (append ["<rss version=\"2.0\" xmlns:content=\"http://purl.org/rss/1.0/modules/content/\">\n  <channel>\n    <title>" (xml title) "</title>\n    <link>" (xml link) "</link>\n    <description>" (xml about) "</description>\n    <pubDate>" (mail-time at) "</pubDate>\n"] (append-all (map one items)) ["  </channel>\n</rss>"]))))))))
 (def (feed-page rq repo directory releases? atom?)
   (let* ((full (string-append (hash-ref repo 'owner_name) "/" (hash-ref repo 'name))) (base (string-append (app-url) (path-escape (hash-ref repo 'owner_name)) "/" (path-escape (hash-ref repo 'name)))) (names (reference-names repo (rq-user rq) directory)))
     (feed-answer (tr-text (if releases? "repo.release.releases_for" "repo.release.tags_for") full) (string-append base (if releases? "/releases" "/tags")) (text (hash-ref repo 'description))

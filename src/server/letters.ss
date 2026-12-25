@@ -29,7 +29,7 @@
 (def (whole-text s repo u)
   (let (s (text s))
     (if (string=? (string-trim s) "") (html "")
-      (let (h (markdown->html s (make-links (repo-link repo) "" "" #f) (reference-names repo u (repo-path repo)) comment?: #t))
+      (let (h (markdown->html s (make-links (repo-link repo) "" "" #f) (reference-names repo u (repo-path repo) #f) comment?: #t))
         (if (not h) (html-text s) (html (rx-replace* "( (?:href|src)=\")/([^/])" (go-text h) (string-append "\\1" (rx-replace* "\\\\" (app-url) "\\\\\\\\") "\\2"))))))))
 
 ;;; Who gets one

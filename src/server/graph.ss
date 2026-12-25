@@ -1,6 +1,6 @@
 ;;; graph.ss: the drawing beside a list of commits (services/repository/gitgraph): what `git log --graph` draws with letters is followed
 ;;; line by line, so that each strand keeps its number and its colour.
-(import :std/string/misc "../text/patterns" "../template/value" "settings" "git")
+(import "../text/lists" :std/string/misc "../text/patterns" "../template/value" "settings" "git")
 (export commit-graph graph-references)
 
 (def (append1 v x) (list->vector (append (vector->list v) [x])))
@@ -85,12 +85,12 @@
     (let* ((l (map cut-line lines)) (l (let skip ((l l) (n (* size (- page 1)))) (if (or (zero? n) (null? l)) l (begin (read-line! s (caar l)) (skip (cdr l) (if (star? (car l)) (- n 1) n)))))) (l (let skip ((l l)) (if (or (null? l) (star? (car l))) l (begin (read-line! s (caar l)) (skip (cdr l)))))))
       (let loop ((l l) (row 0)) (unless (null? l) (unless (and (null? (cdr l)) (string=? (caar l) "") (not (cdar l))) (add! row (car l))) (loop (cdr l) (+ row 1)))))
     (let* ((commits (reverse commits)) (real (filter (lambda (c) (not (eq? c only-relation))) commits)) (of (lambda (c k) (field c k []))) (there (make-hash-table-string)) (up (make-hash-table-string)) (places (make-hash-table)) (all (list-sort (lambda (a b) (< (car a) (car b))) (hash->list flows)))
-           (glyphs (apply append (map caddr all))) (rows (map car glyphs)) (columns (map cadr glyphs)))
+           (glyphs (append-all (map caddr all))) (rows (map car glyphs)) (columns (map cadr glyphs)))
       (for-each (lambda (c) (hash-put! there (of c 'Rev) #t) (hash-put! places [(of c 'Row) (of c 'Column)] c)) real)
       (for-each (lambda (c) (for-each (lambda (p) (when (hash-get there p) (hash-put! up p #t))) (of c 'ParentHashes))) real)
       (for-each (lambda (g) (unless (char=? (caddr g) #\*) (let (c (hash-get places [(+ (car g) 1) (cadr g)])) (when c (hash-put! up (of c 'Rev) #t))))) glyphs)
       (hash-for-each (lambda (id _) (hash-put! up id #t)) continued)
-      (let ((low (lambda (l) (if (null? l) 0 (min 0 (apply min l))))) (high (lambda (l) (if (null? l) 0 (apply max l)))))
+      (let ((low (lambda (l) (if (null? l) 0 (min 0 (least-of l))))) (high (lambda (l) (if (null? l) 0 (greatest-of l)))))
         (new-object 'Graph 'Commits commits 'MinRow (low rows) 'MinColumn (low columns) 'Width (+ 1 (- (high columns) (low columns))) 'Height (+ 1 (- (high rows) (low rows)))
           'Flows (map (lambda (f)
                         (new-object 'Flow 'ID (car f) 'ColorNumber (cadr f) 'Color16 (modulo (cadr f) 16) 'Commits (reverse (cadddr f))

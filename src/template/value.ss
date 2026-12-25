@@ -60,7 +60,7 @@
 (def (key<? a b)
   (cond ((and (number? a) (number? b)) (< a b))
         ((number? a) #t) ((number? b) #f)
-        (else (string<? (symbol->string a) (symbol->string b)))))
+        (else (string<? (if (symbol? a) (symbol->string a) a) (if (symbol? b) (symbol->string b) b)))))
 (def (sorted-keys table) (list-sort key<? (hash-keys table)))
 
 (def (go-length v)
@@ -139,7 +139,7 @@
 ;; fmt.Sprint: a space between two that are no strings
 (def (go-print . vs)
   (let loop ((vs vs) (before-string? #t) (out []))
-    (if (null? vs) (apply string-append (reverse out))
+    (if (null? vs) (string-concatenate (reverse out))
       (let (text? (or (string? (car vs)) (safe? (car vs))))
         (loop (cdr vs) text?
               (cons (go-text (car vs)) (if (or before-string? text?) out (cons " " out))))))))
@@ -213,7 +213,7 @@
                           (loop (+ i 1) (+ arg 1)))))))))))))))))
 
 (def (hex-text bytes)
-  (apply string-append (map (lambda (b) (pad (number->string b 16) 2 #f #t)) (u8vector->list bytes))))
+  (string-concatenate (map (lambda (b) (pad (number->string b 16) 2 #f #t)) (u8vector->list bytes))))
 
 (def (digits s i)
   (let loop ((j i))

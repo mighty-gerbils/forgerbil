@@ -1,5 +1,5 @@
 ;;; issues.ss: issues and pull requests as the pages see them, and their lists (routers/web/repo/issue.go, models/issues).
-(import "projects" :std/string/misc "../text/patterns" :std/encoding/json
+(import "../text/lists" "projects" :std/string/misc "../text/patterns" :std/encoding/json
         (only-in "templates" template-choices?) "../template/value" "settings" "locale" "helpers" "db" "model" "web" "page" "repo" "markup")
 (export #t)
 
@@ -29,12 +29,12 @@
     (if (not m) [0 0 0]
       (let* ((s (cadr m)) (s (if (< (string-length s) 6) (apply string (append-map* (lambda (i) (let (c (string-ref s i)) [c c])) '(0 1 2))) s)))
         (map (lambda (i) (string->number (substring s i (+ i 2)) 16)) '(0 2 4))))))
-(def (append-map* f l) (apply append (map f l)))
+(def (append-map* f l) (append-all (map f l)))
 (def (luminance color) (let (c (rgb color)) (/ (+ (* 0.2126729 (car c)) (* 0.7151522 (cadr c)) (* 0.0721750 (caddr c))) 255)))
 (def (contrast-color color) (if (< (luminance color) 0.453) "#fff" "#000"))
 (define-helper! "ContrastColor" contrast-color)
 (def (scaled color factor opacity)
-  (string-append "#" (apply string-append (map (lambda (v) (hex2 (min 255 (let (x (* v factor)) (inexact->exact (floor (+ x 0.5))))))) (rgb color))) opacity))
+  (string-append "#" (string-concatenate (map (lambda (v) (hex2 (min 255 (let (x (* v factor)) (inexact->exact (floor (+ x 0.5))))))) (rgb color))) opacity))
 (def (hex2 n) (pad (number->string n 16) 2 #f #t))
 
 (def (label-scope name exclusive?)
@@ -73,7 +73,7 @@
 (define-helper! "RenderLabels"
   (lambda (ctx labels link pull?)
     (html (string-append "<span class=\"labels-list\">"
-                         (apply string-append (map (lambda (l) (string-append "<a href='" (html-text link) "/" (if pull? "pulls" "issues") "?labels=" (number->string (field l 'ID [])) "' rel='nofollow'>" (go-text (render-label ctx l)) "</a> ")) labels)) "</span>"))))
+                         (string-concatenate (map (lambda (l) (string-append "<a href='" (html-text link) "/" (if pull? "pulls" "issues") "?labels=" (number->string (field l 'ID [])) "' rel='nofollow'>" (go-text (render-label ctx l)) "</a> ")) labels)) "</span>"))))
 (define-number-method! 'IsZero (lambda (v) (eqv? v 0)))
 (define-number-method! 'FormatDate date-text)
 (define-number-method! 'AsTime identity)
@@ -178,7 +178,7 @@
                  ((char=? c #\") (if plain? (begin (set! plain? #f) (loop (+ i 1) l)) (end (+ i 1))))
                  ((and plain? (memv c '(#\space #\tab))) (end (+ i 1)))
                  (else (loop (+ i 1) (cons c l)))))))))))))
-(def (like s) (string-append "%" (apply string-append (map (lambda (c) (if (memv c '(#\% #\_ #\\)) (string #\\ c) (string c))) (string->list s))) "%"))
+(def (like s) (string-append "%" (string-concatenate (map (lambda (c) (if (memv c '(#\% #\_ #\\)) (string #\\ c) (string c))) (string->list s))) "%"))
 (def (word-condition w)
   (let ((l (like w)) (m (rx-find "^[#!]?([0-9]{1,15})$" w)))
     (append [(string-append "issue.name LIKE ? ESCAPE '\\' OR issue.content LIKE ? ESCAPE '\\' OR issue.id IN (SELECT comment.issue_id FROM comment JOIN issue i ON i.id = comment.issue_id WHERE i.repo_id = issue.repo_id AND comment.type = 0 AND comment.content LIKE ? ESCAPE '\\')" (if m " OR issue.\"index\" = ?" "")) l l l]

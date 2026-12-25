@@ -1,7 +1,7 @@
 ;;; webhooks.ss: webhooks as rows, which of them want what has happened, and what they are told (models/webhook, services/webhook/notifier.go).
 ;;; It hears of everything through events.ss, inside the transaction of the change: what is to be sent is written there as rows of hook_task,
 ;;; so it stays or goes with the change. A fault here never harms the change (attempt). hook-sender.ss sends, afterwards.
-(import  :std/string/misc :std/encoding/json
+(import "../text/lists"  :std/string/misc :std/encoding/json
         "../template/value" "settings" "helpers" "db" "events" "git" "model" "glob" "sealed" (only-in "factors" secret-key) (only-in "web" log-line) (only-in "issue-view" issue-by-id unit-config config-on?) (only-in "issue-write" insert! id-of now)
         (only-in "pulls" text-of-config) (only-in "git" branch-commit) (only-in "files" new-uuid) (only-in "api" make-call call-repo call-owner call-mode call-user) "api-objects" (only-in "api-releases" release-json))
 (export #t)
@@ -35,7 +35,7 @@
 (def (events-text e)
   (using (e : chosen-events)
     (go-json (vector "push_only" (eq? e.how 'push_only) "send_everything" (eq? e.how 'send_everything) "choose_events" (eq? e.how 'choose_events) "branch_filter" e.filter
-                     "events" (list->vector (apply append (map (lambda (p) [(symbol->string (car p)) (and (memq (car p) e.chosen) #t)]) flags)))))))
+                     "events" (list->vector (append-all (map (lambda (p) [(symbol->string (car p)) (and (memq (car p) e.chosen) #t)]) flags)))))))
 (def (wants? e kind)
   (using (e : chosen-events) (or (eq? e.how 'send_everything) (and (eq? e.how 'choose_events) (memq (cdr (assq kind kinds)) e.chosen) #t) (and (eq? e.how 'push_only) (eq? kind 'push)))))
 (def (kinds-wanted e) (filter-map (lambda (p) (and (wants? e (car p)) (symbol->string (car p)))) kinds))

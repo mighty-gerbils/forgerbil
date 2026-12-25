@@ -30,7 +30,7 @@
 (def (stored-slice m start end)
   (let* ((size (hash-ref m 'block_size)) (end (min end (hash-ref m 'file_size))))
     (let loop ((at start) (out []))
-      (if (>= at end) (apply u8vector-append (reverse out))
+      (if (>= at end) (u8vector-concatenate (reverse out))
           (let* ((inside (modulo at size)) (b (or (block-at (id-of m) (- at inside)) (u8vector))) (stop (min size (+ inside (- end at)))) (whole (if (< (u8vector-length b) stop) (u8vector-append b (make-u8vector (- stop (u8vector-length b)) 0)) b)))
             (loop (+ at (- stop inside)) (cons (subu8vector whole inside stop) out)))))))
 (def (forget-stored! name) (let (m (stored name)) (when m (within* (lambda () (run! "DELETE FROM dbfs_data WHERE meta_id = ?" (id-of m)) (run! "DELETE FROM dbfs_meta WHERE id = ?" (id-of m)))))))

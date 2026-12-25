@@ -1,7 +1,7 @@
 ;;; security-pages.ss: /user/settings/security: one-time codes and security keys of who is signed in (routers/web/user/setting/security).
 ;;; Not here: OpenID 2, so left out of the page. Accounts of other services are linked by provider-pages.ss.
 ;;; Unlike Forgejo, a wrong code when enrolling anew leaves what was there as it is, and a security key isn't asked who made it.
-(import :std/error :std/string/misc :std/encoding/base64
+(import "../text/lists" :std/error :std/string/misc :std/encoding/base64
         "../template/value" "settings" "locale" "helpers" "db" "web" "accounts" "mail" "factors" "webauthn" "qr" "png" "settings-pages" (only-in "sources" sources-of-type linked-by unlink-source!) (only-in "providers" service-shown service-title) (only-in "model" on?) (only-in "issues" set-field!) (only-in "issue-write" id-of) (only-in "issue-sets" fault) (only-in "issue-forms" go-to json-answer whole))
 (export log-refused)
 
@@ -15,7 +15,7 @@
     (put! rq 'Title (tr-text "settings.security") 'PageIsSettingsSecurity #t 'TOTPEnrolled (has-codes? u) 'OpenIDs []
       'WebAuthnCredentials (map (lambda (k) (new-object 'WebAuthnCredential 'ID (id-of k) 'Name (hash-ref k 'name) 'CreatedUnix (hash-ref k 'created_unix))) (keys-of-user u)))
     (let* ((l (sources-of-type 6)) (known (filter service-shown l)) (name (cut hash-ref <> 'name)) (linked (filter (lambda (s) (service-shown s)) (linked-by u))))
-      (put! rq 'OrderedOAuth2Names (list-sort string<? (map name (filter (lambda (s) (on? (hash-ref s 'is_active))) known))) 'OAuth2Providers (apply go-map (apply append (map (lambda (s) [(string->symbol (name s)) (service-shown s)]) known)))
+      (put! rq 'OrderedOAuth2Names (list-sort string<? (map name (filter (lambda (s) (on? (hash-ref s 'is_active))) known))) 'OAuth2Providers (apply go-map (append-all (map (lambda (s) [(string->symbol (name s)) (service-shown s)]) known)))
         'AccountLinks (if (null? linked) [] (make-func (lambda (each) (for-each (lambda (s) (each (new-object 'Source 'ID (id-of s) 'Name (name s) 'IsActive (and (on? (hash-ref s 'is_active)) #t)) (service-title s))) linked))))))
     (page rq 200 "user/settings/security/security")))
 (define-post! "security/account_link"

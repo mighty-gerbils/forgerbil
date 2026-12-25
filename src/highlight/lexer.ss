@@ -1,6 +1,6 @@
 ;;; lexer.ss: colours code as Forgejo does: Chroma's lexers (data/lexers, made by tools/lexers) are tables of states whose rules say what a
 ;;; piece of text is; here they are followed. What comes out has the classes of Forgejo's own style sheets.
-(import :std/string/misc "regex")
+(import "../text/lists" :std/string/misc "regex")
 (export lexers-folder lexer-named lexer-for-file lexer-name code->tokens tokens->lines code->lines code->html code->html* time-for-one)
 
 (def lexers-folder (let (at "data/lexers") (case-lambda (() at) ((new) (set! at new))))) ; no parameter: one that is set is so in its own thread only
@@ -70,7 +70,7 @@
     (else (error "unknown kind of lexer" (car data)))))
 ;; what the inner lexer leaves to others ("x") is read by the outer one, as if the rest weren't there
 (def (woven root tokens state nested?)
-  (let* ((tokens (joined-up tokens)) (rest (apply string-append (filter-map (lambda (t) (and (string=? (car t) "x") (cdr t))) tokens))) (e (lexer-named root)))
+  (let* ((tokens (joined-up tokens)) (rest (string-concatenate (filter-map (lambda (t) (and (string=? (car t) "x") (cdr t))) tokens))) (e (lexer-named root)))
     (let loop ((l tokens) (outer (joined-up (tokens-of e rest state nested?))) (out []))
       (cond
        ((null? l) (append (reverse out) outer))
@@ -83,7 +83,7 @@
 (def (joined-up tokens)                     ; those of one kind that follow each other as one, empty ones left out
   (let loop ((l (filter (lambda (t) (not (string=? (cdr t) ""))) tokens)) (out []))
     (cond ((null? l) (reverse out))
-          (else (let same ((rest (cdr l)) (parts [(cdar l)])) (if (and (pair? rest) (string=? (caar rest) (caar l))) (same (cdr rest) (cons (cdar rest) parts)) (loop rest (cons (cons (caar l) (if (null? (cdr parts)) (car parts) (apply string-append (reverse parts)))) out))))))))
+          (else (let same ((rest (cdr l)) (parts [(cdar l)])) (if (and (pair? rest) (string=? (caar rest) (caar l))) (same (cdr rest) (cons (cdar rest) parts)) (loop rest (cons (cons (caar l) (if (null? (cdr parts)) (car parts) (string-concatenate (reverse parts)))) out))))))))
 (def end-of-time (make-parameter #f))
 
 (def (rules-lexer flags newline? data)
@@ -140,7 +140,7 @@
                   ((and sub (fx= g (caddr e))) (loop (cdr l) (fx+ g 1) (append (reverse (tokens-of sub (group g) "root" #f)) out)))
                   (else (loop (cdr l) (fx+ g 1) (one (car l) (group g) out))))))))
      ((and (pair? e) (eq? (car e) 'code))   ; reStructuredText: which language, the first group of the code, what the groups before it are
-      (let* ((sub (lexer-named (group (cadr e)))) (first (caddr e)) (code (apply string-append (map group (iota (fx+ 1 (fx- groups first)) first)))))
+      (let* ((sub (lexer-named (group (cadr e)))) (first (caddr e)) (code (string-concatenate (map group (iota (fx+ 1 (fx- groups first)) first)))))
         (let loop ((l (cdddr e)) (g 1) (out out))
           (cond ((pair? l) (loop (cdr l) (fx+ g 1) (cons (cons (car l) (group g)) out))) (sub (append (reverse (tokens-of sub code "root" #f)) out)) (else (cons (cons "s" code) out))))))
      (else (one e (group 0) out))))
@@ -154,7 +154,7 @@
          ((push) (if (null? (cdr c)) (if state (cons state stack) stack) (foldl (lambda (to s) (if (string=? to "#pop") (if (pair? s) (cdr s) s) (cons to s))) stack (cdr c))))
          (else stack))
        (cdr changes)))))
-(def (append-map* f l) (apply append (map f l)))
+(def (append-map* f l) (append-all (map f l)))
 (def (one-newline s)                        ; \r\n and \r as \n
   (if (not (string-index s #\return)) s
     (let (n (string-length s))

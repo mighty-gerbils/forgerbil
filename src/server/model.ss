@@ -1,6 +1,6 @@
 ;;; model.ss: users and repositories as the templates see them, and who may do what.
-(import :std/string/misc "../text/patterns" "../template/value" "settings" "locale" "helpers" "db")
-(export #t)
+(import "../text/lists" :std/string/misc "../text/patterns" "../template/value" "settings" "locale" "helpers" "db" "choices")
+(export #t outside-link email-picture hash-picture default-picture)
 
 (def (text v) (or v ""))
 (def (on? v) (and v (not (eqv? v 0))))
@@ -27,6 +27,9 @@
 (def drawer (lambda (u) ""))
 (def (set-drawer! f) (set! drawer f))
 (def (avatar-link u size)
+  (if (or (on? (hash-get u 'use_custom_avatar)) (<= (hash-ref u 'id) 0) (setting-on? "server.OFFLINE_MODE" #t) (gravatar-off?)) (kept-picture u size)
+    (email-picture (text (hash-get u 'avatar_email)) size)))
+(def (kept-picture u size)
   (let* ((a (text (hash-ref u 'avatar))) (a (if (and (string=? a "") (> (hash-ref u 'id) 0) (not (on? (hash-get u 'use_custom_avatar)))) (drawer u) a)))
     (cond ((string=? a "") "/assets/img/avatar_default.png")
           ((<= 1 size 128) (string-append "/avatars/" a "?size=" (if (<= size 64) "64" "128")))  ; the sizes kept: 64 and 128
@@ -37,7 +40,7 @@
   (let* ((of (cut hash-ref u <>)) (name (of 'name)) (link (string-append "/" (path-escape name))) (organization? (eqv? (of 'type) 1)))
     (new-object 'User 'OrganisationLink (string-append "/org" link) 'ID (of 'id) 'Name name 'LowerName (of 'lower_name) 'FullName (text (of 'full_name)) 'Email (of 'email) 'Theme (text (of 'theme)) 'IsAdmin (on? (of 'is_admin)) 'IsActive (on? (of 'is_active))
       'HomeLink link 'HTMLURL (string-append (app-url) (path-escape name)) 'IsOrganization organization? 'IsIndividual (eqv? (of 'type) 0) 'DisplayName (if (string=? (string-trim (text (of 'full_name))) "") name (of 'full_name)) 'GetDisplayName (display-name u)
-      'Visibility (visibility (of 'visibility)) 'AvatarLink (lambda _ (string-append (app-url) (substring (avatar-link u 0) 1 (string-length (avatar-link u 0)))))
+      'Visibility (visibility (of 'visibility)) 'AvatarLink (lambda _ (outside-link (avatar-link u 0)))
       'AvatarLinkWithSize (lambda (ctx size) (avatar-link u size)) 'CanCreateOrganization (or (on? (of 'is_admin)) (on? (of 'allow_create_organization)))
       'EnableRepoUnitHints (on? (of 'enable_repo_unit_hints)) 'NumRepos (or (of 'num_repos) 0) 'ShortName (cut ellipsis name <>) 'KeepEmailPrivate (on? (of 'keep_email_private)) 'GetShortDisplayNameLinkHTML (html (string-append "<a class=\"author text black tw-font-semibold muted\" href=\"" link "\">" (html-text (display-name u)) "</a>")))))
 
@@ -47,7 +50,7 @@
    (new-object 'AvatarUtils
     'Avatar (lambda (user (size 28) (class "")) (draw user size class))
     'AvatarByAction (lambda (action (size 28) (class "")) (draw (field action 'ActUser []) size class))
-    'AvatarByEmail (lambda (email name (size 28) (class "")) (avatar-html "/assets/img/avatar_default.png" size (class-names class) (text name))))))
+    'AvatarByEmail (lambda (email name (size 28) (class "")) (avatar-html (email-picture (text email) (* 2 size)) size (class-names class) (text name))))))
 (def (class-names class) (if (string=? class "") "ui avatar tw-align-middle" (string-append "ui avatar tw-align-middle " class)))
 
 ;;; Which repositories someone may read, as a condition on `repository` (AccessibleRepositoryCondition), and its values.
@@ -98,7 +101,7 @@
              (teams (rows "SELECT team.id, team.authorize FROM team JOIN team_user ON team_user.team_id = team.id JOIN team_repo ON team_repo.team_id = team.id WHERE team.org_id = ? AND team_user.uid = ? AND team_repo.repo_id = ?" (hash-ref owner 'id) me id))
              (highest (foldl max 0 (map (cut hash-ref <> 'authorize) teams))))
         (if (>= highest 3) highest
-          (let* ((given (apply append (map (lambda (t) (rows "SELECT type, access_mode FROM team_unit WHERE team_id = ? AND access_mode > 0" (hash-ref t 'id))) teams)))
+          (let* ((given (append-all (map (lambda (t) (rows "SELECT type, access_mode FROM team_unit WHERE team_id = ? AND access_mode > 0" (hash-ref t 'id))) teams)))
                  (units (filter-map (lambda (unit)
                                       (let (by-teams (foldl max 0 (map (cut hash-ref <> 'access_mode) (filter (lambda (g) (eqv? (hash-ref g 'type) unit)) given))))
                                         (let (n (max by-teams (if collaborator? level 0) (if open? 1 0))) (and (> n 0) (cons unit n)))))

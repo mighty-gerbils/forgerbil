@@ -1,16 +1,18 @@
 ;;; postgres.ss: Forgejo's database when it is a PostgreSQL. The queries of this program are written once, as SQLite takes them;
 ;;; here is what they are for PostgreSQL, and how values go there and come back. db.ss does the rest.
-(import :std/error :std/actor :std/db/interface :std/db/postgresql :std/net/address/types (only-in :std/string/misc string-prefix?) "../text/patterns" :std/encoding/hex (only-in :std/db/postgresql-driver start-postgresql-driver!))
+(import :std/error :std/actor :std/db/interface (only-in :std/net/ssl insecure-client-ssl-context default-client-ssl-context) :std/db/postgresql :std/net/address/types (only-in :std/string/misc string-prefix?) "../text/patterns" :std/encoding/hex (only-in :std/db/postgresql-driver start-postgresql-driver!))
 (export postgres-open postgres-ended? postgres-sql postgres-arguments)
 
 ;; host: "name", "name:port", "[::1]:port" or the folder of a socket, as Forgejo's HOST. ssl-mode: PostgreSQL's words
 (def (postgres-open host name user password ssl-mode)
   (let* ((m (or (rx-find "^\\[([^]]*)\\](?::([0-9]+))?$" host) (rx-find "^([^:]*)(?::([0-9]+))?$" host) [host host #f])) (server (if (string=? (cadr m) "") "127.0.0.1" (cadr m))) (port (or (and (caddr m) (string->number (caddr m))) 5432))
          (socket? (string-prefix? "/" host)) (mode (string-downcase ssl-mode)))
-    ;; the driver's TLS doesn't work: it refuses every context and fails without one. "allow" and "prefer" do without
-    (unless (or socket? (member mode '("disable" "allow" "prefer"))) (error "Forgerbil can't speak TLS to PostgreSQL yet; SSL_MODE in app.ini says" ssl-mode))
+    (unless (member mode '("" "disable" "allow" "prefer" "require" "verify-ca" "verify-full")) (error "PostgreSQL's SSL_MODE in app.ini isn't one that is known" ssl-mode))
     (Driver (postgresql-connection
-             (start-postgresql-driver! (if socket? (UnixAddress (if (text-in? "/.s.PGSQL." host) host (string-append host "/.s.PGSQL.5432"))) (DNSAddress server port)) user password name)
+             (start-postgresql-driver! (if socket? (UnixAddress (if (text-in? "/.s.PGSQL." host) host (string-append host "/.s.PGSQL.5432"))) (DNSAddress server port)) user password name
+               ssl: (cond ((or socket? (member mode '("" "disable"))) #f) ((member mode '("allow" "prefer")) 'maybe) (else #t))
+               ;; as libpq: "require" asks for TLS and looks at no certificate; the two that verify want one that is trusted and has the host's name
+               ssl-context: (if (member mode '("verify-ca" "verify-full")) (default-client-ssl-context) (insecure-client-ssl-context)))
              server port user name))))
 (def (text-in? part s) (and (rx-find (rx-quote part) s) #t))
 ;; after an error: has the connection gone, or did PostgreSQL only say no? The driver's thread ends with the connection

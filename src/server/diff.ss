@@ -1,6 +1,6 @@
 ;;; diff.ss: what a commit changed, as the diff pages show it (services/gitdiff/gitdiff.go): git's output read line by
 ;;; line, with limits, and made into the objects of the templates. The colours of a line are those it has by itself, as in Forgejo.
-(import :std/error :std/io :std/string/misc :std/text/diff "../text/patterns" :std/encoding/hex :std/crypto/digest
+(import "../text/lists" :std/error :std/io :std/string/misc :std/text/diff "../text/patterns" :std/encoding/hex :std/crypto/digest
         "../template/value" "settings" "helpers" "db" "git" "odd" "colours")
 (export read-diff read-patch file-object changed-files name-hash section-object (struct-out dline) make-expander excerpt-head opens? blob-lines lines-in sniff-image empty-tree make-budget (struct-out dfile))
 
@@ -24,7 +24,7 @@
   (let ((kept []) (size 0) (most 40000))
     (def (keep! b from to) (when (and (< size most) (< from to)) (set! kept (cons (subu8vector b from (min to (+ from (- most size)))) kept))) (set! size (+ size (- to from))))
     (def (give!)
-      (let* ((all (if (and (pair? kept) (null? (cdr kept))) (car kept) (apply u8vector-append (reverse kept)))) (n (u8vector-length all)) (n (if (and (> n 0) (= (u8vector-ref all (- n 1)) 13)) (- n 1) n)))
+      (let* ((all (if (and (pair? kept) (null? (cdr kept))) (car kept) (u8vector-concatenate (reverse kept)))) (n (u8vector-length all)) (n (if (and (> n 0) (= (u8vector-ref all (- n 1)) 13)) (- n 1) n)))
         (each (if (= n (u8vector-length all)) all (subu8vector all 0 n)) (>= size longest)) (set! kept []) (set! size 0)))
     (drain reader (lambda (b n) (let loop ((start 0)) (let (end (next-newline b start n)) (keep! b start end) (when (< end n) (give!) (loop (+ end 1)))))))
     (when (> size 0) (give!))))
@@ -142,7 +142,7 @@
 (def (make-budget seconds) (let (until (+ seconds (time->seconds (current-time)))) (lambda () (- until (time->seconds (current-time))))))
 
 (def (inline-object pieces)                 ; ((class or #f . text) …)
-  (let* ((marked (map (lambda (p) (let-values (((h found) (mark-odd (cdr p) "diff"))) (cons (if (car p) (string-append "<span class=\"" (car p) "\">" h "</span>") h) found))) pieces)) (found (apply append (map cdr marked))))
+  (let* ((marked (map (lambda (p) (let-values (((h found) (mark-odd (cdr p) "diff"))) (cons (if (car p) (string-append "<span class=\"" (car p) "\">" h "</span>") h) found))) pieces)) (found (append-all (map cdr marked))))
     (new-object 'DiffInline 'Content (html (if (and (pair? marked) (null? (cdr marked))) (caar marked) (string-concatenate (map car marked)))) 'EscapeStatus (if (null? found) nothing-odd (escape-status found)))))
 (def nothing-odd (escape-status []))
 (def (code-text s) (if (string=? s "") "\n" s))
@@ -203,7 +203,7 @@
             (let (l (if edits
                       (filter-map* (lambda (e) (case (car e) ((equal) (piece #f (cdr e))) ((insert) (and (= type 2) (piece "added-code" (cdr e)))) (else (and (= type 3) (piece "removed-code" (cdr e)))))) edits)
                       [(piece #f (colours l))]))
-              (coloured-object (string-concatenate (map car l)) (apply append (map cdr l))))))))
+              (coloured-object (string-concatenate (map car l)) (append-all (map cdr l))))))))
     (new-object 'DiffSection 'FileName name 'Name name 'Lines (map line-object (vector->list v)) 'GetComputedInlineDiffFor inline)))
 (def (filter-map* f l) (filter identity (map f l)))
 

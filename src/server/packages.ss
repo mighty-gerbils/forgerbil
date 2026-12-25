@@ -1,7 +1,7 @@
 ;;; packages.ss: packages, their versions and files as rows, and where the files lie: <data>/packages/ab/cd/<sha256>, each once, however many
 ;;; packages have it (models/packages, services/packages). A SECURITY BOUNDARY: who may is `package-mode`, asked by everybody who calls;
 ;;; a file is only given out through a version of a package that who asks may read.
-(import :std/io :std/string/misc "../text/patterns" :std/encoding/hex :std/encoding/json (only-in :std/crypto/random random-bytes) :std/crypto/digest
+(import "../text/lists" :std/io :std/string/misc "../text/patterns" :std/encoding/hex :std/encoding/json (only-in :std/crypto/random random-bytes) :std/crypto/digest
         "../template/value" "settings" "helpers" "db" (only-in "quota" bytes-setting enough-room!) "model" "events" (only-in "files" make-folders! path-directory*) (only-in "projects" org-unit-mode owner-type) (only-in "issue-write" insert! id-of))
 (export #t)
 
@@ -51,7 +51,7 @@
 ;; use: (lambda (taken) …); the file aside is gone afterwards, unless it was kept
 (def (with-taken fill most use) (let (t (take-aside! fill most)) (if (eq? t 'big) (use t) (unwind-protect (use t) (forget-aside! (taken-path t))))))
 (def (taken-bytes t) (read-bytes (taken-path t)))
-(def (read-bytes path) (let* ((parts []) (_ ((file-fill path) (lambda (b n) (set! parts (cons (subu8vector b 0 n) parts)))))) (apply u8vector-append (reverse parts))))
+(def (read-bytes path) (let* ((parts []) (_ ((file-fill path) (lambda (b n) (set! parts (cons (subu8vector b 0 n) parts)))))) (u8vector-concatenate (reverse parts))))
 
 (def package-lock (make-mutex 'packages))          ; held while rows and files change together, so that no file goes that somebody just got
 ;; files that got their place in a change that fails go again, unless a row still has them
@@ -99,7 +99,9 @@
 (def (count-size! version-id) (run! "UPDATE package_version SET total_size = (SELECT coalesce(sum(package_blob.size), 0) FROM package_file JOIN package_blob ON package_blob.id = package_file.blob_id WHERE package_file.version_id = ?) WHERE id = ? AND is_internal = 0" version-id version-id))
 ;; What follows is called in `changing-packages`. A refusal is raised as (fault status words)
 (defstruct fault (status words) final: #t)
-(def (check-length! . names) (for-each (lambda (s) (when (> (string-length s) 255) (raise (make-fault 400 "This name is too long")))) names)) ; PostgreSQL's columns take no more
+(def (check-names! . names)
+  (for-each (lambda (s) (when (> (string-length s) 255) (raise (make-fault 400 "This name is too long")))) names) ; PostgreSQL's columns take no more
+  (when (find (lambda (s) (rx-find "^(?:.*/)?\\.\\.?(?:/.*)?$" s)) names) (raise (make-fault 400 "This name leads elsewhere"))))
 (def (package! owner type name semver? properties*) ; => its row, made when there is none
   (or (row "SELECT * FROM package WHERE owner_id = ? AND type = ? AND lower_name = ?" (id-of owner) type (lower-name name type))
       (let (id (insert! "package" 'owner_id (id-of owner) 'repo_id 0 'type type 'name name 'lower_name (lower-name name type) 'semver_compatible (if semver? 1 0) 'is_internal 0))
@@ -121,7 +123,7 @@
 (def (owner-size owner) (or (value "SELECT sum(size) FROM package_blob WHERE id IN (SELECT package_file.blob_id FROM package_file JOIN package_version ON package_version.id = package_file.version_id JOIN package ON package.id = package_version.package_id WHERE package.owner_id = ? AND package_version.is_internal = 0)" (id-of owner)) 0))
 ;; => (values version is-it-new). again?: may there be one already
 (def (version! who owner type name version semver? metadata-text package-properties version-properties again?)
-  (check-length! name version)
+  (check-names! name version)
   (let* ((p (package! owner type name semver? package-properties)) (old (row "SELECT * FROM package_version WHERE package_id = ? AND lower_version = ?" (id-of p) (string-downcase version))))
     (cond
      ((and old (not again?)) (raise (make-fault 409 "package version already exists")))
@@ -130,7 +132,7 @@
       (let (v (version-row! p (id-of who) version #f metadata-text 0)) (check-count! who owner) (for-each (lambda (x) (property! of-version (id-of v) (car x) (cdr x))) version-properties) (values v #t))))))
 ;; a file into a version. over?: may it take the place of one of that name; => its row
 (def (add-file! v b name lead? properties* (key "") (over? #f) (type ""))
-  (check-length! name key)
+  (check-names! name key)
   (let* ((low (lower-name name type)) (there (row "SELECT * FROM package_file WHERE version_id = ? AND lower_name = ? AND composite_key = ?" (id-of v) low key)))
     (cond
      ((and there over? (eqv? (hash-ref there 'blob_id) (id-of b))) there)
@@ -144,24 +146,38 @@
 ;; to the hooks of its repository, or of its owner: a repository that isn't one (id -1) stands for "none"
 (def (tell-package! what who owner p v) (tell! who (or (let (id (or (hash-ref p 'repo_id) 0)) (and (> id 0) (repo-by-id id))) (hash (id -1) (owner_id (id-of owner)))) 'package what p v))
 
+;; Some kinds have indexes made of all their packages, to be made anew after each change: (lambda (owner keys) …), called when the change is done; keys: the
+;; composite keys of the files that came or went
+(def indexes (make-hash-table))
+(def (define-index! type proc) (hash-put! indexes type proc))
+(def (index-anew! owner type keys) (let (proc (hash-get indexes type)) (when (and proc (pair? keys)) (proc owner (let loop ((l keys) (out [])) (cond ((null? l) (reverse out)) ((member (car l) out) (loop (cdr l) out)) (else (loop (cdr l) (cons (car l) out)))))))))
+(def (composite-keys v) (map (cut hash-ref <> 'composite_key) (files-of v)))
+
 ;; the usual way: a package's version with one file. => (values version file)
 (def (publish! who owner type name version t file-name lead?: (lead? #t) semver?: (semver? #f) metadata: (metadata-text "null") package-properties: (package-properties []) version-properties: (version-properties []) file-properties: (file-properties []) key: (key "") over?: (over? #f) again?: (again? #f))
-  (changing-packages
+  (let-values
+   (((v f)
+     (changing-packages
    (lambda ()
      (let-values (((v new?) (version! who owner type name version semver? metadata-text package-properties version-properties again?)))
        (check-size! who owner type (taken-size t))
        (let (f (add-file! v (keep-blob! t) file-name lead? file-properties key over? type))
          (when new? (tell-package! "created" who owner (package-by-id (hash-ref v 'package_id)) (version-by-id (id-of v))))
-         (values v f))))))
+         (values v f)))))))
+   (index-anew! owner type [key]) (values v f)))
 (def (remove-version! who owner v)
-  (changing-packages
-   (lambda () (when (version-by-id (id-of v)) (tell-package! "deleted" who owner (package-by-id (hash-ref v 'package_id)) v) (drop-version-rows! v)))))
+  (let ((type (hash-ref (package-by-id (hash-ref v 'package_id)) 'type)) (keys (composite-keys v)))
+    (changing-packages
+     (lambda () (when (version-by-id (id-of v)) (tell-package! "deleted" who owner (package-by-id (hash-ref v 'package_id)) v) (drop-version-rows! v))))
+    (index-anew! owner type keys)))
 ;; a file, and its version with the last of them
 (def (remove-file! who owner v f)
-  (changing-packages
-   (lambda ()
-     (drop-file-row! f)
-     (unless (value "SELECT id FROM package_file WHERE version_id = ? LIMIT 1" (id-of v)) (tell-package! "deleted" who owner (package-by-id (hash-ref v 'package_id)) v) (drop-version-rows! v)))))
+  (let (type (hash-ref (package-by-id (hash-ref v 'package_id)) 'type))
+    (changing-packages
+     (lambda ()
+       (drop-file-row! f)
+       (unless (value "SELECT id FROM package_file WHERE version_id = ? LIMIT 1" (id-of v)) (tell-package! "deleted" who owner (package-by-id (hash-ref v 'package_id)) v) (drop-version-rows! v))))
+    (index-anew! owner type [(hash-ref f 'composite_key)])))
 (def (loaded! f) (when (on? (hash-ref f 'is_lead)) (run! "UPDATE package_version SET download_count = download_count + 1, last_download_unix = ? WHERE id = ?" (current-seconds) (hash-ref f 'version_id))))
 (def (remove-packages-of! owner)            ; all, before an account goes; not in a transaction
   (changing-packages
@@ -193,13 +209,11 @@
 
 ;;; What is left over: rules first, then what nobody has any more
 
-(def after-cleaning [])                     ; (lambda (type owner-id package-ids) …): indexes that have to be made anew
-(def (after-cleaning! proc) (set! after-cleaning (cons proc after-cleaning)))
 (def (clean-packages! before)               ; before: seconds; younger things stay
   (for-each
    (lambda (rule)
-     (let (gone (with-catch (lambda (e) (if (fault? e) [] (raise e))) (lambda () (changing-packages (lambda () (let (l (rule-targets rule)) (for-each (lambda (x) (drop-version-rows! (cdr x))) l) (map (lambda (x) (id-of (car x))) l))))))) 
-       (when (pair? gone) (for-each (lambda (proc) (proc (hash-ref rule 'type) (hash-ref rule 'owner_id) gone)) after-cleaning))))
+     (let (gone (with-catch (lambda (e) (if (fault? e) [] (raise e))) (lambda () (changing-packages (lambda () (let* ((l (rule-targets rule)) (keys (append-all (map (lambda (x) (composite-keys (cdr x))) l)))) (for-each (lambda (x) (drop-version-rows! (cdr x))) l) keys))))))
+       (let (owner (and (pair? gone) (user-by-id (hash-ref rule 'owner_id)))) (when owner (index-anew! owner (hash-ref rule 'type) gone)))))
    (rows "SELECT * FROM package_cleanup_rule WHERE enabled = 1 ORDER BY id"))
   (for-each (lambda (u) (forget-upload! (hash-ref u 'id))) (rows "SELECT id FROM package_blob_upload WHERE updated_unix < ?" before))
   (changing-packages

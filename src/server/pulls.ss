@@ -1,6 +1,6 @@
 ;;; pulls.ss: a pull request's conversation, commits and files (routers/web/repo/pull.go, services/pull).
 (import :std/string/misc "../text/patterns" :std/encoding/json :std/io :std/net/http/server
-        "../template/value" "settings" "locale" "helpers" "db" "model" (only-in "signatures" verification-of-row) "protection" "web" "page" "markup" "repo" "diff" "commits" "issues" "issue-view"
+        "../template/value" "settings" "locale" "helpers" "db" "model" (only-in "signatures" verification-of-row) (only-in "own-key" own-key own-id) "will-sign" "protection" "web" "page" "markup" "repo" "diff" "commits" "issues" "issue-view"
         (only-in "git" ref-name? branch-commit run-git git-text commit-id read-commit commit-message commit-author-name commit-author-email load-commits! remembered drain object-id? entry-at blob text-of entry-type))
 (export #t)
 
@@ -87,7 +87,7 @@
          (approvers (rows "SELECT user.* FROM review JOIN user ON user.id = review.reviewer_id WHERE review.id IN (SELECT max(id) FROM review WHERE issue_id = ? AND type IN (1, 3) AND official = 1 AND dismissed = 0 GROUP BY reviewer_id) AND review.type = 1 ORDER BY review.updated_unix" (hash-ref i 'id)))
          (message (if (equal? style "squash") (string-append title " " number)
                     (string-append "Merge pull request '" title "' " number " from " (cond ((eqv? (hash-ref pr 'head_repo_id) (hash-ref pr 'base_repo_id)) "") (head-repo (string-append (hash-ref head-repo 'owner_name) "/" (hash-ref head-repo 'name) ":")) (else "<deleted>:")) branch " into " base)))
-         (body (string-append "Reviewed-on: " (app-url) (let (l (issue-link repo (hash-ref i 'index) #t)) (substring l 1 (string-length l))) "\n" (apply string-append (map (lambda (u) (string-append "Reviewed-by: " (signature u) "\n")) approvers))))
+         (body (string-append "Reviewed-on: " (app-url) (let (l (issue-link repo (hash-ref i 'index) #t)) (substring l 1 (string-length l))) "\n" (string-concatenate (map (lambda (u) (string-append "Reviewed-by: " (signature u) "\n")) approvers))))
          (e (and home (ormap (lambda (folder) (entry-at directory home [folder "default_merge_message" (string-append (string-upcase style) "_TEMPLATE.md")])) '(".forgejo" ".gitea")))))
     (if (and e (equal? (entry-type e) "blob"))
       (let* ((poster (user-by-id (hash-ref i 'poster_id))) (names (append extra (list (cons "BaseRepoOwnerName" (hash-ref repo 'owner_name)) (cons "BaseRepoName" (hash-ref repo 'name)) (cons "BaseBranch" base) (cons "HeadRepoOwnerName" (if head-repo (hash-ref head-repo 'owner_name) "")) (cons "HeadRepoName" (if head-repo (hash-ref head-repo 'name) "")) (cons "HeadBranch" branch)
@@ -104,14 +104,14 @@
 (def (filled s names)                       ; ${Name} or $Name
   (let loop ((s s) (out []))
     (let (m (rx-positions "\\$(\\{[^}]*\\}|[A-Za-z_][A-Za-z0-9_]*)" s))
-      (if (not m) (apply string-append (reverse (cons s out)))
+      (if (not m) (string-concatenate (reverse (cons s out)))
         (loop (substring s (cdar m) (string-length s)) (cons (let* ((n (substring s (caadr m) (cdadr m))) (p (assoc (if (char=? (string-ref n 0) #\{) (substring n 1 (- (string-length n) 1)) n) names))) (if p (cdr p) "")) (cons (substring s 0 (caar m)) out)))))))
 (def trailers "(?:^|\n\n)(?:[A-Za-z0-9-]+: [^\n]+\n?)+$")
 (def (squash-messages directory i pr commits)
   (let* ((poster (user-by-id (hash-ref i 'poster_id))) (mine (if poster (signature poster) "")) (limit (or (string->number (setting "repository.pull-request.DEFAULT_MERGE_MESSAGE_COMMITS_LIMIT" "50")) 50)) (commits (first-of commits limit)) (s (string-trim (text (hash-ref i 'content)))) (head (if (string=? s "") "" (string-append s (if (rx-find trailers s) "\n" "\n\n")))))
     (load-commits! directory commits)
     (let loop ((l (reverse commits)) (seen []) (out []))
-      (if (null? l) (apply string-append head (map (lambda (a) (string-append "Co-authored-by: " a "\n")) (reverse out)))
+      (if (null? l) (string-concatenate (cons* head (map (lambda (a) (string-append "Co-authored-by: " a "\n")) (reverse out))))
         (let* ((c (read-commit directory (car l))) (a (string-append (commit-author-name c) " <" (commit-author-email c) ">")) (u (and (not (member a seen)) (not (string=? a mine)) (author c))))
           (loop (cdr l) (cons a seen) (if (or (member a seen) (string=? a mine) (and u poster (eqv? (field u 'ID []) (hash-ref poster 'id)))) out (cons a out))))))))
 
@@ -198,7 +198,8 @@
     (set-field! o 'MustGetUnit
       (lambda _ (new-object 'RepoUnit 'PullRequestsConfig
                   (apply new-object 'PullRequestsConfig (append (append-map* (lambda (p) [(car p) (style-allowed? config (car p))]) styles) ['DefaultDeleteBranchAfterMerge (config-on? config 'DefaultDeleteBranchAfterMerge #f) 'AllowRebaseUpdate (config-on? config 'AllowRebaseUpdate #t)])))))
-    (put! rq 'AllowMerge (may-merge? u pr) 'MergeStyle style 'UpdateStyle (text-of-config config 'DefaultUpdateStyle "merge") 'AutodetectManualMerge (config-on? config 'AutodetectManualMerge #f) 'ShowMergeInstructions #t 'WillSign #f 'WontSignReason (if u "nokey" "not_signed_in") 'IsPullBranchDeletable deletable? 'StillCanManualMerge (and u (not merged?) (not (on? (hash-ref i 'is_closed))) (not (memv (hash-ref pr 'status) '(1 2))) (not (work-in-progress (text (hash-ref i 'name)))) (may-merge? u pr) (style-allowed? config 'AllowManualMerge))
+    (def will? (and u (signs-merge? u directory (rule-of pr) (hash-ref i (quote id)) (branch-commit directory (text (hash-ref pr 'base_branch))) (commit-id directory (head-ref pr)))))
+    (put! rq 'AllowMerge (may-merge? u pr) 'MergeStyle style 'UpdateStyle (text-of-config config 'DefaultUpdateStyle "merge") 'AutodetectManualMerge (config-on? config 'AutodetectManualMerge #f) 'ShowMergeInstructions #t 'WillSign (eq? will? #t) 'SigningKey (if (eq? will? #t) (own-id (own-key)) "") 'WontSignReason (cond ((not u) "not_signed_in") ((eq? will? #t) "") (else (symbol->string will?))) 'IsPullBranchDeletable deletable? 'StillCanManualMerge (and u (not merged?) (not (on? (hash-ref i 'is_closed))) (not (memv (hash-ref pr 'status) '(1 2))) (not (work-in-progress (text (hash-ref i 'name)))) (may-merge? u pr) (style-allowed? config 'AllowManualMerge))
       'CanWriteToHeadRepo (and u head-repo (may-write-code? u (hash-ref head-repo 'id))) 'DisableStatusChange (or merged? (and (eq? #t (hash-get (rq-data rq) 'IsPullRequestBroken)) (on? (hash-ref i 'is_closed)))))
     (let (plan (row "SELECT * FROM pull_auto_merge WHERE pull_id = ? AND doer_id IN (SELECT id FROM user)" (hash-ref pr 'id)))
       (put! rq 'HasPendingPullRequestMerge (and plan #t)

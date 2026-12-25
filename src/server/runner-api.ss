@@ -10,7 +10,7 @@
 ;;; Connect: a message in, a message out; what goes wrong is JSON
 
 (defstruct fault (code words))
-(def (no! code . l) (raise (make-fault code (apply string-append l))))
+(def (no! code . l) (raise (make-fault code (string-concatenate l))))
 (def codes '((invalid_argument . 400) (unauthenticated . 401) (permission_denied . 403) (not_found . 404) (already_exists . 409) (unimplemented . 501) (internal . 500)))
 (def (fault-answer f) (make-answer (cdr (assq (fault-code f) codes)) '(("Content-Type" . "application/json")) (string->utf8 (go-json (vector "code" (symbol->string (fault-code f)) "message" (fault-words f))))))
 (def most-in-message 67108864)

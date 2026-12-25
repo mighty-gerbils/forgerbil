@@ -1,6 +1,6 @@
 ;;; captcha.ss: is it a person: a picture with six digits (code.forgejo.org/go-chi/captcha, by Dmitry Chestnykh, MIT), or one of four services
 ;;; elsewhere that app.ini names (services/context/captcha.go). A captcha counts once, right or wrong, and for ten minutes.
-(import :std/string/misc :std/encoding/json (only-in :std/crypto/random random-bytes) :std/crypto/hmac
+(import "../text/lists" :std/string/misc :std/encoding/json (only-in :std/crypto/random random-bytes) :std/crypto/hmac
         "../template/value" "settings" "helpers" "outside" "png" "web")
 (export captcha-on? captcha-data! captcha-right? captcha-page captcha-digits new-captcha)
 
@@ -36,7 +36,7 @@
     (def (ask url field secret . more)
       (let (token (said field))
         (and (not (string=? token "")) (not (string=? secret ""))
-             (yes (ask-outside url headers: '(("Content-Type" . "application/x-www-form-urlencoded")) body: (string-append "secret=" (query-escape secret) "&response=" (query-escape token) (apply string-append more))) "success"))))
+             (yes (ask-outside url headers: '(("Content-Type" . "application/x-www-form-urlencoded")) body: (string-append "secret=" (query-escape secret) "&response=" (query-escape token) (string-concatenate more))) "success"))))
     (def (under base path) (string-append base (if (string-suffix? "/" base) "" "/") path))
     (with-catch
      (lambda (e) (log-line "error: a captcha can't be checked: " (call-with-output-string (cut display-exception e <>))) #f)
@@ -76,7 +76,7 @@
         (let (x (/ (+ (* 16777216 (b 0)) (* 65536 (b 1)) (* 256 (b 2)) (b 3)) 4294967296.)) (set! at (+ at 4)) x)))))
 (def (picture id digits)
   (let* ((next (numbers id digits)) (int (lambda (from to) (+ from (inexact->exact (floor (* (next) (+ 1 (- to from)))))))) (real (lambda (from to) (+ from (* (next) (- to from))))) (whole (lambda (x) (inexact->exact (truncate x))))
-         (pixels (make-u8vector (* width height) 0)) (first (list (int 0 128) (int 0 128) (int 0 128))) (least (apply min first)) (most (apply max first))
+         (pixels (make-u8vector (* width height) 0)) (first (list (int 0 128) (int 0 128) (int 0 128))) (least (least-of first)) (most (greatest-of first))
          (colours (cons* '(255 255 255) first (map (lambda (_) (let (n (- (int 0 (- 254 most)) least)) (map (cut + <> n) first))) (iota 19))))
          (count (u8vector-length digits)) ; a digit is 11 dots wide and 18 high; the room for all is 200 by 40
          (high (min 40. (* (/ 200. count) (/ 18. 12.)))) (dot (max 1 (whole (/ high 18.)))) (wide (- (whole (* (/ 12. 18.) high)) dot)) (high (whole high)))

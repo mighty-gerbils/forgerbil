@@ -1,5 +1,5 @@
 ;;; commits.ss: a branch's history and a commit's page (routers/web/repo/commit.go and compare.go).
-(import :std/error :std/io :std/net/http/server :std/string/misc "../text/patterns"
+(import "../text/lists" :std/error :std/io :std/net/http/server :std/string/misc "../text/patterns"
         "../template/value" "settings" "locale" "helpers" "db" "model" (only-in "signatures" check-commits verdict-reason verification-object verification-of-row) "git" "web" "page" "repo" "diff" "csv" "sanitize")
 (export commit-page listed raw-diff git-answer set-view! show-outdated! assign-diff! totals first-of note! number-of flag-of author named? define-commits-page!)
 
@@ -142,7 +142,7 @@
          (space (assoc (hash-ref (rq-data rq) 'WhitespaceBehavior) '(("ignore-all" . "-w") ("ignore-change" . "-b") ("ignore-eol" . "--ignore-space-at-eol")))) (flags (if space [(cdr space)] []))
          (files (if (null? names) [] (read-diff directory (append flags [before id "--"] names) (if (and only? (<= 1 total 2)) #f 1000)))) (marks (file-marks directory id (map dfile-name files))) (budget (make-budget 2))
          (objects (map (lambda (f mark) (let (lines (lambda (commit) (delay (let (e (and commit (blob-at directory commit (dfile-name f)))) (if e (blob-lines directory e) 0))))) (file-object f (car mark) (cdr mark) (lines parent) (lines id) budget))) files marks))
-         (sums (if only? (cons (apply + (map (cut field <> 'Addition []) objects)) (apply + (map (cut field <> 'Deletion []) objects))) (totals directory (append flags [before id]))))
+         (sums (if only? (cons (sum-of (map (cut field <> 'Addition []) objects)) (sum-of (map (cut field <> 'Deletion []) objects))) (totals directory (append flags [before id]))))
          (link (hash-ref (rq-data rq) 'RepoLink)) (source (lambda (kind commit) (string-append link "/" kind "/commit/" commit))) (pictures (picture-functions directory files)))
     (put! rq 'DiffFileMetadata metadata 'FileSelection wanted 'DiffMetadata (new-object 'DiffMetadata 'HasNext (> total (* files-shown at)) 'CurrentPage (max 1 (min at (quotient (+ total files-shown -1) files-shown))) 'TotalNumberOfFiles total 'NumberOfViewedFiles 0)
       'Diff (new-object 'Diff 'Files objects 'TotalAddition (car sums) 'TotalDeletion (cdr sums)) 'DiffNotAvailable (null? objects) 'AfterCommitID id 'Username (field (hash-ref (rq-data rq) 'Owner) 'Name []) 'Reponame (hash-ref repo 'name)
@@ -162,7 +162,7 @@
     (put-statuses! rq id 'CommitStatus 'CommitStatuses)
     (note! rq directory id)
     (page rq 200 "repo/commit_page")))
-(def (append-map* f l) (apply append (map f l)))
+(def (append-map* f l) (append-all (map f l)))
 (def (first-of l n) (if (or (null? l) (zero? n)) [] (cons (car l) (first-of (cdr l) (- n 1)))))
 (def (from-place l n) (if (or (null? l) (zero? n)) l (from-place (cdr l) (- n 1))))
 (def (blob-at directory commit path) (let (e (and (not (string=? path "")) (entry-at directory commit (string-split path #\/)))) (and e (equal? (entry-type e) "blob") e)))

@@ -31,7 +31,7 @@
                    (with-lock merging (lambda () (received! p (cadddr m) (none-as-false (cadr m)) (none-as-false (caddr m)) (cadr m) options)))))
                commands))))))
 (def (not-this-push) (plain 404 "Not found.\n"))
-(def (packet . words) (let (s (string-append (apply string-append words) "\n")) (string-append (hex4 (+ 4 (u8vector-length (string->utf8 s)))) s)))
+(def (packet . words) (let (s (string-append (string-concatenate words) "\n")) (string-append (hex4 (+ 4 (u8vector-length (string->utf8 s)))) s)))
 (def (hex4 n) (let (s (number->string n 16)) (string-append (make-string (- 4 (string-length s)) #\0) s)))
 (def (refused ref why) (packet "ng " ref " " (string-subst why "\n" " ")))
 (def (accepted ref to old new forced?) (string-append (packet "ok " ref) (packet "option refname " to) (packet "option old-oid " old) (packet "option new-oid " new) (if forced? (packet "option forced-update") "")))

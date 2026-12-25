@@ -2,10 +2,10 @@
 ;;; modules/hostmatcher). A SECURITY BOUNDARY: anybody who has a repository can have this server ask any address. So a name is looked up
 ;;; first, every address it has is held against webhook.ALLOWED_HOST_LIST (only the public internet unless app.ini says otherwise), the
 ;;; connection goes to exactly the address that was looked at, and each redirect is looked at in the same way.
-(import :std/error :std/io :std/string/misc "../text/patterns" :std/net/http/client (only-in :std/net/http/client/request http-connect) :std/net/url :std/net/uri :std/net/address :std/net/ssl
+(import "../text/lists" :std/error :std/io :std/string/misc "../text/patterns" :std/net/http/client (only-in :std/net/http/client/request http-connect) :std/net/url :std/net/uri :std/net/address :std/net/ssl
         :std/crypto/hmac (only-in :std/crypto/digest sha256) :std/encoding/hex :std/encoding/base64
         "../template/value" "settings" "helpers" "db" "git" "model" "glob" (only-in "web" log-line) (only-in "issue-write" id-of now) (only-in "pushes" seconds-of) "webhooks" "hook-formats")
-(export why fetch-outside ask-by make-rules header-in read-by-parts further cleanup! start-sending! allowed-address? address-bytes addresses-of request-for web-address? parts-of)
+(export hooks-waiting why fetch-outside ask-by make-rules header-in read-by-parts further cleanup! start-sending! allowed-address? address-bytes addresses-of request-for web-address? parts-of)
 
 ;;; Which addresses
 
@@ -19,7 +19,7 @@
          (groups (lambda (s) (if (string=? s "") [] (map (lambda (g) (and (rx-find "^[0-9A-Fa-f]{1,4}$" g) (string->number g 16))) (string-split s #\:)))))
          (before (groups (if gap (substring s 0 gap) s))) (after (if gap (groups (substring s (+ gap 2) (string-length s))) [])) (n (+ (length before) (length after))))
     (and (andmap identity (append before after)) (if gap (< n 8) (= n 8))
-         (list->u8vector (apply append (map (lambda (g) [(quotient g 256) (remainder g 256)]) (append before (make-list (- 8 n) 0) after)))))))
+         (list->u8vector (append-all (map (lambda (g) [(quotient g 256) (remainder g 256)]) (append before (make-list (- 8 n) 0) after)))))))
 (def (text-at* s part) (let ((n (string-length s)) (k (string-length part))) (let loop ((i 0)) (cond ((> (+ i k) n) #f) ((string=? (substring s i (+ i k)) part) i) (else (loop (+ i 1)))))))
 (def (within? b net bits)                   ; are the first bits the same
   (let loop ((i 0) (left bits))
@@ -151,7 +151,7 @@
     ((pull_request_review_approved) "pull_request_approved") ((pull_request_review_rejected) "pull_request_rejected") ((pull_request_review_comment) "pull_request_comment") (else (symbol->string kind))))
 (def (our-headers h t kind body)
   (let* ((secret (string->utf8 (text (hash-ref h 'secret)))) (sign (lambda (f) (if (= 0 (u8vector-length secret)) "" (hex-encode (f secret body))))) (sha256 (sign hmac-sha256)) (id (hash-ref t 'uuid)) (event (event-name kind)) (type (symbol->string kind)))
-    (append (apply append (map (lambda (who) (list (cons (string-append "X-" who "-Delivery") id) (cons (string-append "X-" who "-Event") event) (cons (string-append "X-" who "-Event-Type") type) (cons (string-append "X-" who "-Signature") sha256))) '("Forgejo" "Gitea" "Gogs")))
+    (append (append-all (map (lambda (who) (list (cons (string-append "X-" who "-Delivery") id) (cons (string-append "X-" who "-Event") event) (cons (string-append "X-" who "-Event-Type") type) (cons (string-append "X-" who "-Signature") sha256))) '("Forgejo" "Gitea" "Gogs")))
             (list (cons "X-Hub-Signature" (string-append "sha1=" (sign hmac-sha1))) (cons "X-Hub-Signature-256" (string-append "sha256=" sha256)) (cons "X-GitHub-Delivery" id) (cons "X-GitHub-Event" event) (cons "X-GitHub-Event-Type" type)))))
 (def (request-for h t)
   (let* ((type (hash-ref h 'type)) (kind (string->symbol (hash-ref t 'event_type))) (payload (hash-ref t 'payload_content)) (url (text (hash-ref h 'url))) (method (text (hash-ref h 'http_method))) (json (cons "Content-Type" "application/json")))
@@ -171,7 +171,7 @@
   (let* ((parts (string-split (string-append (car (string-split (string-append url "#") #\#)) "?") #\?)) (fields (if (null? (cdr parts)) [] (filter (lambda (s) (not (or (string=? s "") (string-prefix? "payload=" s)))) (string-split (cadr parts) #\&))))
          (name (lambda (s) (car (string-split (string-append s "=") #\=)))))
     (string-append (car parts) "?" (joined (list-sort (lambda (a b) (string<? (name a) (name b))) (cons field fields)) "&"))))
-(def (joined l between) (if (null? l) "" (apply string-append (car l) (apply append (map (lambda (s) [between s]) (cdr l))))))
+(def (joined l between) (if (null? l) "" (string-concatenate (cons* (car l) (append-all (map (lambda (s) [between s]) (cdr l)))))))
 
 ;;; Sending one
 
@@ -217,6 +217,7 @@
 (def order [])                              ; hooks that wait for a place, the first first
 (def busy [])
 (def queue-lock (make-mutex 'hooks))
+(def (hooks-waiting) (with-lock queue-lock (lambda () (cons (length busy) (hash-fold (lambda (_ l n) (+ n (length l))) 0 queue))))) ; how many are being sent to, how much waits
 (def places 4)
 (def (send! hook id)
   (with-lock queue-lock (lambda () (hash-put! queue hook (cons id (hash-ref queue hook []))) (unless (or (memv hook busy) (memv hook order)) (set! order (append order [hook])))))

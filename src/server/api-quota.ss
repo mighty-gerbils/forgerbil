@@ -1,6 +1,6 @@
 ;;; api-quota.ss: the API's addresses for quota (routers/api/v1/{admin,user,org,shared}/quota*.go): what is used, rules, groups of them, who is in one.
 ;;; None of them is there unless [quota] ENABLED is. A security boundary: `admin!`, `signed!` and `owner!` decide.
-(import (only-in "issue-view" comment-link) (only-in "issue-write" insert!) :std/string/misc "../template/value" "settings" "helpers" "db" "model" "web" "api" "api-objects" "quota" "packages" (only-in "package-rules" version-link) (only-in "api-read" ok row-id listed!) (only-in "api-write" nothing) (only-in "api-orgs" define-org! owner!) (only-in "api-admin" admin!) (only-in "issues" append-map*))
+(import "../text/lists" (only-in "issue-view" comment-link) (only-in "issue-write" insert!) :std/string/misc "../template/value" "settings" "helpers" "db" "model" "web" "api" "api-objects" "quota" "packages" (only-in "package-rules" version-link) (only-in "api-read" ok row-id listed!) (only-in "api-write" nothing) (only-in "api-orgs" define-org! owner!) (only-in "api-admin" admin!) (only-in "issues" append-map*))
 (export)
 
 (def (there!) (unless (quota-on?) (missing)))
@@ -41,7 +41,7 @@
     (listed! c
       (map (lambda (v)
              (let* ((p (package-by-id (hash-ref v 'package_id))) (owner (user-by-id (hash-ref p 'owner_id))) (type (assoc (hash-ref p 'type) package-types)))
-               (vector "name" (hash-ref p 'name) "type" (type-title (hash-ref p 'type)) "version" (hash-ref v 'version) "size" (apply + (map (lambda (f) (hash-ref (blob-by-id (hash-ref f 'blob_id)) 'size)) (files-of v))) "html_url" (outer (version-link owner p v)))))
+               (vector "name" (hash-ref p 'name) "type" (type-title (hash-ref p 'type)) "version" (hash-ref v 'version) "size" (sum-of (map (lambda (f) (hash-ref (blob-by-id (hash-ref f 'blob_id)) 'size)) (files-of v))) "html_url" (outer (version-link owner p v)))))
            l) total)))
 (def (artifacts-json c id)
   (let-values (((l total) (part c id "action_artifact.* FROM action_artifact JOIN repository ON action_artifact.repo_id = repository.id WHERE repository.owner_id = ? AND action_artifact.status NOT IN (4, 5, 6)" "action_artifact.file_compressed_size DESC, action_artifact.id")))

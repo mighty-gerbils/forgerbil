@@ -1,6 +1,6 @@
 ;;; oauth.ss: this server as an OAuth2 provider, the rows (models/auth/oauth2.go): applications, what somebody granted them, codes, and the
 ;;; tokens made out of a grant. A SECURITY BOUNDARY: a code counts once and for ten minutes, a token as long as its grant is there.
-(import :std/string/misc "../text/patterns" :std/encoding/json :std/encoding/base32 (only-in :std/crypto/random random-bytes) (only-in :std/crypto/digest sha256)
+(import "../text/lists" :std/string/misc "../text/patterns" :std/encoding/json :std/encoding/base32 (only-in :std/crypto/random random-bytes) (only-in :std/crypto/digest sha256)
         "../template/value" "settings" "helpers" "db" "model" (only-in "password" same?) (only-in "webauthn" url-base64 url-bytes) (only-in "files" new-uuid) "jwt")
 (export #t)
 
@@ -124,7 +124,7 @@
                (append (some "name" (field o 'DisplayName [])) (some "preferred_username" (of 'name)) (some "profile" (field o 'HTMLURL [])) (some "picture" (picture u)) (some "website" (of 'website)) (some "locale" (of 'language)) (some "updated_at" (hash-ref u 'updated_unix))) [])
              (if (scope? "email") (append (some "email" (of 'email)) (some "email_verified" (on? (hash-ref u 'is_active)))) [])
              (if (scope? "groups") (some "groups" (groups-of u (text (hash-ref g 'scope)))) [])))))
-(def (picture u) (let (a (avatar-link u 0)) (if (rx-find "^https?:" a) a (string-append (app-url) (substring a 1 (string-length a))))))
+(def (picture u) (outside-link (avatar-link u 0)))
 ;; organisations, and "organisation:team"
 (def (groups-of u scope)
   (let* ((l (string-split (string-subst scope "," " ") #\space)) (public? (and (setting-on? "oauth2.ENABLE_ADDITIONAL_GRANT_SCOPES" #f) (not (ormap (cut member <> l) '("all" "read:organization" "read:admin"))))))
@@ -133,7 +133,7 @@
                          (map (lambda (t) (string-append (hash-ref o 'name) ":" (hash-ref t 'lower_name)))
                               (rows "SELECT lower_name FROM team WHERE org_id = ? AND id IN (SELECT team_id FROM team_user WHERE uid = ?) ORDER BY CASE WHEN lower_name = 'owners' THEN '' ELSE name END, id" (hash-ref o 'id) (hash-ref u 'id)))))
                  (rows (string-append "SELECT * FROM user WHERE type = 1 AND id IN (SELECT org_id FROM org_user WHERE uid = ?" (if public? " AND is_public = 1" "") ") ORDER BY lower_name") (hash-ref u 'id)))))
-(def (append-map* f l) (apply append (map f l)))
+(def (append-map* f l) (append-all (map f l)))
 
 ;; a token somebody sends => (grant . its claims), or #f. kind: 0 to use the API, 1 to get new ones
 (def (token-grant s kind)

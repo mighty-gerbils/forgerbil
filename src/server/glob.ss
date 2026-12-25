@@ -15,7 +15,7 @@
 
 (def (glob->rx pattern separators)
   (let* ((n (string-length pattern)) (at (lambda (i) (and (< i n) (string-ref pattern i))))
-         (one (if (string=? separators "") "." (string-append "[^" (apply string-append (map exactly (string->list separators))) "]"))))
+         (one (if (string=? separators "") "." (string-append "[^" (string-concatenate (map exactly (string->list separators))) "]"))))
     (def (range i)                          ; after the [ => (values the class, where it ends) or #f
       (let* ((not? (eqv? (at i) #\!)) (i (if not? (+ i 1) i)) (class (lambda (s end) (values (string-append (if not? "[^" "[") s "]") end))))
         (cond
@@ -25,14 +25,14 @@
          (else
           (let loop ((i i) (out []))
             (let (c (at i))
-              (cond ((not c) (values #f i)) ((char=? c #\]) (if (null? out) (values #f i) (class (apply string-append (reverse out)) (+ i 1))))
+              (cond ((not c) (values #f i)) ((char=? c #\]) (if (null? out) (values #f i) (class (string-concatenate (reverse out)) (+ i 1))))
                     ((char=? c #\\) (if (at (+ i 1)) (loop (+ i 2) (cons (exactly (at (+ i 1))) out)) (values #f i)))
                     (else (loop (+ i 1) (cons (exactly c) out))))))))))
     ;; done: how many { are open; each closes at the end by itself, as there
     (let loop ((i 0) (open 0) (out []))
       (let ((c (at i)) (add (lambda (s i) (loop i open (cons s out)))))
         (cond
-         ((not c) (apply string-append (reverse (append (make-list open ")") out))))
+         ((not c) (string-concatenate (reverse (append (make-list open ")") out))))
          ((char=? c #\\) (if (at (+ i 1)) (add (exactly (at (+ i 1))) (+ i 2)) (add "" (+ i 1))))
          ((char=? c #\*) (if (eqv? (at (+ i 1)) #\*) (add ".*" (+ i 2)) (add (string-append one "*") (+ i 1))))
          ((char=? c #\?) (add one (+ i 1)))

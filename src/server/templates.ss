@@ -1,12 +1,12 @@
 ;;; templates.ss: what a repository gives as a start for issues and pull requests: Markdown with YAML at the top, or forms written in YAML,
 ;;; and .forgejo/ISSUE_TEMPLATE/config.yaml (services/issue/template.go, modules/issue/template). They come from the default branch, so
 ;;; from whoever may write there: what is wrong with one is said, never raised.
-(import :std/string/misc "../text/patterns" :std/net/uri
+(import "../text/lists" :std/string/misc "../text/patterns" :std/net/uri
         "../template/value" "settings" "helpers" "db" "git" "model" "web" "yaml" (only-in "locale" tr tr-text))
-(export templates-of template-config template-here form->markdown template-problems template-json template-choices? use-template! issue-places pull-places kind-of-file)
+(export config-fault templates-of template-config template-here form->markdown template-problems template-json template-choices? use-template! issue-places pull-places kind-of-file)
 
 (def (places name) (append-map (lambda (prefix) (append-map (lambda (n) (map (cut string-append prefix n <>) '(".md" ".yaml" ".yml"))) [name (string-downcase name)])) '("" ".forgejo/" ".gitea/" ".github/" "docs/")))
-(def (append-map f l) (apply append (map f l)))
+(def (append-map f l) (append-all (map f l)))
 (def issue-places (places "ISSUE_TEMPLATE"))
 (def pull-places (places "PULL_REQUEST_TEMPLATE"))
 (def folders (append-map (lambda (n) (map (cut string-append n <>) '("/ISSUE_TEMPLATE" "/issue_template"))) '(".forgejo" ".gitea" ".github" ".gitlab" "docs")))
@@ -114,19 +114,20 @@
 (def (template-config repo)                 ; => (its object . what is wrong, or #f)
   (let* ((directory (repo-path repo)) (id (default-commit repo)) (e (and id (ormap (cut blob-at directory id <>) config-places))))
     (if (not e) no-config
-      (remembered [directory 'template-config (entry-id e)]
-        (lambda ()
-          (with-catch (lambda (e) (cons (car no-config) (if (string? e) e "it can't be read")))
-            (lambda ()
-              (let* ((b (and (< (or (entry-size e) 0) 262144) (blob directory e))) (t (parse-yaml (if b (text-of b) (raise "it is too large")))) (t (map-said t "this")) (blank (get t 'blank_issues_enabled)) (links (or (get t 'contact_links) [])))
-                (unless (list? links) (raise "yaml unmarshal: contact_links has to be a list"))
-                (cons (new-object 'IssueConfig 'BlankIssuesEnabled (if (hash-key? t 'blank_issues_enabled) (if (boolean? blank) blank (raise "yaml unmarshal: blank_issues_enabled has to be true or false")) #t)
-                        'ContactLinks (let loop ((l links) (n 1) (out []))
-                                        (if (null? l) (reverse out)
-                                          (let* ((x (map-said (car l) "a link")) (need (lambda (k) (let (s (words x k)) (when (string=? s "") (raise (string-append "contact_link at position " (number->string n) " is missing " (symbol->string k) " key"))) s))) (name (need 'name)) (url (need 'url)) (about (need 'about)))
-                                            (unless (and (rx-find "^(/|[a-zA-Z][a-zA-Z0-9+.-]*:)" url) (andmap (lambda (ch) (char>? ch #\space)) (string->list url))) (raise (string-append url " is not a valid URL")))
-                                            (loop (cdr l) (+ n 1) (cons (new-object 'IssueConfigContactLink 'Name name 'URL url 'About about) out))))))
-                      #f)))))))))
+      (remembered [directory 'template-config (entry-id e)] (lambda () (let (b (and (< (or (entry-size e) 0) 262144) (blob directory e))) (read-config (and b (text-of b)))))))))
+(def (config-fault path s) (and (member path config-places) (cdr (read-config s)))) ; what is wrong with one, or #f
+(def (read-config s)
+  (with-catch (lambda (e) (cons (car no-config) (if (string? e) e "it can't be read")))
+    (lambda ()
+      (let* ((t (parse-yaml (or s (raise "it is too large")))) (t (map-said t "this")) (blank (get t 'blank_issues_enabled)) (links (or (get t 'contact_links) [])))
+        (unless (list? links) (raise "yaml unmarshal: contact_links has to be a list"))
+        (cons (new-object 'IssueConfig 'BlankIssuesEnabled (if (hash-key? t 'blank_issues_enabled) (if (boolean? blank) blank (raise "yaml unmarshal: blank_issues_enabled has to be true or false")) #t)
+                'ContactLinks (let loop ((l links) (n 1) (out []))
+                                (if (null? l) (reverse out)
+                                  (let* ((x (map-said (car l) "a link")) (need (lambda (k) (let (s (words x k)) (when (string=? s "") (raise (string-append "contact_link at position " (number->string n) " is missing " (symbol->string k) " key"))) s))) (name (need 'name)) (url (need 'url)) (about (need 'about)))
+                                    (unless (and (rx-find "^(/|[a-zA-Z][a-zA-Z0-9+.-]*:)" url) (andmap (lambda (ch) (char>? ch #\space)) (string->list url))) (raise (string-append url " is not a valid URL")))
+                                    (loop (cdr l) (+ n 1) (cons (new-object 'IssueConfigContactLink 'Name name 'URL url 'About about) out))))))
+              #f)))))
 (def (template-choices? repo) (let-values (((l bad) (templates-of repo))) (or (pair? l) (pair? (field (car (template-config repo)) 'ContactLinks [])))))
 (def (template-problems problems)           ; as what a page says above everything
   (let (l (list-sort (lambda (a b) (string<? (car a) (car b))) problems))
@@ -168,7 +169,7 @@
                    (loop (cdr l) (+ i 1) (let (visible (hash-get (car l) 'visible)) (if (and (list? visible) (not (member "content" visible))) out (string-append out "- [" (if (string=? (value-of (string-append "form-field-" id "-" (number->string i))) "on") "x" " ") "] " (words (car l) 'label) "\n")))))))
               ((dropdown)
                (let* ((on (string-split (value-of (string-append "form-field-" id)) #\,)) (l (let loop ((l options) (i 0) (out [])) (if (null? l) (reverse out) (loop (cdr l) (+ i 1) (if (member (number->string i) on) (cons (car l) out) out))))))
-                 (cond ((null? l) nothing) ((eq? (get a 'list) #t) (apply string-append (map (cut string-append "- " <> "\n") l))) (else (string-append (joined l ", ") "\n")))))
+                 (cond ((null? l) nothing) ((eq? (get a 'list) #t) (string-concatenate (map (cut string-append "- " <> "\n") l))) (else (string-append (joined l ", ") "\n")))))
               ((input) (if (string=? sent "") nothing (string-append sent "\n")))
               ((textarea) (let (render (words a 'render)) (cond ((string=? sent "") nothing) ((string=? render "") (string-append sent "\n")) (else (let (q (fence sent)) (string-append q render "\n" sent "\n" q "\n"))))))
               ((markdown) (string-append (words a 'value) "\n")) (else ""))

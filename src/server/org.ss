@@ -1,6 +1,6 @@
 ;;; org.ss: Org texts as HTML, the way go-org does it (github.com/niklasfasching/go-org 1.9.1, MIT, by Niklas Fasching),
 ;;; piece for piece. What is raw HTML in the text (#+HTML:, export blocks) passes as it is: the result has to be sanitized.
-(import :std/string/misc :std/text/markup/html :std/text/markup/xml "org-entities")
+(import "../text/lists" :std/string/misc :std/text/markup/html :std/text/markup/xml "org-entities")
 (export org->html escape-html)
 
 ;;; Characters
@@ -224,7 +224,7 @@
   (let* ((parts (split-on s " :")) (first (words (car parts))))
     (append (if (null? first) [] (cons (car first) (let loop ((l (cdr first))) (cond ((null? l) []) ((and (pair? (cdr l)) (not (char=? (string-ref (cadr l) 0) #\-))) (cons* (car l) (cadr l) (loop (cddr l)))) (else (cons* (car l) "" (loop (cdr l))))))))
             (append-map* (lambda (p) (let-values (((k v) (cut-first p #\space))) [(string-append ":" k) (string-trim (or v ""))])) (cdr parts)))))
-(def (append-map* f l) (apply append (map f l)))
+(def (append-map* f l) (append-all (map f l)))
 (def (parameter-of l key) (and (pair? l) (let loop ((l (cdr l)) (found #f)) (if (or (null? l) (null? (cdr l))) found (loop (cddr l) (if (string=? (car l) key) (cadr l) found))))))
 (def (result-after i above) (let loop ((k i)) (cond ((above k) (values 0 #f)) ((blank-at? k) (loop (+ k 1))) ((eq? (kind-at k) 'result) (let-values (((n node) (a-result k above))) (values (+ (- k i) n) node))) (else (values 0 #f)))))
 (def (a-result i above) (if (not (there? (+ i 1))) (values 0 #f) (let-values (((n node) (one (+ i 1) above))) (values (+ n 1) ['result node]))))
@@ -512,7 +512,7 @@
     (put "</tbody>\n</table>\n")))
 
 (def (write-block name parameters children result)
-  (let* ((exports (or (parameter-of parameters ":exports") "")) (raw (lambda () (string-trim-lines (apply string-append (map cadr children))))) (lang (if (pair? parameters) (string-downcase (car parameters)) "text")))
+  (let* ((exports (or (parameter-of parameters ":exports") "")) (raw (lambda () (string-trim-lines (string-concatenate (map cadr children))))) (lang (if (pair? parameters) (string-downcase (car parameters)) "text")))
     (cond
      ((string=? name "SRC") (unless (member exports '("results" "none")) (let (s (raw)) (put "<div class=\"src src-" (escape-html lang) "\">\n" ((code-html) (if (equal? (parameter-of parameters ":noweb") "strip-export") (without-noweb s) s) lang #f) "\n</div>\n"))))
      ((string=? name "EXAMPLE") (put "<pre class=\"example\">\n" (escape-html (raw)) "\n</pre>\n"))

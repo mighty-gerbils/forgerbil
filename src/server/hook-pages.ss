@@ -1,6 +1,6 @@
 ;;; hook-pages.ss: webhooks in the settings of a repository, an organisation or one's own account (routers/web/repo/setting/webhook.go and
 ;;; the forms of services/webhook). Whoever calls hooks-page has asked who it is. Not here: sourcehut builds, git's hooks.
-(import :std/net/http/server :std/string/misc "../text/patterns"
+(import "../text/lists" :std/net/http/server :std/string/misc "../text/patterns"
         "../template/value" "settings" "locale" "helpers" "db" "git" "model" "glob" "web" "page" (only-in "issue-write" id-of) (only-in "issue-forms" whole yes? longer?) (only-in "settings-pages" told sent-on wrong! define-pages-below!) (only-in "pulls" branch-commit)
         "webhooks" (only-in "hook-sender" web-address?))
 (export hook-shown handler-object hooks-page make-hooked check-hook-types slack-channel? meta-of types)
@@ -23,21 +23,21 @@
   '((slack ("channel" . Channel) ("username" . Username) ("icon_url" . IconURL) ("color" . Color)) (discord ("username" . Username) ("icon_url" . IconURL)) (telegram ("bot_token" . BotToken) ("chat_id" . ChatID) ("thread_id" . ThreadID))
     (matrix ("homeserver_url" . HomeserverURL) ("room_id" . Room) ("message_type" . MessageType)) (packagist ("username" . Username) ("api_token" . APIToken) ("package_url" . PackageURL))))
 ;; the values in the same order => what is kept; "" for a kind without any
-(def (meta-of kind values*) (let (f (assq kind meta-fields)) (if f (go-json (list->vector (apply append (map (lambda (p v) [(car p) v]) (cdr f) values*)))) "")))
+(def (meta-of kind values*) (let (f (assq kind meta-fields)) (if f (go-json (list->vector (append-all (map (lambda (p v) [(car p) v]) (cdr f) values*)))) "")))
 (def (meta-object type meta)
   (let* ((t (assoc type types)) (f (and t (assq (cadddr t) meta-fields))) (m (parsed meta)))
-    (if f (apply new-object 'Metadata (apply append (map (lambda (p) [(cdr p) (let (v (hash-get m (string->symbol (car p)))) (if (or (string? v) (number? v)) v ""))]) (cdr f)))) (void))))
+    (if f (apply new-object 'Metadata (append-all (map (lambda (p) [(cdr p) (let (v (hash-get m (string->symbol (car p)))) (if (or (string? v) (number? v)) v ""))]) (cdr f)))) (void))))
 
 (def (hook-object id url method content secret events active? type status header)
   (using (events : chosen-events)
     (apply new-object 'Webhook 'ID id 'URL url 'HTTPMethod method 'ContentType content 'Secret secret 'PushOnly (eq? events.how 'push_only) 'SendEverything (eq? events.how 'send_everything) 'ChooseEvents (eq? events.how 'choose_events)
            'BranchFilter events.filter 'IsActive active? 'Type type 'LastStatus status 'HeaderAuthorization header
            'HeaderAuthorizationTrimPrefix (lambda (start) (if (string-prefix? start header) (substring header (string-length start) (string-length header)) header))
-           (apply append (map (lambda (p) [(cdr p) (and (memq (car p) events.chosen) #t)]) flags)))))
+           (append-all (map (lambda (p) [(cdr p) (and (memq (car p) events.chosen) #t)]) flags)))))
 (def no-events (make-chosen-events #f "" []))
 (def new-hook (hook-object 0 "" "" 0 "" no-events #f "" 0 ""))
 (def (hook-shown h) (let (of (lambda (k) (text (hash-ref h k)))) (hook-object (id-of h) (of 'url) (of 'http_method) (or (hash-ref h 'content_type) 0) (of 'secret) (events-of h) (and (on? (hash-ref h 'is_active)) #t) (of 'type) (or (hash-ref h 'last_status) 0) (or (header-of h) ""))))
-(def (info-object s fields) (if (string=? (text s) "") (void) (let (t (parsed s)) (apply new-object 'Info (apply append (map (lambda (p) (let (v (hash-get t (car p))) [(cdr p) (cond ((or (void? v) (not v)) (if (eq? (car p) 'headers) (hash) "")) (else v))])) fields))))))
+(def (info-object s fields) (if (string=? (text s) "") (void) (let (t (parsed s)) (apply new-object 'Info (append-all (map (lambda (p) (let (v (hash-get t (car p))) [(cdr p) (cond ((or (void? v) (not v)) (if (eq? (car p) 'headers) (hash) "")) (else v))])) fields))))))
 (def (task-object t)
   (let (asked? (not (string=? (text (hash-ref t 'request_content)) "")))
     (new-object 'HookTask 'ID (id-of t) 'UUID (text (hash-ref t 'uuid)) 'IsSucceed (and (on? (hash-ref t 'is_succeed)) #t) 'IsDelivered (and (on? (hash-ref t 'is_delivered)) #t) 'Delivered (quotient (or (hash-ref t 'delivered) 0) 1000000000) 'PayloadContent (text (hash-ref t 'payload_content))

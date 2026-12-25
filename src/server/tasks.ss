@@ -1,6 +1,6 @@
 ;;; tasks.ss: what is done by itself now and then (services/cron): each has a name of Forgejo's, and app.ini says in [cron.<name>] whether
 ;;; (ENABLED), when (SCHEDULE) and whether at the start too (RUN_AT_START). Other modules add theirs by define-task!.
-(import :std/string/misc "../text/patterns" "../template/value" "settings" "helpers" "db" "web")
+(import "../text/lists" :std/string/misc "../text/patterns" "../template/value" "settings" "helpers" "db" "web")
 (export define-task! run-task! tasks-shown task-names start-tasks! notice!)
 
 (defstruct task (name on? schedule at-start? thunk last next times status said running?) final: #t)
@@ -32,7 +32,7 @@
                             (and m (let* ((a (if (cadr m) (string->number (cadr m)) low)) (b (cond ((caddr m) => string->number) ((and (cadr m) (not (cadddr m))) a) (else high))) (step (if (cadddr m) (max 1 (string->number (cadddr m))) 1)))
                                      (and (<= low a b high) (let loop ((n a)) (if (> n b) [] (cons n (loop (+ n step)))))))))))
          (l (map one (string-split s #\,))))
-    (cond ((member s '("*" "?")) #f) ((andmap pair? l) (apply append l)) (else 'wrong))))
+    (cond ((member s '("*" "?")) #f) ((andmap pair? l) (append-all l)) (else 'wrong))))
 ;; minute by minute is too slow for a year: days first
 (def (next-fitting fields from)
   (let ((minutes (list-ref fields 1)) (hours (list-ref fields 2)) (days (list-ref fields 3)) (months (list-ref fields 4)) (weekdays (list-ref fields 5)) (in? (lambda (n l) (or (not l) (memv n l)))))

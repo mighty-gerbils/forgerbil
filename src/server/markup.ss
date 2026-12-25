@@ -1,6 +1,6 @@
 ;;; markup.ss: Markdown as Forgejo shows it (modules/markup/markdown and html.go).
 ;;; Not yet: colours in code, and links for @names, #numbers and commit ids.
-(import (only-in :std/net/uri uri-decode) :std/text/markup/md (only-in :std/text/markup/base/ast markup-container? markup-container-children markup-container-children-set! markup-soft-break?) :std/text/markup/xml :std/text/markup/html "../text/patterns" :std/string/misc
+(import "../text/lists" (only-in :std/net/uri uri-decode) :std/text/markup/md (only-in :std/text/markup/base/ast markup-container? markup-container-children markup-container-children-set! markup-soft-break?) :std/text/markup/xml :std/text/markup/html "../text/patterns" :std/string/misc
         (only-in "colours" block-tokens) "../template/value" "settings" "locale" "helpers" "sanitize" "org")
 (export markdown->html org-text->html (struct-out links) emoji-html title-html with-aliases emoji-of references-in mentions-in (struct-out names))
 
@@ -74,8 +74,8 @@
 (def (attribute n k) (let (a (assoc k (attributes n))) (and a (cdr a))))
 (def (but l . names) (filter (lambda (a) (not (member (car a) names))) l))
 (def (element? n name) (and (XMLElement? n) (string=? (local-name n) name)))
-(def (children-text n) (cond ((XMLText? n) (XMLText-data n)) ((XMLElement? n) (apply string-append (map children-text (XMLElement-children n)))) (else "")))
-(def (gather f l) (apply append (map f l)))
+(def (children-text n) (cond ((XMLText? n) (XMLText-data n)) ((XMLElement? n) (string-concatenate (map children-text (XMLElement-children n)))) (else "")))
+(def (gather f l) (append-all (map f l)))
 
 (def (dress n l in-link?)                   ; => nodes
   (if (not (XMLElement? n)) [n]
@@ -166,7 +166,8 @@
 (def (written-out n)                        ; an address that is its own name
   (let (h (and (element? n "a") (not (attribute n "class")) (attribute n "href")))
     (and h (rx-find "^https?://" h) (match (XMLElement-children n) ([t] (and (XMLText? t) (string=? h (XMLText-data t)) (whole-address h (current-names)))) (else #f)))))
-(def (finish n l in-link? plain?)
+(def (finish n l in-link? plain?) (with-previews n l in-link? plain?))
+(def (finish-one n l in-link? plain?)
   (cond
    ((XMLText? n) (cond (plain? [n]) (in-link? (with-emoji (XMLText-data n))) (else (with-short-links (XMLText-data n) l (lambda (s) (with-references s (current-names)))))))
    ((not (XMLElement? n)) [])
@@ -185,6 +186,55 @@
         (if (and (string=? name "i") (rx-find "\\bicon\\b" (or (attribute n "class") ""))) []
           (gather (cut finish <> l (or in-link? (string=? name "a")) (or plain? (and (member name '("code" "pre" "svg")) #t))) (XMLElement-children n)))
         namespace: (XMLName-uri (XMLElement-name n)))]))))
+
+;; An address of lines of a file here: below it those lines are shown, to who may read them (modules/markup/file_preview.go). A box can't be
+;; within a paragraph: that ends before it, and what comes after is one of its own.
+(def (with-previews n l in-link? plain?)
+  (let (name (and (XMLElement? n) (current-names) (not in-link?) (not plain?) (local-name n)))
+    (if (not (and name (member name '("p" "span" "em" "strong" "div" "li" "td" "th" "details")))) (finish-one n l in-link? plain?)
+      (let loop ((kids (XMLElement-children n)) (before []) (out []))
+        (def (part kids) (if (member name '("p" "span" "em" "strong")) (finish-one (make-html-element name (XMLElement-attributes n) kids namespace: (XMLName-uri (XMLElement-name n))) l in-link? plain?) kids))
+        (cond
+         ((null? kids)
+          (cond ((null? out) (finish-one n l in-link? plain?))
+                ((member name '("p" "span" "em" "strong")) (append (reverse out) (part (reverse before))))
+                (else (finish-one (make-html-element name (XMLElement-attributes n) (append (reverse out) (reverse before)) namespace: (XMLName-uri (XMLElement-name n))) l in-link? plain?))))
+         ((preview-of (car kids)) => (lambda (box) (loop (cdr kids) [] (cons box (append (reverse (part (reverse before))) out)))))
+         (else (loop (cdr kids) (cons (car kids) before) out)))))))
+(def (preview-of n)
+  (let (h (and (element? n "a") (not (attribute n "class")) (attribute n "href")))
+    (and h (text-at h "/src/commit/") (< (string-length h) 2000) (match (XMLElement-children n) ([t] (and (XMLText? t) (string=? h (XMLText-data t)))) (else #f)) (file-preview h (current-names)))))
+(def (file-preview h names)
+  (let* ((here (slug-of (or (names-commits names) (names-base names)))) (site (app-url)) (n (string-length site))
+         (m (and here (string-prefix? site h) (rx-find "^([^\\s/]+/[^\\s/]+)/src/commit/([0-9a-f]{4,64})/(\\S+)#(L(\\d{1,9})(?:-L?(\\d{1,9}))?)$" (substring h n (string-length h))))))
+    (and m
+      (with ([_ slug id path hash a b] m)
+        (let* ((source "?display=source") (source? (string-suffix? source path)) (path (if source? (substring path 0 (- (string-length path) (string-length source))) path)) (name (without-escapes path))
+               (first (string->number a)) (last (if b (string->number b) first)) (found (and name (<= 1 first last) ((names-preview names) slug id name first last))))
+          (and found
+            (with ([lines cut? rendered?] found)
+              (let* ((other? (not (equal? slug here))) (repo (string-append site slug)) (commit (string-append repo "/src/commit/" id)) (short (substring id 0 (min 7 (string-length id)))) (odd? (ormap (lambda (l) (pair? (cdr l))) lines))
+                     (link (lambda (to text class) (string-append "<a href=\"" (html-text to) "\"" (if class (string-append " class=\"" class "\"") "") ">" (html-text text) "</a>")))
+                     (at (html (link commit (if other? (string-append slug "@" short) short) "text black"))))
+                (make-html-raw
+                 (safe-text
+                  (html
+                   (string-append
+                    "<div class=\"file-preview-box\"><div class=\"header\"><div>" (if other? (string-append (link repo slug #f) " – ") "")
+                    (link (if (or source? (not rendered?)) h (string-append commit "/" path source "#" hash)) name "muted") "</div><span class=\"text grey\">"
+                    (go-text (if b (tr "markup.filepreview.lines" first last at) (tr "markup.filepreview.line" first at))) "</span></div>"
+                    (if cut? (string-append "<div class=\"ui warning message tw-text-left\">" (html-text (tr-text "markup.filepreview.truncated")) "</div>") "")
+                    "<div class=\"ui table\"><table class=\"file-preview\"><tbody>"
+                    (string-concatenate
+                     (let loop ((l lines) (i first) (out []))
+                       (if (null? l) (reverse out)
+                         (loop (cdr l) (+ i 1)
+                               (cons (string-append "<tr><td class=\"lines-num\"><span data-line-number=\"" (number->string i) "\"></span></td>"
+                                       (cond ((not odd?) "") ((null? (cdar l)) "<td class=\"lines-escape\"></td>")
+                                             (else (string-append "<td class=\"lines-escape\"><button class=\"toggle-escape-button btn interact-bg\" title=\""
+                                                     (html-text (string-append (if (memq 'hidden (cdar l)) (string-append (tr-text "repo.invisible_runes_line") " ") "") (if (memq 'alike (cdar l)) (tr-text "repo.ambiguous_runes_line") ""))) "\"></button></td>")))
+                                       "<td class=\"lines-code chroma\"><code class=\"code-inner\">" (caar l) "</code></td></tr>") out)))))
+                    "</tbody></table></div></div>"))))))))))))
 
 ;; [[address]], [[name|address]] or [[address|name]], also with title=… and alt=…: links between the pages of a wiki, most of all. rest: what
 ;; becomes of the text around them. The sanitizer sees what is made here like all else.
@@ -328,8 +378,8 @@
   (if (not (text-at s box)) s
     (let ((parts (let loop ((s s) (out [])) (let (i (text-at s box)) (if i (loop (substring s (+ i (string-length box)) (string-length s)) (cons (substring s 0 i) out)) (reverse (cons s out)))))) (places (box-places text)))
       (if (not (= (length parts) (+ 1 (length places)))) s
-        (apply string-append (car parts) (append-map* (lambda (part at) [box " data-source-position=\"" (number->string at) "\"" (let (end (string-index part #\>)) (if (and end (not (string-prefix? "/" (substring part (max 0 (- end 1)) end)))) (string-append (substring part 0 end) "/" (substring part end (string-length part))) part))]) (cdr parts) places))))))
-(def (append-map* f a b) (apply append (map f a b)))
+        (string-concatenate (cons* (car parts) (append-map* (lambda (part at) [box " data-source-position=\"" (number->string at) "\"" (let (end (string-index part #\>)) (if (and end (not (string-prefix? "/" (substring part (max 0 (- end 1)) end)))) (string-append (substring part 0 end) "/" (substring part end (string-length part))) part))]) (cdr parts) places)))))))
+(def (append-map* f a b) (append-all (map f a b)))
 
 ;; the notes above a page: words of the locale, with names in them
 (define-helper! "SanitizeHTML" (lambda (s) (html (sanitize (go-text s)))))
@@ -338,7 +388,8 @@
 ;;; say whether there is one; base: the address of the repository, site: that of the server, with a / at the end.
 
 ;; site: before a name or "owner/repository"; base: the repository's own address, or #f: then #1 is only text; commits: the address before /commit/, or #f
-(defstruct names (site base user? commit? commits) final: #t)
+;; preview: (owner/name commit path first-line last-line) => what is shown of a file behind a link to its lines, or #f
+(defstruct names (site base user? commit? commits preview) final: #t)
 (def current-names (make-parameter #f))
 (def link-patterns
   (list (cons 'issue "(?:\\s|^|\\(|\\[|'|\")([#!][0-9]+)(?:\\s|$|\\)|\\]|'|\"|[:;,.?!]\\s|[:;,.?!]$)")
@@ -456,7 +507,7 @@
         (loop (substring s (cdar m) (string-length s))
               (cons (element "code" [["class" . "inline-code-block"]] [(XMLText (substring s (caadr m) (cdadr m)))]) (append (reverse (with-references (substring s 0 (caar m)) names title-patterns)) out)))))))
 ;; a repository's description: a few tags, emoji, addresses as links
-(def nobody (make-names "/" #f (lambda (_) #f) (lambda (_) #f) #f))
+(def nobody (make-names "/" #f false false #f false))
 (def (description-html s)
   (let escaped ((s s) (out ""))
     (let (m (rx-positions "`[^`]+`" s))

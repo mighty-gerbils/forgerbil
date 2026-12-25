@@ -33,7 +33,7 @@
         (if found (string-append "restrict,environment=\"FORGERBIL_KEY=" (number->string (hash-ref found 'id)) "\" " type " " data "\n") "")))))
 
 (defstruct refusal (words))
-(def (no! . words) (raise (make-refusal (apply string-append words))))
+(def (no! . words) (raise (make-refusal (string-concatenate words))))
 (def (say code words) (string-append "say\n" (number->string code) "\n" words "\n"))
 (def (serve-line rest)
   (let* ((l (first-lines rest 2)) (id (string->number (car l))) (command (if (pair? (cdr l)) (cadr l) "")))
@@ -140,9 +140,9 @@
   (using (p (start-process! path (cons path args)) : Process) (unwind-protect (begin (all-of (p.stdout)) (using (end (p.wait) : ProcessExit) (eqv? end.code 0))) (p.close))))
 
 (def (settings-text user port keys)
-  (let ((line (lambda (name . v) (string-append name " " (apply string-append v) "\n"))) (listed (lambda (name key) (let (v (string-trim (setting key ""))) (if (string=? v "") "" (string-append name " " (joined (map string-trim (string-split v #\,)) ",") "\n"))))))
+  (let ((line (lambda (name . v) (string-append name " " (string-concatenate v) "\n"))) (listed (lambda (name key) (let (v (string-trim (setting key ""))) (if (string=? v "") "" (string-append name " " (joined (map string-trim (string-split v #\,)) ",") "\n"))))))
     (string-append
-     (line "Port " port) (let (h (setting "server.SSH_LISTEN_HOST" "")) (if (string=? h "") "" (line "ListenAddress" h))) (apply string-append (map (cut line "HostKey" "\"" <> "\"") keys))
+     (line "Port " port) (let (h (setting "server.SSH_LISTEN_HOST" "")) (if (string=? h "") "" (line "ListenAddress" h))) (string-concatenate (map (cut line "HostKey" "\"" <> "\"") keys))
      (listed "Ciphers" "server.SSH_SERVER_CIPHERS") (listed "KexAlgorithms" "server.SSH_SERVER_KEY_EXCHANGES") (listed "MACs" "server.SSH_SERVER_MACS")
      ;; one way in: a key this server knows; and one thing to do there
      (line "AllowUsers" user) (line "AuthenticationMethods" "publickey") (line "PubkeyAuthentication" "yes") (line "PasswordAuthentication" "no") (line "KbdInteractiveAuthentication" "no") (line "HostbasedAuthentication" "no")

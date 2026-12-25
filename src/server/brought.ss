@@ -231,7 +231,7 @@
   (lambda ()
     (for-each
      (lambda (repo)
-       (let* ((r (rx-find "^(https?://[^/?#@]+)(/[^?#]*)$" (text (hash-ref repo 'original_url)))) (folders (and r (split-path (caddr r)))) (base (and r (>= (length folders) 2) (string-append (cadr r) (if (eqv? 4 (hash-ref repo 'original_service_type)) "" (apply string-append (map (lambda (p) (string-append "/" p)) (list-head* folders (- (length folders) 2)))))))))
+       (let* ((r (rx-find "^(https?://[^/?#@]+)(/[^?#]*)$" (text (hash-ref repo 'original_url)))) (folders (and r (split-path (caddr r)))) (base (and r (>= (length folders) 2) (string-append (cadr r) (if (eqv? 4 (hash-ref repo 'original_service_type)) "" (string-concatenate (map (lambda (p) (string-append "/" p)) (list-head* folders (- (length folders) 2)))))))))
          (when base
            (let (sources (sources-for (make-forge (hash-ref repo 'original_service_type) base "" "" (vector) (vector) #f false #f)))
              (for-each

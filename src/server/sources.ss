@@ -3,7 +3,7 @@
 ;;; login_source decides who gets in. Another server is asked before a transaction begins, never within one.
 ;;; Unlike Forgejo: no password goes over an open line to another machine's mail server; the last administrator stays one whatever a source says;
 ;;; a right password is known again for a minute.
-(import :std/error :std/net/smtp (only-in :std/net/ssl default-client-ssl-context insecure-client-ssl-context) :std/string/misc (only-in :std/encoding/json string->json JSONReadOptions) :std/encoding/hex :std/encoding/base64 (only-in :std/crypto/digest sha256) (only-in :std/crypto/random random-bytes)
+(import "../text/lists" :std/error :std/net/smtp (only-in :std/net/ssl default-client-ssl-context insecure-client-ssl-context) :std/string/misc (only-in :std/encoding/json string->json JSONReadOptions) :std/encoding/hex :std/encoding/base64 (only-in :std/crypto/digest sha256) (only-in :std/crypto/random random-bytes)
         "../text/patterns" "../template/value" "settings" "helpers" "db" "model" (only-in "web" keep-elsewhere! keep-not-asked! log-line good-key) "orgs" "accounts" "sealed" "ldap" "smtp" (only-in "pictures" give-picture! picture-fault) (only-in "people-changes" set-account! set-main-email!) (only-in "issue-write" insert! id-of now) (only-in "tasks" define-task!))
 (export type-names config-of config-text source-by-id sources-of-type active-provider name-taken? add-source! change-source! delete-source! source-used?
         find-person sync-source! outside-user! mapping-fault dynamic-fault quota-fault teams-by-groups! quota-by-groups! sync-keys! take-picture! source-of skips-factor? flags-say! carefully set? linked-by unlink-source!)
@@ -37,7 +37,7 @@
 (def (void? v) (or (eq? v (void)) (eq? v 'null)))
 (def (config-text type t)                   ; as Forgejo's json writes it
   (let (of (lambda (k usual) (let (v (hash-get t k)) (cond ((string=? k "BindPasswordEncrypt") (sealed-text (hash-ref t "BindPassword" ""))) ((string=? k "BindPassword") "") (v v) (else usual)))))
-    (go-json (list->vector (apply append (map (lambda (f) (let (v (of (car f) (cdr f))) (if (and (string=? (car f) "SkipLocalTwoFA") (not v)) [] [(car f) (if (eq? v 'null) (void) v)]))) (fields-of type)))))))
+    (go-json (list->vector (append-all (map (lambda (f) (let (v (of (car f) (cdr f))) (if (and (string=? (car f) "SkipLocalTwoFA") (not v)) [] [(car f) (if (eq? v 'null) (void) v)]))) (fields-of type)))))))
 (def (source-by-id id) (row "SELECT * FROM login_source WHERE id = ?" id))
 (def (sources-of-type . types) (filter (lambda (s) (memv (hash-ref s 'type) types)) (rows "SELECT * FROM login_source ORDER BY id")))
 (def (active-provider name) (row "SELECT * FROM login_source WHERE name = ? AND type = 6 AND is_active = 1" name))
@@ -205,7 +205,7 @@
   (ormap (lambda (p) (let (m (rx-find (cdr p) (string-downcase group))) (and m (if (eq? (car p) 'org) (cons (cadr m) (caddr m)) (cons (caddr m) (cadr m)))))) patterns))
 (def (team-named org-name name) (row "SELECT team.* FROM team JOIN user ON user.id = team.org_id WHERE user.type = 1 AND user.lower_name = ? AND team.lower_name = ?" (string-downcase org-name) (string-downcase name)))
 (def (teams-by-groups! u groups mapping remove? dynamic remove-others?)
-  (let* ((t (or (json-of mapping) (hash))) (in-group (lambda (which?) (apply append (map (lambda (p) (if (eq? which? (and (member (car p) groups) #t)) (apply append (map (lambda (q) (map (cut cons (car q) <>) (cdr q))) (hash->list (cdr p)))) [])) (hash->list t)))))
+  (let* ((t (or (json-of mapping) (hash))) (in-group (lambda (which?) (append-all (map (lambda (p) (if (eq? which? (and (member (car p) groups) #t)) (append-all (map (lambda (q) (map (cut cons (car q) <>) (cdr q))) (hash->list (cdr p)))) [])) (hash->list t)))))
          (rows-of (lambda (l) (filter-map (lambda (p) (or (team-named (car p) (cdr p)) (begin (log-line "groups of " (hash-ref u 'name) ": there is no team " (cdr p) " in " (car p)) #f))) l)))
          (patterns (patterns-of dynamic)) (into (rows-of (append (in-group #t) (filter-map (cut by-pattern patterns <>) groups)))) (ids (map id-of into))
          (out (if remove-others? (rows "SELECT team.* FROM team JOIN team_user ON team_user.team_id = team.id WHERE team_user.uid = ?" (id-of u)) (if remove? (rows-of (in-group #f)) []))))
@@ -213,7 +213,7 @@
                                (with-catch (lambda (e) (if (refusal? e) (log-line (hash-ref u 'name) " stays in a team: " (refusal-words e)) (raise e))) (lambda () (in-transaction (lambda () (remove-member! team (id-of u)))))))) out) ; the last owner stays
     (for-each (lambda (team) (unless (in-team? (id-of u) team) (in-transaction (lambda () (add-member! team u))))) into)))
 (def (quota-by-groups! u groups mapping remove?)
-  (let* ((t (or (json-of mapping) (hash))) (names (lambda (which?) (apply append (map (lambda (p) (if (eq? which? (and (member (car p) groups) #t)) (cdr p) [])) (hash->list t))))) (into (names #t)) (mapped (lambda (name) (value "SELECT id FROM quota_group_mapping WHERE kind = 0 AND mapped_id = ? AND group_name = ?" (id-of u) name))))
+  (let* ((t (or (json-of mapping) (hash))) (names (lambda (which?) (append-all (map (lambda (p) (if (eq? which? (and (member (car p) groups) #t)) (cdr p) [])) (hash->list t))))) (into (names #t)) (mapped (lambda (name) (value "SELECT id FROM quota_group_mapping WHERE kind = 0 AND mapped_id = ? AND group_name = ?" (id-of u) name))))
     (in-transaction
      (lambda ()
        (when remove? (for-each (lambda (name) (unless (member name into) (run! "DELETE FROM quota_group_mapping WHERE kind = 0 AND mapped_id = ? AND group_name = ?" (id-of u) name))) (names #f)))

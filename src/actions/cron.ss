@@ -1,10 +1,10 @@
 ;;; cron.ss: when a line of cron says next (github.com/gdgvda/cron, which Forgejo reads schedules with): five fields, or @daily and its like, or @every 1h30m.
 ;;; Fields: * 1 1-5 */10 1,2 jan mon; days of the month also L, L-3, 15W, LW; days of the week also friL (the last), mon#2 (the second).
-(import :std/string/misc "../text/patterns" "zones")
+(import "../text/lists" :std/string/misc "../text/patterns" "zones")
 (export parse-cron next-run cron-fault cron-fault-words cron-fault?)
 
 (defstruct cron-fault (words))
-(def (wrong . l) (raise (make-cron-fault (apply string-append (map (lambda (x) (if (number? x) (number->string x) x)) l)))))
+(def (wrong . l) (raise (make-cron-fault (string-concatenate (map (lambda (x) (if (number? x) (number->string x) x)) l)))))
 ;; every: seconds, or #f; the others: lists of numbers; day?: (lambda (year month day) …); own-zone: from TZ= in front, or #f
 (defstruct cron (every minutes hours day? months own-zone))
 
@@ -52,7 +52,7 @@
         ((rx-find "^[+]?([0-9]+)$" s) => (lambda (m) (if (> (string-length s) 18) (wrong "failed to parse int from " s ": strconv.Atoi: parsing \"" s "\": value out of range") (string->number (cadr m)))))
         (else (wrong "failed to parse int from " s ": strconv.Atoi: parsing \"" s "\": invalid syntax"))))
 (def (within n low high s) (if (<= low n high) n (wrong s ": value " n " out of valid range [" low ", " high "]")))
-(def (numbers s low high names) (apply append (map (cut span <> low high names) (options s))))
+(def (numbers s low high names) (append-all (map (cut span <> low high names) (options s))))
 (def (invalid s) (wrong s ": invalid expression"))
 (def (span s low high names (any '("*")))   ; "1-5", "*/2" => the numbers
   (let* ((parts (split s #\/)) (range (split (car parts) #\-)) (step (and (pair? (cdr parts)) (cadr parts))))

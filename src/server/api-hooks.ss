@@ -1,6 +1,6 @@
 ;;; api-hooks.ss: the API's addresses for webhooks of a repository, an organisation, one's own account and, for administrators, of
 ;;; everybody (routers/api/v1/{repo,org,user,admin}/hook.go, utils/hook.go).
-(import :std/string/misc "../text/patterns"
+(import "../text/lists" :std/string/misc "../text/patterns"
         "../template/value" "settings" "helpers" "db" "model" "glob" "web" "api" "api-objects" (except-in "api-read" words) (only-in "api-write" nothing) (only-in "api-repo-settings" define-admin!) (only-in "api-orgs" define-org! owner! whole-token!)
         (only-in "git" branch-commit) "webhooks" (only-in "hook-sender" web-address?) (only-in "hook-pages" check-hook-types slack-channel? meta-of))
 (export #t)
@@ -11,7 +11,7 @@
          (fields (assoc type '(("slack" channel username icon_url color) ("discord" username icon_url) ("telegram" bot_token chat_id thread_id) ("matrix" homeserver_url room_id message_type) ("packagist" username api_token package_url)))))
     (when (string=? type "slack") (for-each (lambda (k) (hash-put! config k (said k))) (cdr fields)))
     (vector "id" (id-of* h) "type" type "branch_filter" (chosen-events-filter e) "url" (of 'url) "config" config "events" (kinds-wanted e) "authorization_header" (or (header-of h) "") "content_type" (content-name h)
-      "metadata" (if fields (list->vector (apply append (map (lambda (k) [(symbol->string k) (let (v (said k)) (if (and (eq? k 'message_type) (string? v)) 0 v))]) (cdr fields)))) null)
+      "metadata" (if fields (list->vector (append-all (map (lambda (k) [(symbol->string k) (let (v (said k)) (if (and (eq? k 'message_type) (string? v)) 0 v))]) (cdr fields)))) null)
       "active" (and (on? (hash-ref h 'is_active)) #t) "updated_at" (time-of (hash-ref h 'updated_unix)) "created_at" (time-of (hash-ref h 'created_unix)))))
 (def (id-of* h) (hash-ref h 'id))
 

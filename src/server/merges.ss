@@ -1,8 +1,8 @@
 ;;; merges.ss: opening pull requests from a comparison of branches, merging them, and what else changes them
 ;;; (routers/web/repo/compare.go, pull.go, services/pull/merge*.go, update*.go). A merge is made of git's objects in the
 ;;; repository itself, without a checkout, and only then the branch moves: when it moved in between, nothing happened.
-(import (only-in "projects" project-by-id why-not-into) :std/io :std/net/http/server :std/string/misc "../text/patterns"
-        "../template/value" "settings" "locale" "helpers" "db" "events" "git" "model" "protection" "web" "repo" "markup" "commits" "issues" "issue-view" "issue-write" "issue-forms" (only-in "templates" pull-places) "pulls" "pushes")
+(import "../text/lists" (only-in "projects" project-by-id why-not-into) :std/io :std/net/http/server :std/string/misc "../text/patterns"
+        "../template/value" "settings" "locale" "helpers" "db" "events" "git" "model" "protection" "web" "own-key" "will-sign" (only-in "signatures" trust-model) "repo" "markup" "commits" "issues" "issue-view" "issue-write" "issue-forms" (only-in "templates" pull-places) "pulls" "pushes")
 (export who-owns let-in! make-compared merged-tree with-details compare-names compared-base compared-head with-both branches-of merging git-fed identity commit! new-commit! move-branch! delete-branch! merge! unplan! look-at-plans! delete-merged-branch! update! set-target! compared-between pull-between open-pull! compared-same? compared-base-kind compared-head-kind compared-head-repo)
 
 (def merging (make-mutex 'merging))         ; one at a time
@@ -19,11 +19,12 @@
 (def (commit! directory tree parents message author committer) ; => the new commit's id
   (let (at (string-append (number->string (now)) " +0000")) (new-commit! directory tree parents (or (git-fed directory ["stripspace"] message []) message) author committer at at)))
 (def (new-commit! directory tree parents message author committer author-at committer-at) ; the message as it is; times: "seconds +0100"
-  (let* ((id (git-fed directory (append ["commit-tree" tree] (append-map* (lambda (p) ["-p" p]) parents) ["-F" "-"]) message
-                      [(string-append "GIT_AUTHOR_NAME=" (car author)) (string-append "GIT_AUTHOR_EMAIL=" (cdr author)) (string-append "GIT_AUTHOR_DATE=" author-at) (string-append "GIT_COMMITTER_NAME=" (car committer)) (string-append "GIT_COMMITTER_EMAIL=" (cdr committer)) (string-append "GIT_COMMITTER_DATE=" committer-at)])))
+  (let*-values (((k) (signing-with)) ((before after) (if k (sign-arguments k) (values [] [])))
+         ((id) (git-fed directory (append before ["commit-tree" tree] after (append-map* (lambda (p) ["-p" p]) parents) ["-F" "-"]) message
+                      [(if k (force sign-environment) []) ... (string-append "GIT_AUTHOR_NAME=" (car author)) (string-append "GIT_AUTHOR_EMAIL=" (cdr author)) (string-append "GIT_AUTHOR_DATE=" author-at) (string-append "GIT_COMMITTER_NAME=" (car committer)) (string-append "GIT_COMMITTER_EMAIL=" (cdr committer)) (string-append "GIT_COMMITTER_DATE=" committer-at)])))
     (let (id (and id (string-trim id))) (if (object-id? id) id (error "git could not make a commit")))))
 (def (tree-of directory id) (commit-tree (read-commit directory id)))
-(def (append-map* f l) (apply append (map f l)))
+(def (append-map* f l) (append-all (map f l)))
 
 ;; the commits of head that base hasn't, put on top of base one after another. A commit keeps all it says (also what this
 ;; server doesn't know, as jj's change-id) but its signature. What base has already under another id is left out. => (values id #f), or (values #f [the commit in conflict, git's words])
@@ -45,20 +46,20 @@
                        ((ormap (lambda (w) (starts? (car l) w)) '("tree " "parent " "gpgsig" "mergetag ")) (loop (cdr l) #t out))
                        ((starts? (car l) "committer ") (loop (cdr l) #f (cons (string->utf8 (string-append "committer " (car committer) " <" (cdr committer) "> " (number->string (now)) " +0000")) out)))
                        (else (loop (cdr l) #f (cons (car l) out))))))
-         (line (lambda (l) (u8vector-append l (u8vector 10)))) (new (apply u8vector-append (append (map line (append [(string->utf8 (string-append "tree " tree)) (string->utf8 (string-append "parent " parent))] kept)) [(subu8vector b (+ end 1) (u8vector-length b))])))
+         (line (lambda (l) (u8vector-append l (u8vector 10)))) (new (u8vector-concatenate (append (map line (append [(string->utf8 (string-append "tree " tree)) (string->utf8 (string-append "parent " parent))] kept)) [(subu8vector b (+ end 1) (u8vector-length b))])))
          (made (git-fed directory ["hash-object" "-t" "commit" "-w" "--stdin"] new [])) (made (and made (string-trim made))))
     (if (object-id? made) made (error "git could not rewrite a commit" id))))
 
 ;; => (values the commit the branch moves to, #f), or (values #f, why not)
-(def (merged directory style base head message u poster)
-  (let* ((me (identity u)) (joined (lambda (parents author head) (let-values (((tree files words) (merged-tree directory base head))) (if tree (values (commit! directory tree parents message author me) #f) (values #f [#f words]))))))
+(def (merged directory style base head message u poster (committer (identity u))) ; committer: this server, where it signs for whoever merges
+  (let* ((me (identity u)) (joined (lambda (parents author head) (let-values (((tree files words) (merged-tree directory base head))) (if tree (values (commit! directory tree parents message author committer) #f) (values #f [#f words]))))))
     (cond
      ((string=? style "merge") (joined [base head] me head))
      ((string=? style "squash") (joined [base] (squash-author directory base head poster u) head))
      ((string=? style "fast-forward-only") (if (equal? (merge-base directory base head) base) (values head #f) (values #f 'diverged)))
      (else
       (let-values (((id why) (if (equal? (merge-base directory base head) base) (values head #f) (replayed directory base head me))))
-        (cond ((not id) (values #f why)) ((string=? style "rebase") (values id #f)) (else (values (commit! directory (tree-of directory id) [base id] message me me) #f))))))))
+        (cond ((not id) (values #f why)) ((string=? style "rebase") (values id #f)) (else (values (commit! directory (tree-of directory id) [base id] message me committer) #f))))))))
 ;; whoever opened the pull request, under the name of their own commits in it if there are any
 (def (squash-author directory base head poster u)
   (let (ids (commits-between directory base head))
@@ -75,7 +76,7 @@
 
 (def (with-details rq key summary words)
   (fragment rq "base/alert_details" (go-map 'Message key 'Summary summary 'Details (string-append* (map (lambda (l) (string-append (html-text l) "<br>")) (string-split words #\newline))))))
-(def (string-append* l) (apply string-append l))
+(def (string-append* l) (string-concatenate l))
 (def (conflict! rq why)
   (flash! rq "error"
           (if (car why) (with-details rq (tr "repo.pulls.rebase_conflict" (car why)) (tr "repo.pulls.rebase_conflict_summary") (cadr why))
@@ -103,7 +104,7 @@
      ((on? (hash-ref pr 'has_merged)) 'merged) ((closed? i) 'closed) ((not (may? pr)) 'not-allowed) ((string=? style "manually-merged") (merged-by-hand! u repo i pr directory config id))
      ((work-in-progress (text (hash-ref i 'name))) 'wip) ((or (not (memv status '(2 5))) (not base) (not head)) 'not-ready)
      ((and rule (not later?) (not (and force? (may-skip-checks? u repo rule))) (merge-refusal directory repo rule pr base head (or (merge-base directory base head) base))) => values)
-     ((and rule (on? (hash-ref rule 'require_signed_commits))) 'unsigned)
+     ((and rule (on? (hash-ref rule 'require_signed_commits)) (not (string=? style "fast-forward-only")) (not (eq? #t (signs-merge? u directory rule (id-of i) base head)))) 'unsigned)
      ((open-dependencies? repo i) 'dependencies) ((blocked-here? u repo i) 'blocked) ((or (not known) (not (style-allowed? config (car known)))) 'style)
      ((and (eq? later? #t) (planned pr)) 'already)
      ((and (not (string=? expected "")) (not (string=? expected head))) 'head-moved)
@@ -111,10 +112,12 @@
       (let-values (((title _) (merge-message repo i pr directory home style)))
         (let* ((given (string-trim given)) (more (string-trim more)) (message (string-append (if (string=? given "") title given) (if (string=? more "") "" (string-append "\n\n" more)))))
           (if later? (begin (plan! u repo i pr style message delete-branch?) 'planned)
-          (let*-values (((new why) (merged directory style base head message u (user-by-id (hash-ref i 'poster_id))))
+          (let*-values (((new why) (signed-as (signs-merge? u directory rule (id-of i) base head) (trust-model repo) (identity u) (lambda (committer) (merged directory style base head message u (user-by-id (hash-ref i 'poster_id)) committer))))
                         ((new) (if (and new (string=? style "rebase") (not (string=? new base)) (rebase-template? directory home)) (amended directory new (identity u) repo i pr home) new)))
             (cond
-             ((eq? why 'diverged) 'not-ready) ((not new) (cons 'conflict why)) ((not (git-text directory "update-ref" (string-append "refs/heads/" branch) new base)) 'base-moved)
+             ((eq? why 'diverged) 'not-ready) ((not new) (cons 'conflict why))
+             ((and rule (on? (hash-ref rule 'require_signed_commits)) (unverified directory [new (string-append "^" base) "--"])) 'unsigned) ; also what comes in with it
+             ((not (git-text directory "update-ref" (string-append "refs/heads/" branch) new base)) 'base-moved)
              (else
               (in-transaction (lambda () (now-merged! u repo i pr new base head directory how: (if by-itself? 'by-itself 'usual))))
               (after-push repo u) (later (lambda () (pushed! u repo [[(string-append "refs/heads/" branch) base new]]))) #t))))))))))
@@ -177,7 +180,7 @@
                (go-to link))
               ((merged) (json-error "repo.pulls.has_merged")) ((closed) (json-error "repo.pulls.is_closed")) ((not-allowed) (json-error "repo.pulls.update_not_allowed")) ((planned) (flash! rq "success" (tr-text "repo.pulls.auto_merge_newly_scheduled")) (go-to link)) ((wrong-commit) (json-error "repo.pulls.wrong_commit_id"))
               ((wip) (json-error "repo.pulls.no_merge_wip")) ((not-ready) (json-error "repo.pulls.no_merge_not_ready")) ((dependencies) (json-error "repo.issues.dependency.pr_close_blocked")) ((blocked) (json-error "repo.pulls.blocked_by_user"))
-              ((unsigned) (json-error "repo.signing.wont_sign.nokey")) ((style) (json-error "repo.pulls.invalid_merge_option")) ((head-moved) (noted "repo.pulls.head_out_of_date")) (else (noted "repo.pulls.merge_out_of_date")))))))))))
+              ((unsigned) (json-error (let* ((pr (row "SELECT * FROM pull_request WHERE issue_id = ?" (id-of i))) (why (signs-merge? u directory (rule-of pr) (id-of i) (branch-commit directory (text (hash-ref pr 'base_branch))) (commit-id directory (head-ref pr))))) (string-append "repo.signing.wont_sign." (if (eq? why #t) "commitssigned" (symbol->string why)))))) ((style) (json-error "repo.pulls.invalid_merge_option")) ((head-moved) (noted "repo.pulls.head_out_of_date")) (else (noted "repo.pulls.merge_out_of_date")))))))))))
 (def (unplan-form rq u repo o mode directory i form rest)
   (if (pair? rest) (not-found rq)
     (let (pr (row "SELECT * FROM pull_request WHERE issue_id = ?" (id-of i)))
@@ -265,7 +268,7 @@
          ((or (not base) (not (or (eqv? (id-of repo) (id-of head-repo)) (git-text there "fetch" "--no-tags" "--no-write-fetch-head" "--quiet" "--end-of-options" directory (string-append "refs/heads/" base-branch))))) 'gone)
          ((equal? (merge-base there base old) base) 'up-to-date)
          (else
-          (let-values (((new why) (if rebase? (replayed there base old (identity u)) (merged there "merge" old base (string-append "Merge branch '" base-branch "' into " branch) u #f))))
+          (let-values (((new why) (if rebase? (replayed there base old (identity u)) (signed-as (signs-merge? u there (rule-for (id-of head-repo) branch) (id-of i) old base) (trust-model head-repo) (identity u) (lambda (committer) (merged there "merge" old base (string-append "Merge branch '" base-branch "' into " branch) u #f committer))))))
             (cond ((not new) (cons 'conflict why)) ((change-refusal u head-repo branch old new) => values) ((move-branch! u head-repo branch old new) #t) (else 'moved))))))))))
 (def (update-form rq u repo o mode directory i form rest)
   (if (pair? rest) (not-found rq)

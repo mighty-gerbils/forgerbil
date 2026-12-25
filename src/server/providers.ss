@@ -3,7 +3,7 @@
 ;;; counts only with the state this server gave the same browser, and once (provider-pages.ss looks at that).
 ;;; An identity token comes straight from the service's own address, so, as in goth, its signature isn't looked at, only for whom, by whom and until when.
 ;;; Not here: Twitter, which speaks the older OAuth 1.
-(import :std/error :std/encoding/base64 :std/encoding/hex :std/crypto/hmac (only-in :std/crypto/digest sha256) :std/net/uri :std/string/misc (only-in :std/encoding/json string->json JSONReadOptions)
+(import "../text/lists" :std/error :std/encoding/base64 :std/encoding/hex :std/crypto/hmac (only-in :std/crypto/digest sha256) :std/net/uri :std/string/misc (only-in :std/encoding/json string->json JSONReadOptions)
         "../text/patterns" "../template/value" "settings" "helpers" "db" (only-in "model" on?) "sources" "outside" (only-in "webauthn" url-base64 url-bytes) (only-in "accounts" random-text))
 (export kind-shown service-shown service-title services-offered kinds kind-named kind-name kind-title kind-urls kind-ends callback-address leading-address fetch-somebody check-discovery somebody make-somebody somebody? somebody-id somebody-nick somebody-name somebody-first somebody-last somebody-email somebody-picture somebody-about somebody-place somebody-raw somebody-access somebody-refresh somebody-until
         claim-values)
@@ -160,7 +160,7 @@
 (def (kind-shown k)
   (let* ((urls (kind-urls k)) (attribute (lambda (name) (let (u (assoc name urls)) (if u (new-object 'Attribute 'Value (cadr u) 'Available #t 'Required (cddr u)) (new-object 'Attribute 'Value "" 'Available #f 'Required #f))))))
     (new-object 'Provider 'Name (kind-name k) 'DisplayName (kind-title k) 'IconHTML (lambda (size) (picture-of k size)) 'CanProvideSSHKeys (string=? (kind-name k) "openidConnect")
-      'CustomURLSettings (and (pair? urls) (apply new-object 'CustomURLSettings 'Required (and (ormap cddr urls) #t) (apply append (map (lambda (n) [(string->symbol n) (attribute n)]) '("AuthURL" "TokenURL" "ProfileURL" "EmailURL" "Tenant"))))))))
+      'CustomURLSettings (and (pair? urls) (apply new-object 'CustomURLSettings 'Required (and (ormap cddr urls) #t) (append-all (map (lambda (n) [(string->symbol n) (attribute n)]) '("AuthURL" "TokenURL" "ProfileURL" "EmailURL" "Tenant"))))))))
 (def (service-title s) (let (k (kind-named (at (config-of s) "Provider"))) (if k (kind-title k) "")))
 ;; a source of this server; #f: of a service that isn't known here
 (def (service-shown s)

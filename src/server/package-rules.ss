@@ -1,7 +1,7 @@
 ;;; package-rules.ss: packages as the templates see them, lists of them, and the rules for cleaning up in the settings of people and organisations
 ;;; (models/packages/descriptor.go, routers/web/shared/packages). A SECURITY BOUNDARY: the repository a package belongs to is only named to who
 ;;; may see it. Who may see the packages themselves, or change the rules, is asked by the callers.
-(import :std/string/misc "../text/patterns" :std/encoding/json
+(import "../text/lists" :std/string/misc "../text/patterns" :std/encoding/json
         "../template/value" "settings" "locale" "helpers" "db" "model" "web" "page" "packages" (only-in "issues" like set-field!) (only-in "issue-forms" whole) (only-in "issue-write" id-of insert!))
 (export #t)
 
@@ -49,7 +49,7 @@
     (values
      (new-object 'PackageDescriptor 'Package (package-object p) 'Owner (user-object owner) 'Repository (if r (repo-object (car r) (cdr r) (repo-units (car r))) (void)) 'Version (version-object v) 'Creator (user-object (or (user-by-id (or (hash-ref v 'creator_id) 0)) ghost))
        'PackageWebLink (package-link owner p) 'VersionWebLink (version-link owner p v) 'PackageProperties (if files? (property-list (properties of-package (id-of p))) (void)) 'VersionProperties (if files? (property-objects (properties of-version (id-of v))) [])
-       'CalculateBlobSize (lambda _ (if files? (apply + (map (lambda (b) (if b (hash-ref b 'size) 0)) blobs)) (or (hash-ref v 'total_size) 0)))
+       'CalculateBlobSize (lambda _ (if files? (sum-of (map (lambda (b) (if b (hash-ref b 'size) 0)) blobs)) (or (hash-ref v 'total_size) 0)))
        'Metadata (if files? (struct-object (hash-ref p 'type) "*" (metadata v)) (void))
        'Files (filter-map (lambda (f b) (and b (new-object 'PackageFileDescriptor 'File (new-object 'PackageFile 'ID (id-of f) 'Name (hash-ref f 'name) 'LowerName (hash-ref f 'lower_name)) 'Blob (new-object 'PackageBlob 'Size (hash-ref b 'size)) 'Properties (property-list (properties of-file (id-of f)))))) files blobs))
      r)))
@@ -64,7 +64,7 @@
 (def (order-of sort) (string-append " ORDER BY " (let (o (assoc sort orders)) (if o (cdr o) "package_version.created_unix DESC"))))
 ;; conditions: (sql value …) …; latest?: of each package only its last version. => (values rows total)
 (def (versions-found conditions latest? order size at)
-  (let* ((where (apply string-append (map (lambda (c) (string-append " AND " (car c))) conditions))) (given (append-lists (map cdr conditions)))
+  (let* ((where (string-concatenate (map (lambda (c) (string-append " AND " (car c))) conditions))) (given (append-lists (map cdr conditions)))
          (from (if latest? (string-append " FROM package_version JOIN package ON package.id = package_version.package_id WHERE package_version.id IN (SELECT max(package_version.id)" version-from where " GROUP BY package_version.package_id)") (string-append version-from where))))
     (values (apply rows (string-append "SELECT package_version.*" from order " LIMIT ? OFFSET ?") (append given [size (* size (- at 1))])) (apply value (string-append "SELECT count(*)" from) given))))
 (def (append-lists l) (if (null? l) [] (append (car l) (append-lists (cdr l)))))
@@ -118,6 +118,10 @@
            (if (not r) (not-found rq)
              (let (l (with-catch (lambda (e) (if (fault? e) [] (raise e))) (lambda () (rule-targets r))))
                (put! rq 'CleanupRule (rule-object r) 'VersionsToRemove (map (lambda (x) (let-values (((o _) (descriptor (rq-user rq) owner (car x) (cdr x) #f))) o)) l)) (page rq 200 (string-append name "_cleanup_rules_preview"))))))
+        (["chef" "regenerate_keypair"]     ; one's own only: it is what one signs with
+         (if (not (and f (rq-user rq) (eqv? (id-of owner) (id-of (rq-user rq))))) (not-found rq)
+           (make-answer 200 (list '("Content-Type" . "application/x-pem-file") '("X-Content-Type-Options" . "nosniff") '("Cache-Control" . "no-store") (cons "Content-Disposition" (string-append "attachment; filename=\"" (hash-ref owner 'name) ".priv\"; filename*=UTF-8''" (hash-ref owner 'name) ".priv")))
+             (string->utf8 (chef-key! owner)))))
         (["cargo" (? (cut member <> '("initialize" "rebuild")) what)]
          (if (not f) (not-found rq)
            (let (why (with-catch (lambda (e) (if (fault? e) (fault-words e) (raise e))) (lambda () (cargo-index! (rq-user rq) owner (string=? what "initialize")) #f)))
@@ -125,6 +129,9 @@
              (redirect link))))
         (else (not-found rq)))))))
 (def (insert-rule! . l) (apply insert! "package_cleanup_rule" l))
+;; more-registries.ss gives this one: (who) => a new private key
+(def chef-key! (lambda _ (raise (make-fault 501 "Chef isn't there."))))
+(def (set-chef-key! f) (set! chef-key! f))
 ;; cargo.ss gives this one: (who owner make-it?)
 (def cargo-index! (lambda _ (raise (make-fault 501 "Cargo's index isn't there."))))
 (def (set-cargo-index! f) (set! cargo-index! f))

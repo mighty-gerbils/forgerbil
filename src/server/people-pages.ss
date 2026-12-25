@@ -40,8 +40,8 @@
 (def (feeds?) (setting-on? "other.ENABLE_FEED" #t))
 ;; /avatar/<md5 of an address>, which pages with federated pictures name
 (def (avatar-by-hash rq hash)
-  (let* ((email (value "SELECT email FROM email_hash WHERE hash = ?" (string-downcase hash))) (u (and email (owner-of-address email))))
-    (redirect (if (and u (sees-owner? (rq-user rq) u)) (avatar-link u (let (s (query rq "size")) (if (rx-find "^[0-9]{1,4}$" s) (min 2048 (string->number s)) 0))) "/assets/img/avatar_default.png"))))
+  (let* ((size (let (s (query rq "size")) (if (rx-find "^[0-9]{1,4}$" s) (min 2048 (string->number s)) 0))) (email (value "SELECT email FROM email_hash WHERE hash = ?" (string-downcase hash))) (u (and email (owner-of-address email))))
+    (redirect (or (hash-picture (string-downcase hash) size) (if (and u (sees-owner? (rq-user rq) u)) (avatar-link u size) default-picture)))))
 (def (avatar-by-name rq name size) (with-person rq name "" (lambda (u) (redirect (avatar-link u (min 2048 (or (and (rx-find "^[0-9]{1,5}$" size) (string->number size)) 0)))))))
 
 ;;; Keys, as other machines ask for them
@@ -149,7 +149,7 @@
          (issue (string-append base "/issues/" (path-escape (nth 0)))) (pull (string-append base "/pulls/" (path-escape (nth 0)))) (comment (and (on? (of 'comment_id)) (row "SELECT c.*, i.\"index\" AS number, i.is_pull AS pull FROM comment c JOIN issue i ON i.id = c.issue_id WHERE c.id = ?" (of 'comment_id))))
          (at-comment (and comment (string-append base (if (on? (hash-ref comment 'pull)) "/pulls/" "/issues/") (number->string (hash-ref comment 'number)) "#issuecomment-" (number->string (id-of comment)))))
          (words (lambda (key . args) (go-text (apply tr key args)))) (name-of (lambda _ (text (value "SELECT name FROM issue WHERE repo_id = ? AND \"index\" = ?" (id-of repo) (or (string->number (nth 0)) 0)))))
-         (rendered (lambda (s) (go-text (let (h (markdown->html s (make-links (repo-link repo) "" "" #f) (reference-names repo me (repo-path repo)) comment?: #t)) (or h (html-text s)))))))
+         (rendered (lambda (s) (go-text (let (h (markdown->html s (make-links (repo-link repo) "" "" #f) (reference-names repo me (repo-path repo) #f) comment?: #t)) (or h (html-text s)))))))
     (def (item link extra desc (html #f) (id #f))
       (vector (without-tags (string-append (html-text (display-name u)) "  " extra)) link desc (string-append (number->string (of 'id)) ": " link) (of 'created_unix) (display-name u) (cdr (mail-name u)) (if (and html (not (string=? html ""))) html (sanitize desc))))
     (def (about-issue key link desc) (item (or at-comment link) (words key link (nth 0) short) desc))
@@ -236,4 +236,4 @@
                       (map (lambda (r) (cons (after (repo-link r) "/") (hash-ref r 'updated_unix))) (apply rows (string-append "SELECT * FROM repository WHERE " seen " ORDER BY updated_unix DESC, id DESC LIMIT ? OFFSET ?") (append given [size (* size (- at 1))]))))))
             (make-answer 200 '(("Content-Type" . "text/xml") ("X-Content-Type-Options" . "nosniff"))
               (string->utf8 (string-append "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">"
-                              (apply string-append (map (lambda (p) (string-append "<url><loc>" (html-text (string-append (app-url) (car p))) "</loc><lastmod>" (rfc3339 (cdr p)) "</lastmod></url>")) l)) "</urlset>\n")))))))))
+                              (string-concatenate (map (lambda (p) (string-append "<url><loc>" (html-text (string-append (app-url) (car p))) "</loc><lastmod>" (rfc3339 (cdr p)) "</lastmod></url>")) l)) "</urlset>\n")))))))))

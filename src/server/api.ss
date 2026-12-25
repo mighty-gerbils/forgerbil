@@ -24,7 +24,7 @@
        (find (lambda (t) (password-matches? token "pbkdf2$10000$50" (text (hash-ref t 'token_hash)) (salt-hex (text (hash-ref t 'token_salt)))))
              (rows "SELECT * FROM access_token WHERE token_last_eight = ?" (substring token 32 40)))))
 ;; password-matches? reads a salt as hex unless it has ten letters; a token's is always the letters themselves
-(def (salt-hex s) (if (= (string-length s) 10) s (apply string-append (map (lambda (b) (string-append (if (< b 16) "0" "") (number->string b 16))) (u8vector->list (string->utf8 s))))))
+(def (salt-hex s) (if (= (string-length s) 10) s (string-concatenate (map (lambda (b) (string-append (if (< b 16) "0" "") (number->string b 16))) (u8vector->list (string->utf8 s))))))
 (def (basic-pair h)                         ; (name . password), or #f
   (let* ((s (with-catch (lambda (_) "") (lambda () (utf8->string (base64-decode (string-trim (substring h 6 (string-length h)))))))) (i (string-index s #\:)))
     (and i (no-nul? s) (cons (substring s 0 i) (substring s (+ i 1) (string-length s))))))
@@ -147,7 +147,7 @@
           (raise (make-answer 301 (list (cons "Location" (string-append (if api? "/api/v1/repos" "") (repo-link to) rest (if req.url.query (string-append "?" req.url.query) "")))) (u8vector))))))))
 (def (enter-repo! c owner-name name)
   (unless (let (owner (user-by-name owner-name)) (and owner (repo-by-name owner name))) ; the path as it came, below "/api/v1/repos/owner/name"
-    (let (names (rq-path (call-rq c))) (when (and (> (length names) 4) (string=? (list-ref names 2) "repos")) (sent-on! c owner-name name (apply string-append (map (lambda (n) (string-append "/" (path-escape n))) (list-tail names 5))) #t))))
+    (let (names (rq-path (call-rq c))) (when (and (> (length names) 4) (string=? (list-ref names 2) "repos")) (sent-on! c owner-name name (string-concatenate (map (lambda (n) (string-append "/" (path-escape n))) (list-tail names 5))) #t))))
   (let* ((owner (or (user-by-name owner-name) (missing-as "GetUserByName" (string-append "user redirect does not exist [name: " owner-name "]")))) (repo (or (repo-by-name owner name) (missing))) (mode (mode-by c owner repo)))
     (when (not (at-least? mode 1)) (missing))             ; it says the same whether it isn't there or isn't theirs
     (set! (call-owner c) owner) (set! (call-repo c) repo) (set! (call-mode c) mode)))

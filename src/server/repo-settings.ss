@@ -2,8 +2,8 @@
 ;;; protection-pages.ss), the buttons in its head (/action/watch, star, accept_transfer …), topics, who stars and who watches it
 ;;; (routers/web/repo/setting, routers/web/repo/repo.go, topic.go, view.go). Who may is decided here, what happens is in repo-changes.ss.
 ;;; Not here yet, so left out of the pages or said so: Actions, pictures, federation.
-(import (only-in "action-settings" settings-of-actions make-actions-place) (only-in "lfs" lfs-on?) (only-in "lfs-pages" lfs-page lfs-form) (only-in "mirrors" convert-mirror!) :std/net/http/server :std/string/misc "../text/patterns"
-        "pictures" "../template/value" "settings" "locale" "helpers" "db" "events" "model" "web" "page" "repo" (only-in "issues" set-field!) (only-in "issue-write" id-of blocked?) (only-in "issue-view" unit-config config-on?)
+(import "../text/lists" (only-in "action-settings" settings-of-actions make-actions-place) (only-in "lfs" lfs-on?) (only-in "lfs-pages" lfs-page lfs-form) (only-in "mirrors" convert-mirror!) :std/net/http/server :std/string/misc "../text/patterns"
+        "pictures" (only-in "own-key" own-key) "../template/value" "settings" "locale" "helpers" "db" "events" "model" "web" "page" "repo" (only-in "issues" set-field!) (only-in "issue-write" id-of blocked?) (only-in "issue-view" unit-config config-on?)
         (only-in "pulls" text-of-config styles) "issue-forms" (only-in "settings-pages" told sent-on wrong! try-to) (only-in "accounts" words site? site-schemes key-line-of) "orgs" "repositories" "repo-changes"
         "protection-pages" "hook-pages" "migrate-pages" (only-in "create-pages" say-why! limit-words) (only-in "org-pages" org-object team-object units-shown) (only-in "api" make-call) (only-in "api-objects" user-for))
 (export candidates outside-url? tracker-format? unit-changes)
@@ -40,7 +40,7 @@
     (set-field! (field o 'Owner []) 'CanCreateRepo (room-for-repo? owner))
     (put! rq 'Title (tr-text "repo.settings.options") 'PageIsSettingsOptions #t 'ForcePrivate (always-private?) 'IsAdmin (admin? u)
       'MaxAvatarFileSize (number "picture.AVATAR_MAX_FILE_SIZE" "1048576") 'MaxAvatarWidth (number "picture.AVATAR_MAX_WIDTH" "4096") 'MaxAvatarHeight (number "picture.AVATAR_MAX_HEIGHT" "4096")
-      'SigningKeyAvailable #f 'SigningSettings (new-object 'Signing 'SigningKey "" 'SigningName "" 'SigningEmail "") 'CodeIndexerEnabled #f 'DefaultWikiBranchName (usual-branch) 'ValidSiteURLSchemes (site-schemes) 'ValidSiteURLPattern (string-append "(" (joined (site-schemes) "|") ")://.+"))
+      'SigningKeyAvailable (and (own-key) #t) 'SigningSettings (new-object 'Signing 'SigningKey (setting "repository.signing.SIGNING_KEY" "default") 'SigningName (setting "repository.signing.SIGNING_NAME" "") 'SigningEmail (setting "repository.signing.SIGNING_EMAIL" "")) 'CodeIndexerEnabled #f 'DefaultWikiBranchName (usual-branch) 'ValidSiteURLSchemes (site-schemes) 'ValidSiteURLPattern (string-append "(" (joined (site-schemes) "|") ")://.+"))
     (when (admin? u) (put! rq 'StatsIndexerStatus (new-object 'RepoIndexerStatus 'CommitSha (if indexed (text (hash-ref indexed 'commit_sha)) ""))))
     (page rq 200 "repo/settings/options")))
 
@@ -62,7 +62,7 @@
       'ExternalWikiConfig (new-object 'ExternalWikiConfig 'ExternalWikiURL (words 'ExternalWikiURL)) 'ExternalTrackerConfig (apply new-object 'ExternalTrackerConfig (append-map* (lambda (p) [(car p) (words (car p))]) tracker-fields))
       'PullRequestsConfig (apply new-object 'PullRequestsConfig 'DefaultMergeStyle (if there? (text-of-config c 'DefaultMergeStyle "merge") "") 'DefaultUpdateStyle (if there? (text-of-config c 'DefaultUpdateStyle "merge") "") 'AllowRebaseUpdate (on 'AllowRebaseUpdate #t)
                             (append-map* (lambda (k) [k (on k #f)]) (append '(IgnoreWhitespaceConflicts AutodetectManualMerge DefaultDeleteBranchAfterMerge DefaultAllowMaintainerEdit) (map car styles)))))))
-(def (append-map* f l) (apply append (map f l)))
+(def (append-map* f l) (append-all (map f l)))
 
 (def (collaboration-page rq repo)
   (let (owner (user-by-id (hash-ref repo 'owner_id)))

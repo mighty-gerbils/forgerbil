@@ -24,7 +24,7 @@
 (def (all-of reader)
   (let (parts [])
     (drain reader (lambda (b n) (set! parts (cons (subu8vector b 0 n) parts))))
-    (apply u8vector-append (reverse parts))))
+    (u8vector-concatenate (reverse parts))))
 
 ;; give: (lambda (stdin) …) writes what git reads, or #f; take: (lambda (stdout) …). => git's exit code and its errors.
 ;; seconds: git is ended when it takes longer; until: (lambda () …), asked each second, ends it too

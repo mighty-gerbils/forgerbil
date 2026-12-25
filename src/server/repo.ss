@@ -1,7 +1,7 @@
 ;;; repo.ss: a repository's code pages, and git over HTTP.
-(import (only-in "webauthn" url-base64) (only-in "lfs" lfs-path pointed-to lock-on first-of-file file-answer) :std/error :std/io :std/net/http/server :std/string/misc :std/encoding/zlib :std/crypto/digest "../text/patterns"
-        "../template/value" "settings" "locale" "helpers" "db" "model" (only-in "signatures" verification-of-row signed-commit?) "reports" "git" "web" "mirror-rows" "language" "colours" "markup" "renderers" "odd" "protection" (only-in "editorconfig" parse-editorconfig editorconfig-for tab-width-of) (only-in "api" git-caller git-allowed? call-user call-only mode-by reach))
-(export file-warnings media-file lines-of plain-status editorconfig-in no-such-path sections-of fork-state status-object statuses-said put-statuses! pull-statuses! seen-elsewhere watching text? proposals! can-propose? raw-headers named-inline after-push follower with-repo assign-repo! reference-names anywhere no-such-page repo-page git-request define-repo-page! assign-ref! resolve ref-commit known-commit commit-object author first-line take lines-of raw-file without-git natural<? plain-status init-wiki! wiki-name)
+(import "../text/lists" (only-in "webauthn" url-base64) (only-in "lfs" lfs-path pointed-to lock-on first-of-file file-answer) :std/error :std/io :std/net/http/server :std/string/misc :std/encoding/zlib :std/crypto/digest "../text/patterns"
+        "../template/value" "settings" "locale" "helpers" "db" "model" (only-in "choices" chosen-editors usual-editors) (only-in "signatures" verification-of-row signed-commit?) "reports" "git" "web" "mirror-rows" "language" "colours" "markup" "renderers" "odd" "funding" "protection" (only-in "editorconfig" parse-editorconfig editorconfig-for tab-width-of) (only-in "api" git-caller git-allowed? call-user call-only mode-by reach))
+(export file-warnings file-faults media-file lines-of plain-status editorconfig-in no-such-path sections-of fork-state status-object statuses-said put-statuses! pull-statuses! seen-elsewhere watching text? proposals! can-propose? raw-headers named-inline after-push follower with-repo assign-repo! reference-names previewer anywhere no-such-page repo-page git-request define-repo-page! assign-ref! resolve ref-commit known-commit commit-object author first-line take lines-of raw-file without-git natural<? plain-status init-wiki! wiki-name)
 
 ;; the pages other modules serve below a repository: the first name after it => (rq repo o mode directory refs home rest)
 (def repo-pages (make-hash-table-string))
@@ -19,7 +19,7 @@
     (cond
      ((at-least? mode 1) (found owner repo mode))
      ((and (not repo) (member (rq-method rq) '("GET" "HEAD")) (seen-elsewhere owner-name repo-name (lambda (owner repo) (access-mode (rq-user rq) owner repo))))
-      => (lambda (to) (using (req (rq-raw rq) : Request) (moved (string-append (repo-link to) (apply string-append (map (lambda (n) (string-append "/" (path-escape n))) (cddr (rq-path rq))))) req.url.query))))
+      => (lambda (to) (using (req (rq-raw rq) : Request) (moved (string-append (repo-link to) (string-concatenate (map (lambda (n) (string-append "/" (path-escape n))) (cddr (rq-path rq))))) req.url.query))))
      (else (when (and owner (organization? owner) (sees-owner? (rq-user rq) owner)) (put! rq 'ContextUser (user-object owner))) (not-found rq)))))
 ;; renamed, or given to somebody else: who may see it there is sent on; to everybody else it says the same as if there had never been one
 (def (seen-elsewhere owner-name repo-name mode-there)
@@ -29,18 +29,36 @@
     (make-answer 301 (list (cons "Location" to) '("Content-Type" . "text/html; charset=utf-8") '("Cache-Control" . "max-age=0, private, must-revalidate")) (string->utf8 (string-append "<a href=\"" (html-text to) "\">Moved Permanently</a>.\n\n")))))
 
 ;; what a text of this repository may point at
-(def (reference-names repo doer directory)
+(def (reference-names repo doer directory (reader doer)) ; reader: who gets the page or letter, #f when that can be anybody
   (let (link (repo-link repo))
     (make-names "/" link
       (lambda (name) (let (u (user-by-name name)) (and u (memv (hash-ref u 'type) '(0 1 #f)) (or (eqv? (hash-ref u 'visibility) 0) (and doer (eqv? (hash-ref u 'visibility) 1)) (and doer (or (on? (hash-ref doer 'is_admin)) (eqv? (hash-ref doer 'id) (hash-ref u 'id))))))))
-      (lambda (id) (and (commit-id directory id) #t)) link)))
+      (lambda (id) (and (commit-id directory id) #t)) link (previewer reader))))
+;; lines of a file, as a link in a text shows them: ((HTML . odd characters) …), whether there would be more, and whether such a file has a page of
+;; its own; #f to who may not read the code. At most ten of them in a text
+(def (previewer reader)
+  (let (left 10)
+    (lambda (slug id path first last)
+      (let (most (min 2000 (let (n (or (string->number (setting "markup.FILEPREVIEW_MAX_LINES" "50")) 50)) (if (< n 0) 2000 n))))
+        (and (> most 0) (> left 0)
+          (let* ((i (string-index slug #\/)) (owner (user-by-name (substring slug 0 i))) (repo (and owner (repo-by-name owner (substring slug (+ i 1) (string-length slug))))))
+            (and repo (can? (mode-of reader (hash-ref repo 'id)) repo 1 1)
+              (let* ((directory (repo-path repo)) (commit (commit-id directory id)) (e (and commit (entry-at directory commit (string-split path #\/)))))
+                (set! left (- left 1))
+                (and e (equal? (entry-type e) "blob") (not (equal? (entry-mode e) "120000")) (<= (or (entry-size e) 0) 1048576)
+                  (let (bytes (blob directory e))
+                    (and bytes (text? bytes)
+                      (let* ((lines (lines-of (text-of bytes))) (there (- (length lines) (- first 1))))
+                        (and (> there 0)
+                          (let*-values (((wanted) (- last (- first 1))) ((some) (take (list-tail lines (- first 1)) (min wanted most there))) ((l _) (file-colours path #f (string-concatenate some))))
+                            [(or l (map (lambda (l) (let-values (((h f) (mark-odd l))) (cons h f))) some)) (> wanted most) (not (string=? (shown-as path) ""))]))))))))))))))
 ;; for a file of the repository: #1 is no issue there, and no more than a hundred commits are looked for
 (def (document-names repo doer directory)
   (let ((n (reference-names repo doer directory)) (left 100))
-    (make-names "/" #f (names-user? n) (lambda (id) (and (> left 0) (begin (set! left (- left 1)) ((names-commit? n) id)))) (names-commits n))))
+    (make-names "/" #f (names-user? n) (lambda (id) (and (> left 0) (begin (set! left (- left 1)) ((names-commit? n) id)))) (names-commits n) (names-preview n))))
 
 ;; a text shown outside of its repository (the feed): names, and issues given with theirs
-(def anywhere (make-names "/" #f (lambda (name) (let (u (user-by-name name)) (and u (memv (hash-ref u 'type) '(0 1 #f)) (eqv? (hash-ref u 'visibility) 0)))) (lambda (_) #f) #f))
+(def anywhere (make-names "/" #f (lambda (name) (let (u (user-by-name name)) (and u (memv (hash-ref u 'type) '(0 1 #f)) (eqv? (hash-ref u 'visibility) 0)))) (lambda (_) #f) #f false))
 (define-helper! "RenderMarkdownToHtml" (lambda (ctx s) (or (markdown->html (go-text s) (make-links "" "" "" #f) anywhere) (html-text (go-text s)))))
 
 (def (assign-repo! rq owner repo mode)
@@ -63,6 +81,7 @@
       'CloneButtonShowSSH (and (not (setting-on? "server.DISABLE_SSH" #f)) (or u (setting-on? "server.SSH_EXPOSE_ANONYMOUS" #f)) #t) 'CloneButtonOriginLink (field o 'CloneLink []) 'RepoSearchEnabled #f
       'OpenGraphTitle (hash-ref repo 'name) 'OpenGraphURL (field o 'HTMLURL []) 'OpenGraphType "object" 'OpenGraphDescription about 'OpenGraphImageURL (string-append (field o 'HTMLURL []) "/-/summary-card") 'OpenGraphImageWidth 1200 'OpenGraphImageHeight 600
       'OpenGraphImageAltText (if (string=? about "") (tr "repo.summary_card_alt" full) (tr "og.repo.summary_card.alt_description" full about)) 'BranchName (field o 'DefaultBranch []) 'CodeSearchOptions ["exact" "union" "regexp"] 'CodeIndexerDisabled #t)
+    (when (and (memv 1 units) (>= (unit-mode mode 1) 1)) (put-funding! (lambda l (apply put! rq l)) repo (if (string=? (hash-ref repo 'name) ".profile") (field (field o 'Owner []) 'DisplayName []) full)))
     (let (m (mirror-of repo)) (when m (put! rq 'PullMirror (mirror-object m (repo-path repo)))))
     (when (eqv? 2 (hash-ref repo 'status))
       (let* ((t (transfer-of repo)) (to (and t (user-by-id (hash-ref t 'recipient_id))))) (when to (put! rq 'RepoTransfer (new-object 'RepoTransfer 'Recipient (user-object to)) 'CanUserAcceptTransfer (may-accept? u t)))))
@@ -171,8 +190,8 @@
       'IsViewBranch (eq? type 'branch) 'IsViewTag (eq? type 'tag) 'IsViewCommit (eq? type 'commit) 'CanCreateBranch (and (>= (unit-mode mode 1) 2) (not (on? (hash-ref repo 'is_mirror))) (not (on? (hash-ref repo 'is_archived)))) 'BranchName (if (eq? type 'branch) name (field o 'DefaultBranch [])) 'RefName name 'TagName (if (eq? type 'tag) name "") 'BranchNameSubURL sub 'CommitID id 'TreePath path 'TreeNames names 'Paths paths
       'BranchLink branch-link 'TreeLink (if (null? names) branch-link (string-append branch-link "/" (path-escape-segments path))) 'CommitsCount (commit-count directory id) 'BranchesCount (length (ref-names refs "refs/heads/"))
       'Branches (ref-names refs "refs/heads/") 'Tags (ref-names refs "refs/tags/") 'CanEditReadmeFile (and (eq? type 'branch) (or (>= (unit-mode mode 1) 2) (delegated? (rq-user rq) repo name)) (not (on? (hash-ref repo 'is_archived))) (field o 'CanEnableEditor []))
-      'OpenWithEditorApps (map (lambda (a) (go-map 'DisplayName (car a) 'OpenURL (cadr a) 'IconHTML (svg (caddr a) 16 "tw-mr-2")))
-                               '(("VS Code" "vscode://vscode.git/clone?url={url}" "gitea-open-with-vscode") ("VSCodium" "vscodium://vscode.git/clone?url={url}" "gitea-open-with-vscodium") ("Intellij IDEA" "jetbrains://idea/checkout/git?idea.required.plugins.id=Git4Idea&checkout.repo={url}" "gitea-open-with-jetbrains"))))))
+      'OpenWithEditorApps (map (lambda (a) (let (m (rx-find "^(vscode|vscodium|jetbrains)(:|$)" (cadr a))) (go-map 'DisplayName (car a) 'OpenURL (cadr a) 'IconHTML (svg (if m (string-append "gitea-open-with-" (cadr m)) "gitea-git") 16 "tw-mr-2"))))
+                               (let (l (chosen-editors)) (if (null? l) usual-editors l))))))
 
 ;; a branch, tag or commit that is there, without such a file
 (def (no-such-path rq repo type name path)
@@ -322,8 +341,9 @@
 (def plain-status (new-object 'EscapeStatus 'Escaped #f 'HasAmbiguous #f 'HasInvisible #f 'HasBadRunes #f 'HasError #f))
 (def (show-text! rq name bytes folder)
   (let* ((type (shown-as name)) (data (rq-data rq)) (path (if (string=? folder "") name (string-append folder "/" name))) (raw (string-append (hash-ref data 'RepoLink) "/raw/" (hash-ref data 'BranchNameSubURL) "/")) (repo (repo-by-id (field (hash-ref data 'Repository) 'ID [])))
+         (kept (if (text-at (text-of bytes) "/src/commit/") (lambda (key make) (make)) remembered)) ; lines of another repository are shown only as long as they may be read
          (markup (and (not (string=? type ""))
-                      (remembered ['markup (language) (sha256 bytes) (hash-ref data 'RepoLink) (hash-ref data 'BranchNameSubURL) path (and (rq-user rq) (hash-ref (rq-user rq) 'id))]
+                      (kept ['markup (language) (sha256 bytes) (hash-ref data 'RepoLink) (hash-ref data 'BranchNameSubURL) path (and (rq-user rq) (hash-ref (rq-user rq) 'id))]
                         (lambda ()
                           (let (h (file->html name bytes (make-links (hash-ref data 'RepoLink) (hash-ref data 'BranchNameSubURL) folder #t) (string-append raw (path-escape-segments path)) (string-append raw (path-escape path)) (and repo (document-names repo (rq-user rq) (repo-path repo)))))
                             (and h (let-values (((s found) (mark-odd-html (go-text h)))) (cons (html s) found)))))))))
@@ -339,6 +359,8 @@
 
 ;; what is wrong with a file, said above it: (lambda (path text) …) => words, or #f
 (def file-warnings (make-parameter []))
+;; (path text) => a sentence and a list of more, or #f
+(def file-faults (make-parameter [(lambda (path s) (and (funding-path? path) (funding-faults s)))]))
 ;; one file: Markdown rendered, text line by line with its colours, pictures shown, the rest to download
 ;; => (values its bytes, how many there are, its name in LFS or #f); of a large one in LFS only how it begins
 (def (what-it-holds repo-id bytes)
@@ -356,13 +378,16 @@
       'IsTextFile text? 'IsRepresentableAsText text? 'IsDisplayingSource source? 'IsDisplayingRendered (not source?) 'IsTextSource text? 'CanCopyContent text? 'IsExecutable (equal? (entry-mode e) "100755") 'EscapeStatus plain-status 'HasSourceRenderedToggle markup?
       'CanEditFile (and text? may-edit? (not lfs) (not locked?)) 'CanDeleteFile (and may-edit? (not locked?)) 'EditFileTooltip (if lfs (tr "repo.editor.cannot_edit_lfs_files") (if text? (tip "repo.editor.edit_this_file" "repo.editor.fork_before_edit") (tr "repo.editor.cannot_edit_non_text_files"))) 'DeleteFileTooltip (tip "repo.editor.delete_this_file" "repo.editor.must_have_write_access"))
     (when (and text? (not large?)) (let (l (filter-map (lambda (look) (look path (text-of bytes))) (file-warnings))) (unless (null? l) (put! rq 'FileWarning (joined l "\n")))))
+    (when (and text? (not large?))          ; the first of these that finds something
+      (let (f (ormap (lambda (look) (look path (text-of bytes))) (file-faults))) (when f (put! rq 'FileError (car f)) (when (pair? (cdr f)) (put! rq 'FileErrorDetails (cdr f))))))
+    (when (and (string=? path ".gitmodules") (> size 65536)) (put! rq 'FileWarning (tr "repo.view.gitmodules_too_large")))
     (cond
      ((not text?) (cond ((image-type name) (put! rq 'IsImageFile #t 'CanCopyContent #t)) (large? (put! rq 'IsFileTooLarge #t))))
      (large? (put! rq 'IsFileTooLarge #t))
      ((and markup? (not source?)) (put! rq 'ReadmeExist (readme-name? name)) (show-text! rq name bytes (joined (take names (- (length names) 1)) "/")))
      (else
       (let* ((shown (remembered ['coloured (language) (sha256 bytes) name] (lambda () (let-values (((l lexer) (file-colours path #f (text-of bytes)))) (cons l lexer)))))
-             (marked (or (car shown) (map (lambda (l) (let-values (((h f) (mark-odd l))) (cons h f))) (lines-of (text-of bytes))))) (all (apply append (map cdr marked))))
+             (marked (or (car shown) (map (lambda (l) (let-values (((h f) (mark-odd l))) (cons h f))) (lines-of (text-of bytes))))) (all (append-all (map cdr marked))))
         (put! rq 'EscapeStatus (escape-status all) 'ReadmeExist (readme-name? name) 'NumLines (length marked) 'NumLinesSet #t 'HasNoTrailingEOL (and (> size 0) (not (= 10 (u8vector-ref bytes (- size 1))))) 'LexerName (cdr shown) 'LineEscapeStatus (map (lambda (m) (if (null? (cdr m)) plain-status (escape-status (cdr m)))) marked) 'FileContent (map (lambda (m) (html (car m))) marked)))))
     (page rq 200 "repo/home"))))
 (def (readme-name? name) (and (rx-find "^(?i:readme(\\.|$))" name) #t))
