@@ -1,7 +1,7 @@
 ;;; sanitize.ss: HTML someone else wrote, as Forgejo lets it onto a page (modules/markup/sanitizer.go and bluemonday's UGCPolicy).
 ;;; The text is parsed as a browser parses it. Only elements and attributes named here are written again, all text escaped:
 ;;; nothing of the original markup is ever copied.
-(import :std/text/markup/xml :std/text/markup/html :std/text/pregexp :std/string/misc)
+(import :std/text/markup/xml :std/text/markup/html "../text/patterns" :std/string/misc)
 (export sanitize sanitize-nodes sanitize-description parse-html plain-element? local-name escape-text)
 
 (def (parse-html text) (read-html-fragment text scripting?: #t))
@@ -25,7 +25,7 @@
   (apply set-of (words "abbr accept accept-charset accesskey align alt aria-describedby aria-hidden aria-label aria-labelledby axis border cellpadding cellspacing char charoff charset checked clear cols colspan color compact coords datetime dir disabled enctype for frame headers height hreflang hspace ismap label lang maxlength media method multiple name nohref noshade nowrap open prompt readonly rel rev rows rowspan rules scope selected shape size span start summary tabindex target title type usemap valign value vspace width itemprop")))
 
 ;; element, attribute, what the value has to be
-(def (rule element attribute pattern) (cons (string-append element " " attribute) (pregexp pattern)))
+(def (rule element attribute pattern) (cons (string-append element " " attribute) (rx-compile pattern)))
 (def rules
   (let (t (make-hash-table-string))
     (for-each
@@ -39,19 +39,19 @@
       (rule "span" "class" "^(icon(\\s+[A-Za-z0-9_-]+)+|emoji|language-math display|language-math inline|[a-z][a-z0-9]{0,2}|color-preview|text grey|ambiguous-code-point|issue-keyword)$") (rule "span" "data-alias" "^[a-zA-Z0-9_+-]+$") (rule "span" "data-tooltip-content" "") (rule "span" "data-line-number" "^[0-9]+$")
       (rule "video" "autoplay" "") (rule "video" "controls" "") (rule "div" "itemscope" "") (rule "div" "itemtype" "")))
     t))
-(def (matches-rule? element attribute value) (ormap (lambda (p) (pregexp-match p value)) (hash-ref rules (string-append element " " attribute) [])))
+(def (matches-rule? element attribute value) (ormap (lambda (p) (rx-find p value)) (hash-ref rules (string-append element " " attribute) [])))
 
 ;; an address: any scheme but the three that run or carry something themselves
 (def (safe-address v)
   (let (v (string-trim v))
-    (and (not (string=? v "")) (andmap (lambda (c) (and (char>? c #\space) (not (char=? c #\delete)))) (string->list (pregexp-replace* " " v "")))
-         (let (m (pregexp-match "^([^/?#]*?):" v))
-           (or (not m) (and (pregexp-match "^[A-Za-z][A-Za-z0-9+.-]*$" (cadr m)) (not (member (string-downcase (cadr m)) '("javascript" "vbscript" "data"))))))
-         (pregexp-replace* " " v "%20"))))
+    (and (not (string=? v "")) (andmap (lambda (c) (and (char>? c #\space) (not (char=? c #\delete)))) (string->list (rx-replace* " " v "")))
+         (let (m (rx-find "^([^/?#]*?):" v))
+           (or (not m) (and (rx-find "^[A-Za-z][A-Za-z0-9+.-]*$" (cadr m)) (not (member (string-downcase (cadr m)) '("javascript" "vbscript" "data"))))))
+         (rx-replace* " " v "%20"))))
 
 ;; of a style, a plain colour
 (def (safe-style v)
-  (let (kept (filter given (map (lambda (part) (let (m (pregexp-match "^\\s*(color|background-color)\\s*:\\s*(#[0-9A-Fa-f]{3,8}|[A-Za-z]{1,30}|(?:rgb|rgba|hsl|hsla)\\([0-9., %]{1,60}\\))\\s*$" part)) (and m (string-append (cadr m) ": " (caddr m))))) (string-split v #\;))))
+  (let (kept (filter given (map (lambda (part) (let (m (rx-find "^\\s*(color|background-color)\\s*:\\s*(#[0-9A-Fa-f]{3,8}|[A-Za-z]{1,30}|(?:rgb|rgba|hsl|hsla)\\([0-9., %]{1,60}\\))\\s*$" part)) (and m (string-append (cadr m) ": " (caddr m))))) (string-split v #\;))))
     (and (pair? kept) (let loop ((l (cdr kept)) (s (car kept))) (if (null? l) s (loop (cdr l) (string-append s "; " (car l))))))))
 (def (given v) v)
 
@@ -59,7 +59,7 @@
   (cond
    ((member name '("href" "src" "cite"))
     (and (member (string-append element " " name) '("a href" "img src" "video src" "blockquote cite" "q cite" "del cite" "ins cite")) (safe-address value)))
-   ((string=? name "id") (and (not (member element '("svg" "path" "input"))) (pregexp-match "^[^\\s\"'<>`&]+$" value) value))
+   ((string=? name "id") (and (not (member element '("svg" "path" "input"))) (rx-find "^[^\\s\"'<>`&]+$" value) value))
    ((string=? name "style") (and (member element '("span" "p" "th" "td")) (safe-style value)))
    ((and (has? general-attributes name) (has? general-elements element)) value)
    ((matches-rule? element name value) value)
@@ -126,5 +126,5 @@
    (else #!void)))
 (def (link-attributes href target rel)
   (let (address (and href (safe-address href)))
-    (if (not (and address (pregexp-match "^(?i:https?://|mailto:)" address))) []
+    (if (not (and address (rx-find "^(?i:https?://|mailto:)" address))) []
       (filter cdr (list (cons "href" address) (cons "target" target) (cons "rel" (cond ((or (not rel) (string=? rel "")) (if target "nofollow noopener" "nofollow")) ((member "nofollow" (words rel)) rel) (else (string-append rel " nofollow")))))))))

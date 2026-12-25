@@ -1,6 +1,6 @@
 ;;; releases.ss: releases and the files that belong to them (services/release, services/attachment). A release is a row about a
 ;;; tag; a tag without one is a row too, with is_tag. A draft's tag is made when it is published.
-(import :std/error :std/io :std/net/http/server :std/net/url :std/string/misc :std/text/pregexp
+(import :std/error :std/io :std/net/http/server :std/net/url :std/string/misc "../text/patterns"
         "../template/value" "settings" "locale" "helpers" "db" "files" "events" "git" "model" "protection" "multipart" "web" "repo" "issues" "issue-write" "pulls" "pushes" "code-write"
         (only-in "api" git-caller git-allowed? who-asks check-account! has-scope? mode-by call-user call-scope))
 (export #t)
@@ -45,7 +45,7 @@
 (def (add-file! u repo release name kept url (issue 0) (comment 0))  ; kept: from keep-file!, or #f and url; release: #f when it waits for one. => its row
   (let (id (insert! "attachment" 'name (short-name name) 'uuid (if kept (car kept) (new-uuid)) 'uploader_id (id-of u) 'repo_id (id-of repo) 'issue_id issue 'release_id (if release (id-of release) 0) 'comment_id comment 'download_count 0 'size (if kept (cdr kept) 0) 'created_unix (now) 'external_url url))
     (row "SELECT * FROM attachment WHERE id = ?" id)))
-(def (web-address? s) (and (pregexp-match "^(?i:https?)://[^\\s/?#\"<>\\\\]+(?:[/?#][^\\s\"<>\\\\]*)?$" s) (let (port (pregexp-match "^[^/]*//(?:[^/?#@]*@)?(?:\\[[^\\]]*\\]|[^/?#:]*):([^/?#]*)" s)) (or (not port) (and (pregexp-match "^[0-9]{0,5}$" (cadr port)) #t)))))
+(def (web-address? s) (and (rx-find "^(?i:https?)://[^\\s/?#\"<>\\\\]+(?:[/?#][^\\s\"<>\\\\]*)?$" s) (let (port (rx-find "^[^/]*//(?:[^/?#@]*@)?(?:\\[[^\\]]*\\]|[^/?#:]*):([^/?#]*)" s)) (or (not port) (and (rx-find "^[0-9]{0,5}$" (cadr port)) #t)))))
 
 ;; /attachments/<uuid>: for who may see what it belongs to. Whoever sends a name or a token is that one, not the session's.
 (def (attachment-page rq uuid)

@@ -2,8 +2,8 @@
 ;;; watches and stars it; archiving and deleting it (services/repository/repository.go, transfer.go, delete.go, models/repo_transfer.go,
 ;;; models/asymkey/ssh_key_deploy.go, models/repo/topic.go, star.go). Callers have checked who may. What can't be done is raised as
 ;;; `fault-of-repo` (repositories.ss). Rows and folders change together or not at all: folders move last, and back when anything fails.
-(import :std/string/misc :std/text/pregexp :std/encoding/hex :std/encoding/json (only-in :std/crypto/random random-bytes)
-        (only-in "issue-view" issue-by-id) "../template/value" "settings" "helpers" "db" "events" "git" "model" "web" "issues" "issue-write" "pushes" (only-in "merges" merging) "orgs" "repositories"
+(import :std/string/misc "../text/patterns" :std/encoding/hex :std/encoding/json (only-in :std/crypto/random random-bytes)
+        (only-in "issue-view" issue-by-id) "../template/value" "settings" "helpers" "db" (only-in "quota" enough-room!) "events" "git" "model" "web" "issues" "issue-write" "pushes" (only-in "merges" merging) "orgs" "repositories"
         (only-in "accounts" key-line-of fingerprint-of) (only-in "files" file-path) (only-in "git" branch-commit))
 (export #t)
 
@@ -143,7 +143,7 @@
     (let (n (if on?* 1 -1)) (run! "UPDATE repository SET num_stars = num_stars + ? WHERE id = ?" n (id-of repo)) (run! "UPDATE user SET num_stars = num_stars + ? WHERE id = ?" n (id-of u)))))
 
 (def most-topics 25)
-(def (topic-name? s) (and (<= (string-length s) 35) (pregexp-match "^[a-z0-9][-.a-z0-9]*$" s) #t))
+(def (topic-name? s) (and (<= (string-length s) 35) (rx-find "^[a-z0-9][-.a-z0-9]*$" s) #t))
 (def (sorted-topics l)                      ; what was typed => the good ones, the bad ones
   (let (l (unique (filter (lambda (s) (not (string=? s ""))) (map (lambda (s) (string-downcase (string-trim s))) l)))) (values (filter topic-name? l) (filter (lambda (s) (not (topic-name? s))) l))))
 (def (topics-of repo) (map (cut hash-ref <> 'name) (rows "SELECT topic.name FROM topic JOIN repo_topic ON repo_topic.topic_id = topic.id WHERE repo_topic.repo_id = ? ORDER BY topic.name" (id-of repo))))
@@ -167,7 +167,7 @@
   (let (done? (with-moves
                (lambda (move!)
                  (let (repo (as-now repo))
-                   (check-teams! to teams) (when (blocked? doer (id-of to)) (fault! 'blocked (hash-ref to 'name)))
+                   (check-teams! to teams) (enough-room! to "size:repos:all") (when (blocked? doer (id-of to)) (fault! 'blocked (hash-ref to 'name)))
                    (unless (eqv? 0 (hash-ref repo 'status)) (fault! (if (eqv? 2 (hash-ref repo 'status)) 'waiting 'busy) (hash-ref repo 'name)))
                    (cond
                     ((or (on? (hash-ref doer 'is_admin)) (eqv? (id-of doer) (id-of to)) (and (organization? to) (makes-repos-in? doer to))) (give-away! doer repo to teams move!) #t)
@@ -191,6 +191,7 @@
                (let* ((repo (as-now repo)) (t (transfer-of repo)))
                  (unless (and t (may-accept? u t)) (fault! 'gone (hash-ref repo 'name)))
                  (let ((to (user-by-id (hash-ref t 'recipient_id))) (ids (let (l (with-catch (lambda (_) []) (lambda () (string->json (text (hash-ref t 'team_i_ds))))))  (if (list? l) l []))))
+                   (enough-room! to "size:repos:all")
                    (give-away! (or (user-by-id (hash-ref t 'doer_id)) u) repo to (filter (lambda (t) (and t (eqv? (hash-ref t 'org_id) (id-of to)))) (map team-by-id ids)) move!))
                  (repo-by-id (id-of repo))))))
     (mark-shown! (id-of new)) new))
@@ -273,10 +274,10 @@
      (filter-map (lambda (u) (with-catch (lambda (_) #f) (lambda () (file-path u))))
                  (column 'uuid "SELECT uuid FROM attachment WHERE repo_id = ? OR issue_id IN (SELECT id FROM issue WHERE repo_id = ?) OR release_id IN (SELECT id FROM release WHERE repo_id = ?)" id id id))
      [(string-append (storage "repo-archive" "repo-archive") "/" (number->string id))]
-     (under (string-append (data-path) "/repo-avatars") (let (a (text (hash-ref repo 'avatar))) (if (pregexp-match "^[0-9a-f-]+$" a) [a] [])))
+     (under (string-append (data-path) "/repo-avatars") (let (a (text (hash-ref repo 'avatar))) (if (rx-find "^[0-9a-f-]+$" a) [a] [])))
      (under (storage "storage.actions_log" "actions_log") (column 'log_filename "SELECT log_filename FROM action_task WHERE repo_id = ? AND log_in_storage = 1" id))
      (under (storage "storage.artifacts" "actions_artifacts") (column 'storage_path "SELECT storage_path FROM action_artifact WHERE repo_id = ?" id))
-     (under (storage "lfs" "lfs") (filter-map (lambda (o) (and (pregexp-match "^[0-9a-f]{64}$" o) (string-append (substring o 0 2) "/" (substring o 2 4) "/" (substring o 4 64))))
+     (under (storage "lfs" "lfs") (filter-map (lambda (o) (and (rx-find "^[0-9a-f]{64}$" o) (string-append (substring o 0 2) "/" (substring o 2 4) "/" (substring o 4 64))))
                                               (column 'oid "SELECT oid FROM lfs_meta_object WHERE repository_id = ? AND oid NOT IN (SELECT oid FROM lfs_meta_object WHERE repository_id <> ?)" id id))))))
 
 (def (delete-wiki! repo) (with-lock merging (lambda () (when (in-the-way? (wiki-path repo)) (remove-folder! (wiki-path repo))))) (run! "DELETE FROM repo_unit WHERE repo_id = ? AND type = 5" (id-of repo)))

@@ -1,0 +1,101 @@
+;; Cython, from Chroma (MIT, Alec Thomas and others)
+(rules "m" #f
+ ("backtick"
+  ("`.*?`" "sb"))
+ ("builtins"
+  ("(?<!\\.)(staticmethod|classmethod|__import__|issubclass|isinstance|basestring|bytearray|raw_input|frozenset|enumerate|property|unsigned|reversed|callable|execfile|hasattr|compile|complex|delattr|setattr|unicode|globals|getattr|reload|divmod|xrange|unichr|filter|reduce|buffer|intern|coerce|sorted|locals|object|round|input|range|super|tuple|bytes|float|slice|apply|bool|long|exit|vars|file|next|type|iter|open|dict|repr|hash|list|eval|oct|map|zip|int|hex|set|sum|chr|cmp|any|str|pow|ord|dir|len|min|all|abs|max|bin|id)\\b" "nb")
+  ("(?<!\\.)(self|None|Ellipsis|NotImplemented|False|True|NULL)\\b" "bp")
+  ("(?<!\\.)(PendingDeprecationWarning|UnicodeTranslateError|NotImplementedError|FloatingPointError|DeprecationWarning|UnicodeDecodeError|UnicodeEncodeError|UnboundLocalError|KeyboardInterrupt|ZeroDivisionError|IndentationError|EnvironmentError|OverflowWarning|ArithmeticError|RuntimeWarning|UnicodeWarning|AttributeError|AssertionError|NotImplemented|ReferenceError|StopIteration|SyntaxWarning|OverflowError|GeneratorExit|FutureWarning|BaseException|ImportWarning|StandardError|RuntimeError|UnicodeError|LookupError|ImportError|SyntaxError|MemoryError|SystemError|UserWarning|SystemExit|ValueError|IndexError|NameError|TypeError|Exception|KeyError|EOFError|TabError|OSError|Warning|IOError)\\b" "ne"))
+ ("cdef"
+  ("(public|readonly|extern|api|inline)\\b" "kr")
+  ("(struct|enum|union|class)\\b" "k")
+  ("([a-zA-Z_]\\w*)(\\s*)(?=[(:#=]|$)" (groups "nf" "") (pop 1))
+  ("([a-zA-Z_]\\w*)(\\s*)(,)" (groups "nf" "" "p"))
+  ("from\\b" "k" (pop 1))
+  ("as\\b" "k")
+  (":" "p" (pop 1))
+  ("(?=[\"\\'])" "" (pop 1))
+  ("[a-zA-Z_]\\w*" "kt")
+  ("." ""))
+ ("classname"
+  ("[a-zA-Z_]\\w*" "nc" (pop 1)))
+ ("dqs"
+  ("\"" "s" (pop 1))
+  ("\\\\\\\\|\\\\\"|\\\\\\n" "se")
+  ("" #f (include "strings")))
+ ("fromimport"
+  ("(\\s+)(c?import)\\b" (groups "" "k") (pop 1))
+  ("[a-zA-Z_.][\\w.]*" "nn")
+  ("" #f (pop 1)))
+ ("funcname"
+  ("[a-zA-Z_]\\w*" "nf" (pop 1)))
+ ("import"
+  ("(\\s+)(as)(\\s+)" (groups "" "k" ""))
+  ("[a-zA-Z_][\\w.]*" "nn")
+  ("(\\s*)(,)(\\s*)" (groups "" "o" ""))
+  ("" #f (pop 1)))
+ ("keywords"
+  ("(continue|ctypedef|except\\?|include|finally|global|return|lambda|assert|except|print|nogil|while|fused|yield|break|raise|exec|else|elif|pass|with|gil|for|try|del|by|as|if)\\b" "k")
+  ("(DEF|IF|ELIF|ELSE)\\b" "cp"))
+ ("name"
+  ("@\\w+" "nd")
+  ("[a-zA-Z_]\\w*" "n"))
+ ("nl"
+  ("\\n" "s"))
+ ("numbers"
+  ("(\\d+\\.?\\d*|\\d*\\.\\d+)([eE][+-]?[0-9]+)?" "mf")
+  ("0\\d+" "mo")
+  ("0[xX][a-fA-F0-9]+" "mh")
+  ("\\d+L" "il")
+  ("\\d+" "mi"))
+ ("root"
+  ("\\n" "")
+  ("^(\\s*)(\"\"\"(?:.|\\n)*?\"\"\")" (groups "" "sd"))
+  ("^(\\s*)('''(?:.|\\n)*?''')" (groups "" "sd"))
+  ("[^\\S\\n]+" "")
+  ("#.*$" "c")
+  ("[]{}:(),;[]" "p")
+  ("\\\\\\n" "")
+  ("\\\\" "")
+  ("(in|is|and|or|not)\\b" "ow")
+  ("(<)([a-zA-Z0-9.?]+)(>)" (groups "p" "kt" "p"))
+  ("!=|==|<<|>>|[-~+/*%=<>&^|.?]" "o")
+  ("(from)(\\d+)(<=)(\\s+)(<)(\\d+)(:)" (groups "k" "mi" "o" "n" "o" "n" "p"))
+  ("" #f (include "keywords"))
+  ("(def|property)(\\s+)" (groups "k" "") (push "funcname"))
+  ("(cp?def)(\\s+)" (groups "k" "") (push "cdef"))
+  ("(cdef)(:)" (groups "k" "p"))
+  ("(class|struct)(\\s+)" (groups "k" "") (push "classname"))
+  ("(from)(\\s+)" (groups "k" "") (push "fromimport"))
+  ("(c?import)(\\s+)" (groups "k" "") (push "import"))
+  ("" #f (include "builtins"))
+  ("" #f (include "backtick"))
+  ("(?:[rR]|[uU][rR]|[rR][uU])\"\"\"" "s" (push "tdqs"))
+  ("(?:[rR]|[uU][rR]|[rR][uU])'''" "s" (push "tsqs"))
+  ("(?:[rR]|[uU][rR]|[rR][uU])\"" "s" (push "dqs"))
+  ("(?:[rR]|[uU][rR]|[rR][uU])'" "s" (push "sqs"))
+  ("[uU]?\"\"\"" "s" (combined "stringescape" "tdqs"))
+  ("[uU]?'''" "s" (combined "stringescape" "tsqs"))
+  ("[uU]?\"" "s" (combined "stringescape" "dqs"))
+  ("[uU]?'" "s" (combined "stringescape" "sqs"))
+  ("" #f (include "name"))
+  ("" #f (include "numbers")))
+ ("sqs"
+  ("'" "s" (pop 1))
+  ("\\\\\\\\|\\\\'|\\\\\\n" "se")
+  ("" #f (include "strings")))
+ ("stringescape"
+  ("\\\\([\\\\abfnrtv\"\\']|\\n|N\\{.*?\\}|u[a-fA-F0-9]{4}|U[a-fA-F0-9]{8}|x[a-fA-F0-9]{2}|[0-7]{1,3})" "se"))
+ ("strings"
+  ("%(\\([a-zA-Z0-9]+\\))?[-#0 +]*([0-9]+|[*])?(\\.([0-9]+|[*]))?[hlL]?[E-GXc-giorsux%]" "si")
+  ("[^\\\\\\'\"%\\n]+" "s")
+  ("[\\'\"\\\\]" "s")
+  ("%" "s"))
+ ("tdqs"
+  ("\"\"\"" "s" (pop 1))
+  ("" #f (include "strings"))
+  ("" #f (include "nl")))
+ ("tsqs"
+  ("'''" "s" (pop 1))
+  ("" #f (include "strings"))
+  ("" #f (include "nl"))))

@@ -1,7 +1,7 @@
 ;;; diff.ss: what a commit changed, as the diff pages show it (services/gitdiff/gitdiff.go): git's output read line by
-;;; line, with limits, and made into the objects of the templates. Colours (Chroma) aren't ported: code is plain text.
-(import :std/error :std/io :std/string/misc :std/text/diff :std/text/pregexp :std/encoding/hex :std/crypto/digest
-        "../template/value" "settings" "helpers" "db" "git" "odd")
+;;; line, with limits, and made into the objects of the templates. The colours of a line are those it has by itself, as in Forgejo.
+(import :std/error :std/io :std/string/misc :std/text/diff "../text/patterns" :std/encoding/hex :std/crypto/digest
+        "../template/value" "settings" "helpers" "db" "git" "odd" "colours")
 (export read-diff read-patch file-object changed-files name-hash section-object make-dline make-expander excerpt-head opens? blob-lines lines-in sniff-image empty-tree make-budget (struct-out dfile))
 
 ;; type: 1 the same, 2 added, 3 removed, 4 the head of a section; info: an expander, for a head
@@ -51,10 +51,10 @@
 (def (header-names b)
   (let (quoted (quoted-names b 11))
     (if (pair? quoted) quoted
-      (let (m (pregexp-match "^diff --git (?:a|\\\\a)/(.*) (?:b|\\\\b)/(.*)$" (text-of b))) (if m (cdr m) [])))))
+      (let (m (rx-find "^diff --git (?:a|\\\\a)/(.*) (?:b|\\\\b)/(.*)$" (text-of b))) (if m (cdr m) [])))))
 
 (def (hunk-numbers text)                    ; "@@ -1,8 +1,9 @@ …" => 1 8 1 9; a size of one isn't written, and is 0 here as in Forgejo
-  (let (m (pregexp-match "^@@ -([0-9]+)(?:,([0-9]+))? \\+([0-9]+)(?:,([0-9]+))? @@" text)) (if m (apply values (map (lambda (s) (if s (string->number s) 0)) (cdr m))) (values 0 0 0 0))))
+  (let (m (rx-find "^@@ -([0-9]+)(?:,([0-9]+))? \\+([0-9]+)(?:,([0-9]+))? @@" text)) (if m (apply values (map (lambda (s) (if s (string->number s) 0)) (cdr m))) (values 0 0 0 0))))
 
 ;; the files of git diff with these arguments; of each at most so many lines (#f: 20,000)
 (def (read-patch text) (read-diff #f text 20000))
@@ -90,7 +90,7 @@
             (else (add! (make-dline 1 left right 0 text #f)) (set! left (+ left 1)) (set! right (+ right 1))))
           (cond
            ((string=? text "version https://git-lfs.github.com/spec/v1") (set! lfs? #t))
-           ((and lfs? (pregexp-match "^oid sha256:(.{64})$" text))
+           ((and lfs? (rx-find "^oid sha256:(.{64})$" text))
             => (lambda (m) (when (value "SELECT id FROM lfs_meta_object WHERE oid = ? LIMIT 1" (cadr m)) (set! (dfile-binary? file) #t) (set! (dfile-lfs? file) #t))))))))
     (def (line! b long?)
       (cond
@@ -187,22 +187,28 @@
   (string-append (joined (map (lambda (n get) (string-append n "=" (number->string (get e)))) '("last_left" "last_right" "left" "right" "left_hunk_size" "right_hunk_size") [expander-last-left expander-last-right expander-left expander-right expander-left-size expander-right-size]) "&")
                  "&path=" (query-escape (expander-path e))))
 
+(def (coloured-object s status) (new-object 'DiffInline 'Content (html s) 'EscapeStatus (if (null? status) nothing-odd (escape-status status))))
 (def (section-object name v budget)
-  (let ((runs (delay (runs-of v))) (known (make-hash-table-eq)))
-    (def (edits-of old new) (let (k (hash-ref known old none)) (if (eq? k none) (let (e (compared (code-text (dline-text old)) (code-text (dline-text new)) budget)) (hash-put! known old e) e) k)))
+  (let ((runs (delay (runs-of v))) (known (make-hash-table-eq)) (coloured (make-hash-table-eq)) (classes (make-hash-table)))
+    ;; a line as text that holds its colours; when time is up, only as text
+    (def (colours l)
+      (or (hash-get coloured l)
+          (let (t (if (> (budget) 0) (let-values (((tokens _) (line-tokens name #f (dline-text l)))) (diff-text tokens classes)) (code-text (dline-text l)))) (hash-put! coloured l t) t)))
+    (def (edits-of old new) (let (k (hash-ref known old none)) (if (eq? k none) (let (e (compared (colours old) (colours new) budget)) (hash-put! known old e) e) k)))
+    (def (piece mark s) (let-values (((h found) (recovered s classes))) (cons (if mark (string-append "<span class=\"" mark "\">" h "</span>") h) found)))
     (def (inline o . _)
       (let* ((l (field o 'line [])) (type (dline-type l)) (s (dline-text l)))
         (if (= type 4) (let (text (if (string=? s "") s (substring s 1 (string-length s)))) (if (string=? text "") (new-object 'DiffInline 'Content (html "<br>") 'EscapeStatus nothing-odd) (inline-object [(cons #f text)])))
           (let* ((other (and (memv type '(2 3)) (partner (force runs) l))) (edits (and other (if (= type 3) (edits-of l other) (edits-of other l)))))
-            (inline-object
-             (if edits
-               (filter-map* (lambda (e) (case (car e) ((equal) (cons #f (cdr e))) ((insert) (and (= type 2) (cons "added-code" (cdr e)))) (else (and (= type 3) (cons "removed-code" (cdr e)))))) edits)
-               [(cons #f (code-text s))]))))))
+            (let (l (if edits
+                      (filter-map* (lambda (e) (case (car e) ((equal) (piece #f (cdr e))) ((insert) (and (= type 2) (piece "added-code" (cdr e)))) (else (and (= type 3) (piece "removed-code" (cdr e)))))) edits)
+                      [(piece #f (colours l))]))
+              (coloured-object (string-concatenate (map car l)) (apply append (map cdr l))))))))
     (new-object 'DiffSection 'FileName name 'Name name 'Lines (map line-object (vector->list v)) 'GetComputedInlineDiffFor inline)))
 (def (filter-map* f l) (filter identity (map f l)))
 
-(def (file-object f vendored? generated? before after budget) ; before, after: how many lines the file has in each commit, as promises
-  (let* ((name (dfile-name f)) (sections (dfile-sections f)) (tail (and (pair? sections) (= (dfile-type f) 2) (not (dfile-binary? f)) (tail-section f before after))))
+(def (file-object f vendored? generated? before after budget (tail? #t)) ; before, after: how many lines the file has in each commit, as promises
+  (let* ((name (dfile-name f)) (sections (dfile-sections f)) (tail (and (pair? sections) (= (dfile-type f) 2) (not (dfile-binary? f)) tail? (tail-section f before after))))
     (new-object 'DiffFile 'Name name 'NameHash (name-hash name) 'OldName (dfile-old-name f) 'Index (dfile-index f) 'Addition (dfile-added f) 'Deletion (dfile-removed f) 'Type (dfile-type f) 'IsCreated (dfile-created? f) 'IsDeleted (dfile-deleted? f)
       'IsBin (dfile-binary? f) 'IsLFSFile (dfile-lfs? f) 'IsRenamed (dfile-renamed? f) 'IsSubmodule (dfile-submodule? f) 'IsIncomplete (dfile-incomplete? f) 'IsIncompleteLineTooLong (dfile-too-long? f) 'IsProtected #f 'IsGenerated generated? 'IsVendored vendored? 'IsViewed #f
       'HasChangedSinceLastReview #f 'Mode (dfile-mode f) 'OldMode (dfile-old-mode f) 'GetDiffFileName (if (string=? name "") (dfile-old-name f) name) 'ShouldBeHidden generated? 'ModeTranslationKey mode-key
@@ -234,4 +240,4 @@
   (let* ((n (min 1024 (u8vector-length b))) (s (list->string (map integer->char (u8vector->list (subu8vector b 0 n))))) (at? (lambda (i t) (and (>= n (+ i (string-length t))) (string=? (substring s i (+ i (string-length t))) t)))))
     (cond ((at? 0 "\x89;PNG\r\n\x1a;\n") "image/png") ((at? 0 "\xff;\xd8;\xff;") "image/jpeg") ((or (at? 0 "GIF87a") (at? 0 "GIF89a")) "image/gif") ((and (at? 0 "RIFF") (at? 8 "WEBPVP")) "image/webp") ((at? 0 "BM") "image/bmp")
           ((or (at? 0 "\x0;\x0;\x1;\x0;") (at? 0 "\x0;\x0;\x2;\x0;")) "image/x-icon") ((at? 4 "ftypavif") "image/avif")
-          ((pregexp-match "^\\s*(?i:(<\\?xml[^>]*\\?>\\s*)?(<!--[^>]*-->\\s*)*(<!doctype\\s+svg[^>]*>\\s*)*<svg\\b)" s) "image/svg+xml") (else #f))))
+          ((rx-find "^\\s*(?i:(<\\?xml[^>]*\\?>\\s*)?(<!--[^>]*-->\\s*)*(<!doctype\\s+svg[^>]*>\\s*)*<svg\\b)" s) "image/svg+xml") (else #f))))

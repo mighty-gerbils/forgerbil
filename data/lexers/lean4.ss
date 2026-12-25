@@ -1,0 +1,40 @@
+;; Lean4, from Chroma (MIT, Alec Thomas and others)
+(rules "m" #f
+ ("attribute"
+  ("\\]" "kd" (pop 1))
+  ("" #f (include "expression")))
+ ("comment"
+  ("[^/-]+" "cm")
+  ("/-" "cm" (push))
+  ("-/" "cm" (pop 1))
+  ("[/-]" "cm"))
+ ("docstring"
+  ("[^/-]+" "sd")
+  ("-/" "sd" (pop 1))
+  ("[/-]" "sd"))
+ ("expression"
+  ("\\s+" "w")
+  ("/--" "sd" (push "docstring"))
+  ("/-" "c" (push "comment"))
+  ("--.*$" "c1")
+  ("\\b(Type|Prop|Sort)\\b" "kt")
+  ("\\b(sorry|admit)\\b" "gr")
+  ("(!=|\\#|\\&|\\&\\&|\\*|\\+|\\-|/|@|!|\\-\\.|\\->|\\.|\\.\\.|\\.\\.\\.|::|:>|;|;;|<|<\\-|=|==|>|_|\\||\\|\\||\\~|=>|<=|>=|/\\\\|\\\\/|\x2200;|\x3a0;|\x3bb;|\x2194;|\x2227;|\x2228;|\x2260;|\x2264;|\x2265;|\xac;|\x207b;\xb9;|\x2b1d;|\x25b8;|\x2192;|\x2203;|\x2248;|\xd7;|\x231e;|\x231f;|\x2261;|\x27e8;|\x27e9;|\x21a6;)" "bp")
+  ("(\\(|\\)|:|\\{|\\}|\\[|\\]|\x2983;|\x2984;|:=|,)" "o")
+  ("(?![\x3bb;\x3a0;\x3a3;])[_a-zA-Z\x3b1;-\x3c9;\x391;-\x3a9;\x3ca;-\x3fb;\x1f00;-\x1ffe;\x2100;-\x214f;\x1d49c;-\x1d59f;](?:(?![\x3bb;\x3a0;\x3a3;])[_a-zA-Z\x3b1;-\x3c9;\x391;-\x3a9;\x3ca;-\x3fb;\x1f00;-\x1ffe;\x2100;-\x214f;\x1d49c;-\x1d59f;0-9'\x207f;-\x2089;\x2090;-\x209c;\x1d62;-\x1d6a;!?])*" "n")
+  ("``?(?![\x3bb;\x3a0;\x3a3;])[_a-zA-Z\x3b1;-\x3c9;\x391;-\x3a9;\x3ca;-\x3fb;\x1f00;-\x1ffe;\x2100;-\x214f;\x1d49c;-\x1d59f;](?:(?![\x3bb;\x3a0;\x3a3;])[_a-zA-Z\x3b1;-\x3c9;\x391;-\x3a9;\x3ca;-\x3fb;\x1f00;-\x1ffe;\x2100;-\x214f;\x1d49c;-\x1d59f;0-9'\x207f;-\x2089;\x2090;-\x209c;\x1d62;-\x1d6a;!?])*(\\.(?![\x3bb;\x3a0;\x3a3;])[_a-zA-Z\x3b1;-\x3c9;\x391;-\x3a9;\x3ca;-\x3fb;\x1f00;-\x1ffe;\x2100;-\x214f;\x1d49c;-\x1d59f;](?:(?![\x3bb;\x3a0;\x3a3;])[_a-zA-Z\x3b1;-\x3c9;\x391;-\x3a9;\x3ca;-\x3fb;\x1f00;-\x1ffe;\x2100;-\x214f;\x1d49c;-\x1d59f;0-9'\x207f;-\x2089;\x2090;-\x209c;\x1d62;-\x1d6a;!?])*)*" "ss")
+  ("(?<=\\.)\\d+" "m")
+  ("(\\d+\\.\\d*)([eE][+-]?[0-9]+)?" "mf")
+  ("\\d+" "mi")
+  ("\"" "s2" (push "string"))
+  ("[~?][a-z][\\w\\']*:" "nv")
+  ("\\S" "bp"))
+ ("root"
+  ("\\b(import|unif_hint|renaming|inline|hiding|lemma|variable|theorem|axiom|inductive|structure|universe|alias|\\#help|precedence|postfix|prefix|infix|infixl|infixr|notation|\\#eval|\\#check|\\#reduce|\\#exit|end|private|using|namespace|instance|section|protected|export|set_option|extends|open|example|\\#print|opaque|def|macro|elab|syntax|macro_rules|\\#reduce|where|abbrev|noncomputable|class|attribute|\\#synth|mutual|scoped|local)\\b" "kn")
+  ("\\b(forall|fun|obtain|from|have|show|assume|let|if|else|then|by|in|with|calc|match|nomatch|do|at)\\b" "k")
+  ("@\\[" "kd" (push "attribute"))
+  ("" #f (include "expression")))
+ ("string"
+  ("[^\\\\\"]+" "s2")
+  ("\\\\[n\"\\\\\\n]" "se")
+  ("\"" "s2" (pop 1))))

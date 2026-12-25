@@ -1,0 +1,53 @@
+;; Vala, from Chroma (MIT, Alec Thomas and others)
+(rules "m" #f
+ ("class"
+  ("[a-zA-Z_]\\w*" "nc" (pop 1)))
+ ("if0"
+  ("^\\s*#if.*?(?<!\\\\)\\n" "cp" (push))
+  ("^\\s*#el(?:se|if).*\\n" "cp" (pop 1))
+  ("^\\s*#endif.*?(?<!\\\\)\\n" "cp" (pop 1))
+  (".*?\\n" "c"))
+ ("namespace"
+  ("[a-zA-Z_][\\w.]*" "nn" (pop 1)))
+ ("root"
+  ("" #f (include "whitespace"))
+  ("" #f (push "statement")))
+ ("statement"
+  ("" #f (include "whitespace"))
+  ("" #f (include "statements"))
+  ("[{}]" "p")
+  (";" "p" (pop 1)))
+ ("statements"
+  ("[L@]?\"" "s" (push "string"))
+  ("L?'(\\\\.|\\\\[0-7]{1,3}|\\\\x[a-fA-F0-9]{1,2}|[^\\\\\\'\\n])'" "sc")
+  ("(?s)\"\"\".*?\"\"\"" "s")
+  ("(\\d+\\.\\d*|\\.\\d+|\\d+)[eE][+-]?\\d+[lL]?" "mf")
+  ("(\\d+\\.\\d*|\\.\\d+|\\d+[fF])[fF]?" "mf")
+  ("0x[0-9a-fA-F]+[Ll]?" "mh")
+  ("0[0-7]+[Ll]?" "mo")
+  ("\\d+[Ll]?" "mi")
+  ("[~!%^&*+=|?:<>/-]" "o")
+  ("(\\[)(Compact|Immutable|(?:Boolean|Simple)Type)(\\])" (groups "p" "nd" "p"))
+  ("(\\[)(CCode|(?:Integer|Floating)Type)" (groups "p" "nd"))
+  ("[()\\[\\],.]" "p")
+  ("(as|base|break|case|catch|construct|continue|default|delete|do|else|enum|finally|for|foreach|get|if|in|is|lock|new|out|params|return|set|sizeof|switch|this|throw|try|typeof|while|yield)\\b" "k")
+  ("(abstract|const|delegate|dynamic|ensures|extern|inline|internal|override|owned|private|protected|public|ref|requires|signal|static|throws|unowned|var|virtual|volatile|weak|yields)\\b" "kd")
+  ("(namespace|using)(\\s+)" (groups "kn" "w") (push "namespace"))
+  ("(class|errordomain|interface|struct)(\\s+)" (groups "kd" "w") (push "class"))
+  ("(\\.)([a-zA-Z_]\\w*)" (groups "o" "na"))
+  ("(void|bool|char|double|float|int|int8|int16|int32|int64|long|short|size_t|ssize_t|string|time_t|uchar|uint|uint8|uint16|uint32|uint64|ulong|unichar|ushort)\\b" "kt")
+  ("(true|false|null)\\b" "nb")
+  ("[a-zA-Z_]\\w*" "n"))
+ ("string"
+  ("\"" "s" (pop 1))
+  ("\\\\([\\\\abfnrtv\"\\']|x[a-fA-F0-9]{2,4}|[0-7]{1,3})" "se")
+  ("[^\\\\\"\\n]+" "s")
+  ("\\\\\\n" "s")
+  ("\\\\" "s"))
+ ("whitespace"
+  ("^\\s*#if\\s+0" "cp" (push "if0"))
+  ("\\n" "w")
+  ("\\s+" "w")
+  ("\\\\\\n" "")
+  ("//(\\n|(.|\\n)*?[^\\\\]\\n)" "c1")
+  ("/(\\\\\\n)?[*](.|\\n)*?[*](\\\\\\n)?/" "cm")))

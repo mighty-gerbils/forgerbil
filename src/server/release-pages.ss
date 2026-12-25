@@ -1,7 +1,7 @@
 ;;; release-pages.ss: the pages of tags and releases, their feeds, forms and buttons (routers/web/repo/release.go, web/feed/release.go).
 ;;; What happens to a release is in releases.ss.
-(import :std/error :std/io :std/net/http/server :std/string/misc :std/text/pregexp
-        "../template/value" "settings" "locale" "helpers" "db" "files" "git" "model" "protection" "multipart" "web" "page" "repo" "issues" "issue-view" "issue-write" "issue-forms" "code-write" "releases" "archives" (only-in "merges" identity) (only-in "pulls" ref-name? branch-commit))
+(import :std/error :std/io :std/net/http/server :std/string/misc "../text/patterns"
+        "../template/value" "settings" "locale" "helpers" "db" "files" "git" "model" (only-in "signatures" check-tag verification-object) "protection" "multipart" "web" "page" "repo" "issues" "issue-view" "issue-write" "issue-forms" "code-write" "releases" "archives" (only-in "merges" identity) (only-in "pulls" ref-name? branch-commit))
 (export archive-page feed-answer release-object listed-files)
 
 (def (releases-link repo) (string-append (repo-link repo) "/releases"))
@@ -32,7 +32,7 @@
                           'NumCommitsBehind (if (on? (hash-ref r 'is_draft)) 0 (- (or (commits-of branch) 0) (or (hash-ref r 'num_commits) 0))) 'TargetBehind (if (on? (hash-ref r 'is_draft)) "" branch))))))
          rows*)))
 (def (find-releases repo keyword condition limit offset)  ; => (values rows how-many)
-  (let* ((like (string-append "%" (pregexp-replace* "[\\\\%_]" (string-downcase keyword) "\\\\\\0") "%")) (any? (string=? keyword ""))
+  (let* ((like (string-append "%" (rx-replace* "[\\\\%_]" (string-downcase keyword) "\\\\\\0") "%")) (any? (string=? keyword ""))
          (where (string-append "FROM release WHERE repo_id = ? AND " condition (if any? "" " AND (lower_tag_name LIKE ? ESCAPE '\\' OR lower(title) LIKE ? ESCAPE '\\' OR lower(note) LIKE ? ESCAPE '\\')"))) (given (cons (id-of repo) (if any? [] [like like like]))))
     (values (apply rows (string-append "SELECT * " where " ORDER BY created_unix DESC, id DESC LIMIT ? OFFSET ?") (append given [limit offset])) (apply value (string-append "SELECT count(*) " where) given))))
 (def (list-place rq)                        ; => (values page size)
@@ -41,7 +41,10 @@
 (def (lists-tags! rq) (put! rq 'IsViewBranch #f 'IsViewTag #t 'CanCreateBranch #f 'HideBranchesInDropdown #t)) ; the menu of branches and tags
 (def (releases-here! rq repo mode . more)
   (apply put! rq 'CanCreateRelease (and (writes? mode repo) (not (on? (hash-ref repo 'is_archived)))) 'DisableDownloadSourceArchives (not (archives?))
-    'VerifyTag (make-func (lambda (_) (void))) 'HasSignature (make-func (lambda (_) #f)) more))   ; signatures aren't checked yet, so none is shown
+    'VerifyTag (make-func (lambda (r) (tag-verdict repo (field r 'TagName [])))) 'HasSignature (make-func (lambda (v) (and (object? v) (not (equal? (field v 'Reason []) "gpg.error.not_signed_commit"))))) more))
+(def (tag-verdict repo name)                ; void: there is no such tag, or it isn't an object of its own
+  (let* ((directory (repo-path repo)) (s (and (ref-name? name) (git-text directory "for-each-ref" "--format=%(objecttype)%00%(objectname)%00%(taggername)%00%(taggeremail:trim)" (string-append "refs/tags/" name)))) (l (if s (split-nul (string-trim s)) [])))
+    (if (and (= (length l) 4) (string=? (car l) "tag")) (verification-object (check-tag directory (cadr l) (caddr l) (cadddr l)) repo) (void))))
 
 (def (release-list rq repo mode directory home)
   (let ((keyword (string-trim (query rq "q"))) (drafts? (writes? mode repo)))
@@ -74,9 +77,9 @@
         (case c ((#\&) (display "&amp;" out)) ((#\<) (display "&lt;" out)) ((#\>) (display "&gt;" out)) ((#\") (display "&#34;" out)) ((#\') (display "&#39;" out)) ((#\newline) (display "&#xA;" out)) ((#\tab) (display "&#x9;" out)) ((#\return) (display "&#xD;" out))
               (else (write-char (if (allowed? c) c #\xFFFD) out)))) s))))
 (def (allowed? c) (let (n (char->integer c)) (or (>= n 32) (memv n '(9 10 13)))))
-(def (cdata s) (string-append "<![CDATA[" (pregexp-replace* "\\]\\]>" (list->string (map (lambda (c) (if (and (allowed? c) (not (memv (char->integer c) '(#xFFFE #xFFFF)))) c #\xFFFD)) (string->list s))) "]]]]><![CDATA[>") "]]>"))
+(def (cdata s) (string-append "<![CDATA[" (rx-replace* "\\]\\]>" (list->string (map (lambda (c) (if (and (allowed? c) (not (memv (char->integer c) '(#xFFFE #xFFFF)))) c #\xFFFD)) (string->list s))) "]]]]><![CDATA[>") "]]>"))
 (def (mail-time at (zone "+0000"))          ; Wed, 23 Dec 2026 00:10:18 +0000
-  (let* ((at (+ at (let (m (pregexp-match "^([+-])(\\d\\d)(\\d\\d)$" zone)) (if m (* (if (string=? (cadr m) "-") -60 60) (+ (* 60 (string->number (caddr m))) (string->number (cadddr m)))) 0)))) (s (rfc3339 at)) (month (string->number (substring s 5 7))))
+  (let* ((at (+ at (let (m (rx-find "^([+-])(\\d\\d)(\\d\\d)$" zone)) (if m (* (if (string=? (cadr m) "-") -60 60) (+ (* 60 (string->number (caddr m))) (string->number (cadddr m)))) 0)))) (s (rfc3339 at)) (month (string->number (substring s 5 7))))
     (string-append (list-ref '("Thu" "Fri" "Sat" "Sun" "Mon" "Tue" "Wed") (modulo (quotient at 86400) 7)) ", " (substring s 8 10) " " (list-ref '("Jan" "Feb" "Mar" "Apr" "May" "Jun" "Jul" "Aug" "Sep" "Oct" "Nov" "Dec") (- month 1)) " " (substring s 0 4) " " (substring s 11 19) " " zone)))
 ;; items: #(title link words id time name email html zone); html and words may be ""; without a zone (minutes, "+0200") the id is marked as
 ;; no address
@@ -108,7 +111,7 @@
 
 (def (upload-here! rq repo)
   (let (link (string-append (releases-link repo) "/attachments"))
-    (put! rq 'IsAttachmentEnabled (attachments-on?) 'UploadUrl link 'UploadRemoveUrl (string-append link "/remove") 'UploadLinkUrl link 'UploadAccepts (pregexp-replace* "\\|" (setting "repository.release.ALLOWED_TYPES" "") ",")
+    (put! rq 'IsAttachmentEnabled (attachments-on?) 'UploadUrl link 'UploadRemoveUrl (string-append link "/remove") 'UploadLinkUrl link 'UploadAccepts (rx-replace* "\\|" (setting "repository.release.ALLOWED_TYPES" "") ",")
       'UploadMaxFiles (or (string->number (setting "attachment.MAX_FILES" "5")) 5) 'UploadMaxSize (or (string->number (setting "attachment.MAX_SIZE" "2048")) 2048))))
 (def (form-page rq repo mode directory edited . more) ; edited: the release's row, or #f for a new one
   (upload-here! rq repo)

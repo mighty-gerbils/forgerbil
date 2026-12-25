@@ -1,6 +1,6 @@
 ;;; graph.ss: the drawing beside a list of commits (services/repository/gitgraph): what `git log --graph` draws with letters is followed
 ;;; line by line, so that each strand keeps its number and its colour.
-(import :std/string/misc :std/text/pregexp "../template/value" "settings" "git")
+(import :std/string/misc "../text/patterns" "../template/value" "settings" "git")
 (export commit-graph graph-references)
 
 (def (append1 v x) (list->vector (append (vector->list v) [x])))
@@ -56,8 +56,8 @@
   (let* ((name (cond ((string-prefix? "tag: " full) (substring full 5 (string-length full))) ((string-prefix? "HEAD -> " full) (substring full 8 (string-length full))) (else full))))
     (reference-object name)))
 (def (reference-object name)
-  (let (m (pregexp-match "^refs/(heads|tags|remotes|pull|for)/(.+)$" name))
-    (new-object 'Reference 'Name name 'RefGroup (if m (cadr m) "") 'ShortName (cond ((not m) name) ((string=? (cadr m) "pull") (pregexp-replace "/[^/]*$" (caddr m) "")) (else (caddr m))))))
+  (let (m (rx-find "^refs/(heads|tags|remotes|pull|for)/(.+)$" name))
+    (new-object 'Reference 'Name name 'RefGroup (if m (cadr m) "") 'ShortName (cond ((not m) name) ((string=? (cadr m) "pull") (rx-replace "/[^/]*$" (caddr m) "")) (else (caddr m))))))
 
 ;; branches: whole names of refs, or []: all; files: literally; more: (lambda (id) => fields for a commit). => the drawing, for the page
 (def (commit-graph directory page size hide-pulls? branches files more)

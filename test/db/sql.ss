@@ -1,7 +1,7 @@
 ;;; sql.ss: what postgres.ss makes of queries, against what they have to be. tools/gx.sh 'gxi test/db/sql.ss'
 (import :forgerbil/src/server/postgres)
 (def booleans (make-hash-table-string))
-(for-each (cut hash-put! booleans <> #t) '("is_closed" "official"))
+(for-each (cut hash-put! booleans <> #t) '("is_closed" "official" "default"))
 (def failed 0)
 (def (check from to) (let (got (postgres-sql from booleans)) (unless (string=? got to) (set! failed (+ failed 1)) (displayln "FAILED " from "\n   is  " got "\n   not " to))))
 (for-each
@@ -13,5 +13,6 @@
    ("WHERE issue.is_closed = ? AND is_closed = 10" "WHERE issue.is_closed = $1 AND is_closed = 10")
    ("a LIKE ? ESCAPE '\\' AND instr(upper(a), upper(?)) > 0" "a ILIKE $1 ESCAPE '\\' AND strpos(upper(a), upper($2)) > 0")
    ("SELECT max(id), max(a, b), min(f(x, y)), min(f(x), y), max(\"index\")" "SELECT max(id), greatest(a, b), min(f(x, y)), least(f(x), y), max(\"index\")")
+   ("SET \"default\" = 0, x = 1 WHERE \"default\" = 1" "SET \"default\" = false, x = 1 WHERE \"default\" = true")
    ("BEGIN IMMEDIATE" "BEGIN ")))
 (displayln (if (zero? failed) "ok" failed)) (exit (if (zero? failed) 0 1))

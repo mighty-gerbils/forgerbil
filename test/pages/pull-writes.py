@@ -49,7 +49,7 @@ def label(folder, text):                     # ids of commits => a digest of wha
         out = subprocess.run(["podman", "unshare", "sh", "-c", script], capture_output=True, text=True, check=True).stdout
         held = {p[0].strip(): p[1:] for p in (c.split("\x01") for c in out.split("\x02")) if len(p) > 5}
         def name(i):
-            if i not in names: t = held.get(i); names[i] = i if t is None else hashlib.sha1("|".join([t[0], *map(name, t[1].split()), *t[2:]]).encode()).hexdigest()
+            if i not in names: t = held.get(i); names[i] = i if t is None else hashlib.sha1("|".join([t[0], *map(name, t[1].split()), *t[2:4], re.sub(r"\b[0-9a-f]{40}\b", lambda m: name(m[0]), t[4])]).encode()).hexdigest()
             return names[i]
         for i in held: name(i)
         for i in held: names[i[:10]] = names[i][:10]; names[i[:7]] = names[i][:7]

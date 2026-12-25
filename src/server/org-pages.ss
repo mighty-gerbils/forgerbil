@@ -1,12 +1,12 @@
 ;;; org-pages.ss: organisations' own pages (routers/web/org, services/context/org.go): /<name>, /org/create, /org/<name>/members, teams,
 ;;; dashboard and settings. What happens is in orgs.ss. Who may is decided here, in `with-org`: a **security boundary**.
-;;; Not here yet, so left out of the menu of settings: applications, packages, Actions, storage. Nor invitations, pictures, a new name.
-(import :std/net/http/server :std/string/misc :std/text/pregexp :std/crypto/digest
-        (only-in "pulls" ref-name?) "../template/value" "settings" "locale" "helpers" "db" "git" "model" "web" "page" "markup" "language" "activity" "orgs" (only-in "repo" text? lines-of) (only-in "accounts" words site? site-schemes)
+;;; Not here yet, so left out of the menu of settings: packages, Actions, storage. Nor invitations, pictures, a new name.
+(import (only-in "packages" packages-on?) (only-in "package-rules" rules-page) (only-in "repositories" try-making) :std/net/http/server :std/string/misc "../text/patterns" :std/crypto/digest
+        (only-in "pulls" ref-name?) "pictures" (only-in "people-changes" rename-account!) (only-in "oauth" oauth-on? apps-of app-object) (only-in "oauth-pages" apps-page! apps-post!) "../template/value" "settings" "locale" "helpers" "db" (only-in "quota" quota-on?) (only-in "storage-page" storage-overview!) "git" "model" "web" "page" "markup" "language" "activity" "orgs" (only-in "repo" text? lines-of) (only-in "accounts" words site? site-schemes)
         (only-in "issues" set-field! label-object like unique append-map*) (only-in "issue-write" insert! id-of) (only-in "issue-forms" go-to json-answer whole yes? longer? sign-in-first) (only-in "issue-sets" fault colour-of change-label! delete-label! label-sets label-set)
         (only-in "settings-pages" try-to told sent-on wrong!) "hook-pages" (only-in "api" make-call found-page) (only-in "api-orgs" team-json) (only-in "api-objects" null))
 (export filters! list-params repos-found! usual-order orders order-asked show-profile! marked-text page-number size-of following?
-        ctx-row ctx-teams with-org with-team org-object team-object units-shown org-home org-follow org-page create-org-page may-create-orgs?)
+        ctx-row ctx-teams with-org with-team org-object team-object units-shown org-home org-follow org-page create-org-page may-create-orgs? assign-org! the-org ids->map)
 
 ;;; Which organisation, and who asks
 
@@ -138,7 +138,7 @@
 (def (profile-readme directory id)          ; => (folder . entry), or #f: at the top, then in the folders where one may be
   (def (in folder)
     (let (l (with-catch (lambda (_) []) (lambda () (list-tree directory (if (string=? folder "") (string-append id "^{tree}") (string-append id ":" folder))))))
-      (ormap (lambda (pattern) (let (e (find (lambda (e) (and (equal? (entry-type e) "blob") (not (equal? (entry-mode e) "120000")) (pregexp-match pattern (entry-name e)))) l)) (and e (cons folder e))))
+      (ormap (lambda (pattern) (let (e (find (lambda (e) (and (equal? (entry-type e) "blob") (not (equal? (entry-mode e) "120000")) (rx-find pattern (entry-name e)))) l)) (and e (cons folder e))))
              '("^(?i:readme\\.en-us\\.md)$" "^(?i:readme\\.en\\.md)$" "^(?i:readme\\.md)$" "^(?i:readme\\.txt)$" "^(?i:readme)$"))))
   (ormap in '("" "docs" ".forgejo" ".gitea" ".github")))
 
@@ -159,8 +159,8 @@
 (def (name-fault f field)                   ; => words, or #f
   (let (s (form-value f field))
     (or (fault f [[field (tr-text "org.org_name_holder") 40]])
-        (and (not (pregexp-match (if (setting-on? "service.ALLOW_DOTS_IN_USERNAMES" #t) "^[0-9a-zA-Z][0-9a-zA-Z_.-]*$" "^[0-9a-zA-Z][0-9a-zA-Z_-]*$") s)) (string-append (tr-text "org.org_name_holder") (dots-words)))
-        (and (pregexp-match "[._-][._-]|[._-]$" s) (string-append (tr-text "org.org_name_holder") (dots-words))))))
+        (and (not (rx-find (if (setting-on? "service.ALLOW_DOTS_IN_USERNAMES" #t) "^[0-9a-zA-Z][0-9a-zA-Z_.-]*$" "^[0-9a-zA-Z][0-9a-zA-Z_-]*$") s)) (string-append (tr-text "org.org_name_holder") (dots-words)))
+        (and (rx-find "[._-][._-]|[._-]$" s) (string-append (tr-text "org.org_name_holder") (dots-words))))))
 (def (dots-words) (tr-text (if (setting-on? "service.ALLOW_DOTS_IN_USERNAMES" #t) "form.username_error" "form.username_error_no_dots")))
 (def (create-org-page rq)
   (let ((u (rq-user rq)) (show (lambda () (page rq 200 "org/create"))))
@@ -320,7 +320,7 @@
             (put! rq 'Team x) (wrong! rq words mark) (show)))
         (cond
          ((and (not owners?) (fault f [["team_name" (tr-text "form.TeamName") 255]])) => (cut again <> 'Err_TeamName))
-         ((and (not owners?) (not (pregexp-match "^[0-9A-Za-z_.-]+$" name))) (again (string-append (tr-text "form.TeamName") (tr-text "form.alpha_dash_dot_error")) 'Err_TeamName))
+         ((and (not owners?) (not (rx-find "^[0-9A-Za-z_.-]+$" name))) (again (string-append (tr-text "form.TeamName") (tr-text "form.alpha_dash_dot_error")) 'Err_TeamName))
          ((longer? description 255) (again (string-append (tr-text "form.Description") (tr-text "form.max_size_error" "255")) 'Err_Description))
          ((value "SELECT id FROM team WHERE org_id = ? AND lower_name = ? AND id <> ?" (id-of (ctx-row o)) (string-downcase name) (if t (id-of t) 0)) (again (tr-text "form.team_name_been_taken") 'Err_TeamName))
          (else
@@ -338,12 +338,13 @@
 
 (def (org-settings rq o rest get?)
   (let ((r (ctx-row o)) (f (if get? [] (form rq))) (link (string-append (ctx-link o) "/settings")))
-    (def (start! title . marks) (assign-org! rq o) (put! rq 'Title (tr-text title) 'PageIsOrgSettings #t 'EnableOAuth2 #f 'EnablePackages #f 'EnableQuota #f 'EnableActions #f) (for-each (cut put! rq <> #t) marks))
+    (def (start! title . marks) (assign-org! rq o) (put! rq 'Title (tr-text title) 'PageIsOrgSettings #t 'EnableOAuth2 (oauth-on?) 'EnablePackages (packages-on?) 'EnableQuota (quota-on?) 'EnableActions #f) (for-each (cut put! rq <> #t) marks))
     (def labels (string-append link "/labels")) (def blocked (string-append link "/blocked_users"))
     (match (cons (if get? 'get 'post) rest)
       (['get] (start! "org.settings") (options-page rq o r))
+      (['get "storage_overview"] (if (quota-on?) (begin (start! "org.settings") (put! rq 'EnableFeed #f 'RepoCount "" 'ProjectCount "" 'PackageCount "") (storage-overview! rq (id-of r)) (page rq 200 "org/settings/storage_overview")) (not-found rq)))
       (['post] (start! "org.settings") (options! rq o f link))
-      (['post "avatar"] (told rq link "error" no-pictures)) (['post "avatar" "delete"] (sent-on rq link "error" no-pictures))
+      (['post "avatar"] (let (why (picture-form! 'user r (cut form-value f <>))) (if why (told rq link "error" why) (told rq link "success" (tr "org.settings.update_avatar_success"))))) (['post "avatar" "delete"] (drop-picture! 'user r) (go-to link))
       (['get "labels"]
        (start! "repo.labels" 'PageIsOrgSettingsLabels)
        (let* ((sort (query rq "sort")) (order (assoc sort '(("reversealphabetically" . "name DESC") ("leastissues" . "num_issues") ("mostissues" . "num_issues DESC")))) (l (map label-object (rows (string-append "SELECT * FROM label WHERE org_id = ? ORDER BY " (if order (cdr order) "name")) (id-of r)))))
@@ -353,6 +354,15 @@
       ([_ "hooks" . rest]
        (hooks-page rq (make-hooked (cons 'owner (id-of r)) (string-append link "/hooks") "org/settings/hooks" "org/settings/hook_new" (tr-text "org.settings") (tr "org.settings.hooks_desc") #f (lambda () (start! "org.settings"))) rest (and (not get?) f)))
       (['get "repos"] (start! "settings.repos" 'PageIsOrgSettingsRepos) (repos-page rq o))
+      ([_ "packages" . more] (start! "packages.title" 'PageIsSettingsPackages) (rules-page rq r link "org/settings/packages" more (and (not get?) f)))
+      ([_ "applications" . more]
+       (let ((base (string-append link "/applications")) (one "org/settings/applications_oauth2_edit"))
+         (start! "settings.applications" 'PageIsSettingsApplications)
+         (match more
+           ((? (lambda (_) (not (oauth-on?)))) (not-found rq))
+           ([] (if get? (begin (put! rq 'Applications (map app-object (apps-of (id-of r)))) (page rq 200 "org/settings/applications")) (not-found rq)))
+           (["oauth2" . rest] (if get? (apps-page! rq (id-of r) base one rest) (apps-post! rq (id-of r) base one rest f)))
+           (else (not-found rq)))))
       (['get "blocked_users"]
        (start! "settings.blocked_users" 'PageIsSettingsBlockedUsers)
        (put! rq 'BlockedUsers (map (lambda (b) (let (x (user-object b)) (set-field! x 'CreatedUnix (hash-ref b 'since)) x)) (rows "SELECT user.*, b.created_unix AS since FROM user JOIN forgejo_blocked_user b ON user.id = b.block_id WHERE b.user_id = ? ORDER BY b.id" (id-of r))))
@@ -371,7 +381,6 @@
            (if why (told rq (string-append link "/delete") "error" (words why))
              (let (a (try-to (lambda () (delete-org! r) (redirect "/")) (cut told rq (string-append link "/delete") "error" <>))) (unless (user-by-id (id-of r)) (forget-files! r)) a))))))
       (else (not-found rq)))))
-(def no-pictures "Changing the picture isn't possible on this server yet.")
 (def (options-page rq o r)
   (put! rq 'PageIsSettingsOptions #t 'CurrentVisibility (or (hash-ref r 'visibility) 0) 'RepoAdminChangeTeamAccess (on? (hash-ref r 'repo_admin_change_team_access)) 'CooldownPeriod (or (string->number (setting "service.USERNAME_COOLDOWN_PERIOD" "0")) 0) 'MaxAvatarFileSize (string->number (setting "picture.AVATAR_MAX_FILE_SIZE" "1048576"))
     'MaxAvatarWidth (string->number (setting "picture.AVATAR_MAX_WIDTH" "4096")) 'MaxAvatarHeight (string->number (setting "picture.AVATAR_MAX_HEIGHT" "4096")) 'ValidSiteURLSchemes (site-schemes) 'ValidSiteURLPattern (string-append "(" (joined (site-schemes) "|") ")://.+"))
@@ -382,19 +391,21 @@
          (long (lambda (field key size mark) (and (longer? (of field) size) [(string-append (tr-text key) (tr-text "form.max_size_error" (number->string size))) mark])))
          (bad (or (let (w (name-fault f "name")) (and w [w 'Err_Name])) (long "full_name" "form.FullName" 100 'Err_FullName) (long "email" "form.Email" 255 'Err_Email) (long "description" "form.Description" 255 'Err_Description)
                   (and (not (string=? site "")) (not (site? site)) [(string-append (tr-text "form.Website") (tr-text "form.url_error" "Url")) 'Err_Website]) (long "website" "form.Website" 255 'Err_Website) (long "location" "form.Location" 50 'Err_Location)
-                  (and (not (string=? email "")) (not (pregexp-match address email)) [(tr-text "form.email_invalid") 'Err_Email]) (and (not (memv seen '(0 1 2))) ["This visibility isn't one there is." 'Err_Visibility]))))
+                  (and (not (string=? email "")) (not (rx-find address email)) [(tr-text "form.email_invalid") 'Err_Email]) (and (not (memv seen '(0 1 2))) ["This visibility isn't one there is." 'Err_Visibility]))))
     (cond
      (bad
       (let (x (hash-ref (rq-data rq) 'Org)) (for-each (lambda (p) (set-field! x (car p) (of (cdr p)))) '((FullName . "full_name") (Email . "email") (Description . "description") (Website . "website") (Location . "location"))))
       (apply wrong! rq bad) (options-page rq o r))
-     ((not (string=? (of "name") (hash-ref r 'name))) (told rq link "error" "Changing the name of an organization isn't possible on this server yet. Nothing was changed."))
+     ((and (not (string=? (of "name") (hash-ref r 'name))) (renamed! r (of "name"))) => (lambda (why) (wrong! rq why 'Err_Name) (options-page rq o r)))
      (else
       (in-transaction
        (lambda ()
          (change-org! r (of "full_name") email (of "description") site (of "location") seen (yes? (of "repo_admin_change_team_access")))
          (when (admin? (ctx-me o)) (run! "UPDATE user SET max_repo_creation = ? WHERE id = ?" (max -1 most) (id-of r)))
          (unless (eqv? seen (or (hash-ref r 'visibility) 0)) (hide-with-owner! (id-of r) seen))))
-      (told rq link "success" (words "org.settings.update_setting_success"))))))
+      (told rq (string-append "/org/" (path-escape (of "name")) "/settings") "success" (words "org.settings.update_setting_success"))))))
+(def (renamed! r name)                      ; => why not, or #f
+  (with-catch (lambda (e) (if (refusal? e) (refusal-words e) (raise e))) (lambda () (try-making (lambda () (rename-account! r name #f) #f) (lambda (kind what) (string-append "Its folder couldn't be moved: " (go-text what)))))))
 (def (repos-page rq o)
   (let ((size (size-of "ui.admin.REPO_PAGING_NUM" "50")) (at (page-number rq)) (sort (order-asked rq "recentupdate")) (total (count-repos o)))
     (let-values (((seen values*) (readable-condition (ctx-me o))))

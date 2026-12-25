@@ -1,7 +1,7 @@
 ;;; issue-write.ss: what changes an issue or pull request in the database, with what follows from it: a comment that
 ;;; tells of it, references, counts, notifications and the feed (models/issues, services/issue, services/feed,
 ;;; services/uinotification). Whoever calls these has checked that the user may, and is in a transaction.
-(import :std/string/misc :std/text/pregexp
+(import (only-in "projects" project-of-issue into-project!) :std/string/misc "../text/patterns"
         "../template/value" "settings" "helpers" "db" "files" "events" "model" "markup" "issues" "issue-view")
 (export #t)
 
@@ -233,7 +233,7 @@
 (def (tell-labels! u repo i) (tell! u repo 'issue i "label_updated"))
 ;; labels: one of this repository or of the organisation that owns it
 (def (label-here repo id) (row "SELECT * FROM label WHERE id = ? AND (repo_id = ? OR (org_id <> 0 AND org_id = ?))" id (id-of repo) (hash-ref repo 'owner_id)))
-(def (scope-of-label l) (and (on? (hash-ref l 'exclusive)) (let (m (pregexp-match "^(.+)/[^/]+$" (text (hash-ref l 'name)))) (and m (cadr m)))))
+(def (scope-of-label l) (and (on? (hash-ref l 'exclusive)) (let (m (rx-find "^(.+)/[^/]+$" (text (hash-ref l 'name)))) (and m (cadr m)))))
 (def (labelled? i l) (and (value "SELECT id FROM issue_label WHERE issue_id = ? AND label_id = ?" (id-of i) (id-of l)) #t))
 (def (attach-label! u repo i l)
   (unless (labelled? i l)
@@ -248,6 +248,9 @@
     (unless (eqv? old id)
       (run! "UPDATE issue SET milestone_id = ? WHERE id = ?" id (id-of i)) (count-milestone! old) (count-milestone! id)
       (add-comment! u repo i 8 'old_milestone_id old 'milestone_id id) (tell! u repo 'issue i (if (> id 0) "milestoned" "demilestoned")))))
+(def (set-project! u repo i p)               ; p: a project's row, or #f: into none. Whoever asks has asked why-not-into
+  (let* ((was (project-of-issue (id-of i))) (old (if was (id-of was) 0)) (new (if p (id-of p) 0)))
+    (unless (eqv? old new) (into-project! (id-of i) p) (add-comment! u repo i 30 'old_project_id old 'project_id new))))
 (def (assignable? repo id) (let (u (user-by-id id)) (and u (eqv? (hash-ref u 'type) 0) (let (mode (mode-of u (id-of repo))) (or (some-unit? mode 2) (can? mode repo 3 1))) #t)))
 (def (toggle-assignee! u repo i id) (tell! u repo 'issue i (if (switch-assignee! u repo i id) "assigned" "unassigned")))
 (def (switch-assignee! u repo i id)         ; => are they now

@@ -1,0 +1,47 @@
+;; VB.net, from Chroma (MIT, Alec Thomas and others)
+(rules "mi" #f
+ ("classname"
+  ("[_\\w][\\w]*" "nc" (pop 1)))
+ ("dim"
+  ("[_\\w][\\w]*" "nv" (pop 1))
+  ("" #f (pop 1)))
+ ("end"
+  ("\\s+" "")
+  ("(Function|Sub|Property|Class|Structure|Enum|Module|Namespace)\\b" "k" (pop 1))
+  ("" #f (pop 1)))
+ ("funcname"
+  ("[_\\w][\\w]*" "nf" (pop 1)))
+ ("namespace"
+  ("[_\\w][\\w]*" "nn")
+  ("\\." "nn")
+  ("" #f (pop 1)))
+ ("root"
+  ("^\\s*<.*?>" "na")
+  ("\\s+" "")
+  ("\\n" "")
+  ("rem\\b.*?\\n" "c")
+  ("'.*?\\n" "c")
+  ("#If\\s.*?\\sThen|#ElseIf\\s.*?\\sThen|#Else|#End\\s+If|#Const|#ExternalSource.*?\\n|#End\\s+ExternalSource|#Region.*?\\n|#End\\s+Region|#ExternalChecksum" "cp")
+  ("[(){}!#,.:]" "p")
+  ("Option\\s+(Strict|Explicit|Compare)\\s+(On|Off|Binary|Text)" "kd")
+  ("(?<!\\.)(NotOverridable|NotInheritable|RemoveHandler|MustOverride|Overridable|MustInherit|Implements|RaiseEvent|AddHandler|ParamArray|WithEvents|DirectCast|Overrides|Overloads|Protected|WriteOnly|Interface|Narrowing|Inherits|Widening|SyncLock|ReadOnly|Operator|Continue|Delegate|Optional|MyClass|Declare|CUShort|Handles|Default|Shadows|TryCast|Finally|Private|Nothing|Partial|CSByte|Select|Option|Return|Friend|Resume|ElseIf|MyBase|Shared|Single|Public|CShort|Static|Global|Catch|CType|Error|CUInt|Using|While|GoSub|False|CDate|Throw|Event|CChar|CULng|CBool|Erase|ByVal|ByRef|Alias|EndIf|CByte|ReDim|Stop|Call|Wend|Next|CLng|Loop|True|CDec|With|Then|GoTo|CObj|CSng|Exit|CStr|Else|Each|Case|CInt|Step|When|CDbl|Set|For|Let|Lib|Try|New|Not|Get|On|To|Do|If|Of|Me)\\b" "k")
+  ("(?<!\\.)End\\b" "k" (push "end"))
+  ("(?<!\\.)(Dim|Const)\\b" "k" (push "dim"))
+  ("(?<!\\.)(Function|Sub|Property)(\\s+)" (groups "k" "") (push "funcname"))
+  ("(?<!\\.)(Class|Structure|Enum)(\\s+)" (groups "k" "") (push "classname"))
+  ("(?<!\\.)(Module|Namespace|Imports)(\\s+)" (groups "k" "") (push "namespace"))
+  ("(?<!\\.)(Boolean|Byte|Char|Date|Decimal|Double|Integer|Long|Object|SByte|Short|Single|String|Variant|UInteger|ULong|UShort)\\b" "kt")
+  ("(?<!\\.)(AddressOf|And|AndAlso|As|GetType|In|Is|IsNot|Like|Mod|Or|OrElse|TypeOf|Xor)\\b" "ow")
+  ("&=|[*]=|/=|\\\\=|\\^=|\\+=|-=|<<=|>>=|<<|>>|:=|<=|>=|<>|[-&*/\\\\^+=<>\\[\\]]" "o")
+  ("\"" "s" (push "string"))
+  ("_\\n" "")
+  ("[_\\w][\\w]*" "n")
+  ("#.*?#" "ld")
+  ("(\\d+\\.\\d*|\\d*\\.\\d+)(F[+-]?[0-9]+)?" "mf")
+  ("\\d+([SILDFR]|US|UI|UL)?" "mi")
+  ("&H[0-9a-f]+([SILDFR]|US|UI|UL)?" "mi")
+  ("&O[0-7]+([SILDFR]|US|UI|UL)?" "mi"))
+ ("string"
+  ("\"\"" "s")
+  ("\"C?" "s" (pop 1))
+  ("[^\"]+" "s")))

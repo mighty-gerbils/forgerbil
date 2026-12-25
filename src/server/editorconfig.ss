@@ -1,6 +1,6 @@
 ;;; editorconfig.ss: what a repository's .editorconfig says of a file (https://editorconfig.org): how wide a tab is shown, and what the
 ;;; editor is told. Patterns become regular expressions of :std/text/rx, which take time linear in the name, whoever wrote them.
-(import :std/string/misc :std/text/pregexp :std/text/rx)
+(import :std/string/misc "../text/patterns" :std/text/rx)
 (export parse-editorconfig editorconfig-for tab-width-of)
 
 (def (exactly c) (string-append "\\x{" (number->string (char->integer c) 16) "}"))
@@ -22,10 +22,10 @@
                  (let* ((inside (substring s (+ i 1) end)) (not? (and (> (string-length inside) 1) (memv (string-ref inside 0) '(#\! #\^)))) (inside (if not? (substring inside 1 (string-length inside)) inside)))
                    (put (string-append (if not? "[^" "[") (apply string-append (map (lambda (c) (if (char=? c #\-) "-" (exactly c))) (string->list inside))) "]") (+ end 1))))))
             ((#\{)
-             (let* ((end (until #\} (+ i 1))) (inside (and end (substring s (+ i 1) end))) (m (and inside (pregexp-match "^([+-]?[0-9]{1,6})\\.\\.([+-]?[0-9]{1,6})$" inside))))
+             (let* ((end (until #\} (+ i 1))) (inside (and end (substring s (+ i 1) end))) (m (and inside (rx-find "^([+-]?[0-9]{1,6})\\.\\.([+-]?[0-9]{1,6})$" inside))))
                (cond (m (let* ((a (string->number (cadr m))) (b (string->number (caddr m))) (low (min a b)) (high (max a b)))
                           (if (> (- high low) 1000) (put "[+-]?[0-9]+" (+ end 1)) ; close enough: nobody numbers files so
-                            (put (string-append "(?:" (joined (let number ((k low)) (if (> k high) [] (cons (pregexp-replace "-" (number->string k) "\\\\-") (number (+ k 1))))) "|") ")") (+ end 1)))))
+                            (put (string-append "(?:" (joined (let number ((k low)) (if (> k high) [] (cons (rx-replace "-" (number->string k) "\\\\-") (number (+ k 1))))) "|") ")") (+ end 1)))))
                      ((and inside (or (string-index inside #\,) (string-index inside #\{))) (put "(?:" (+ i 1) (+ depth 1))) (else (put (exactly c) (+ i 1))))))
             ((#\}) (if (> depth 0) (put ")" (+ i 1) (- depth 1)) (put (exactly c) (+ i 1))))
             ((#\,) (put (if (> depth 0) "|" (exactly c)) (+ i 1)))
@@ -44,9 +44,9 @@
       (let (line (string-trim (car l)))
         (cond
          ((or (string=? line "") (memv (string-ref line 0) '(#\# #\;))) (loop (cdr l) current out))
-         ((pregexp-match "^\\[(.*)\\]$" line) => (lambda (m) (loop (cdr l) [(matcher (cadr m))] (done))))
-         ((pregexp-match "^([^=:]+?)\\s*[=:]\\s*(.*)$" line)
-          => (lambda (m) (loop (cdr l) (and current (cons (car current) (cons (cons (string-downcase (cadr m)) (string-downcase (pregexp-replace "\\s[#;].*$" (caddr m) ""))) (cdr current)))) out)))
+         ((rx-find "^\\[(.*)\\]$" line) => (lambda (m) (loop (cdr l) [(matcher (cadr m))] (done))))
+         ((rx-find "^([^=:]+?)\\s*[=:]\\s*(.*)$" line)
+          => (lambda (m) (loop (cdr l) (and current (cons (car current) (cons (cons (string-downcase (cadr m)) (string-downcase (rx-replace "\\s[#;].*$" (caddr m) ""))) (cdr current)))) out)))
          (else (loop (cdr l) current out)))))))
 ;; what counts for a file: ((key . value) …), the last that fits first
 (def (editorconfig-for sections name)
@@ -54,5 +54,5 @@
          (of (lambda (k) (let (p (assoc k all)) (and p (not (string=? (cdr p) "unset")) (cdr p))))) (style (of "indent_style")) (width (of "tab_width")) (size (or (of "indent_size") (and (equal? style "tab") "tab")))
          (width (or (whole width) (whole size))) (size (if (and (equal? size "tab") width) (number->string width) size)) (keep (lambda (k v) (if v [(cons k v)] []))))
     (append (keep "charset" (of "charset")) (keep "indent_style" style) (keep "indent_size" size) (keep "tab_width" width) (keep "end_of_line" (of "end_of_line")))))
-(def (whole s) (and s (pregexp-match "^[0-9]{1,4}$" s) (string->number s)))
+(def (whole s) (and s (rx-find "^[0-9]{1,4}$" s) (string->number s)))
 (def (tab-width-of settings) (let (p (assoc "tab_width" settings)) (and p (cdr p))))

@@ -1,7 +1,7 @@
 ;;; issue-forms.ss: the forms and buttons of issues and pull requests, labels and milestones (routers/web/repo/issue*.go,
 ;;; milestone.go). A handler checks who asks, then changes everything in one transaction.
-(import :std/net/http/server :std/string/misc :std/text/pregexp :std/encoding/json
-        "../template/value" "../template/render" "settings" "locale" "helpers" "db" "files" "events" "model" "git" "web" "repo" "markup" "issues" "issue-view" "issue-write")
+(import (only-in "projects" project-by-id why-not-into project-object project-link) :std/net/http/server :std/string/misc "../text/patterns" :std/encoding/json
+        "../template/value" "../template/render" "settings" "locale" "helpers" "db" (only-in "quota" quota-on? enough-room-at! form-takes) "files" "events" "model" "git" "web" "repo" "markup" "issues" "issue-view" "issue-write" "templates")
 (export #t)
 
 ;;; Answers of the kind the pages' scripts expect
@@ -13,7 +13,7 @@
 (def (forbidden) (plain 403 "Forbidden\n"))
 (def (fragment rq name data) (utf8->string (render-bytes templates name data (new-object 'TemplateContext 'Locale locale 'AvatarUtils avatar-utils 'Data (rq-data rq)))))
 (def (html-answer s) (make-answer 200 '(("Content-Type" . "text/html; charset=utf-8") ("X-Content-Type-Options" . "nosniff")) (string->utf8 s)))
-(def (whole s (otherwise 0)) (if (pregexp-match "^-?[0-9]{1,15}$" s) (string->number s) otherwise))
+(def (whole s (otherwise 0)) (if (rx-find "^-?[0-9]{1,15}$" s) (string->number s) otherwise))
 (def (yes? s) (and (member s '("1" "t" "T" "true" "TRUE" "True" "on")) #t))
 (def (longer? s most) (> (string-length s) most))
 (def (blank-text? s) (string=? (string-trim s) ""))
@@ -79,7 +79,7 @@
 
 (define-action! "deadline"
   (lambda (rq u repo o mode directory i form rest)
-    (let* ((given (assoc "due_date" form)) (s (and given (string? (cdr given)) (cdr given))) (m (and s (pregexp-match "^(\\d{4}-\\d{2}-\\d{2})T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$" s))) (at (if m (let (at (day-seconds (cadr m))) (and at (+ at 86399))) 0)))
+    (let* ((given (assoc "due_date" form)) (s (and given (string? (cdr given)) (cdr given))) (m (and s (rx-find "^(\\d{4}-\\d{2}-\\d{2})T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$" s))) (at (if m (let (at (day-seconds (cadr m))) (and at (+ at 86399))) 0)))
       (cond ((not (write? mode repo i)) (forbidden)) ((or (not at) (and s (not (string=? s "")) (not m))) (plain 422 "This is not a date.\n"))
             (else (set-deadline! u repo i at) (json-answer 201 (go-map 'due_date (if m (string-append (cadr m) "T23:59:59Z") "0001-01-01T00:00:00Z"))))))))
 
@@ -168,6 +168,11 @@
               (set-field! issue 'Comments (if c [(comment-object c issue rq repo owner (reference-names repo u directory))] []))
               (put! rq 'Issue issue 'HasIssuesOrPullsWritePermission #t 'ShouldShowCommentType (hidden-types u) 'IsHTMX #t) (when (> id 0) (put! rq 'OpenMilestones #t))
               (html-answer (fragment rq "htmx/milestone_sidebar" (rq-data rq))))))))))
+(def (not-into why rq) (if (eq? why 'gone) (not-found rq) (forbidden)))
+(define-batch! "projects"
+  (lambda (rq u repo o mode directory issues form)
+    (let* ((id (whole (form-value form "id"))) (p (project-by-id id)) (why (and (not (zero? id)) (why-not-into u repo mode p))))
+      (if why (not-into why rq) (begin (for-each (lambda (i) (set-project! u repo i p)) issues) (fine))))))
 (define-batch! "assignee"
   (lambda (rq u repo o mode directory issues form)
     (let ((id (whole (form-value form "id"))) (assignees (lambda (i) (map (cut hash-ref <> 'assignee_id) (rows "SELECT assignee_id FROM issue_assignees WHERE issue_id = ?" (id-of i))))))
@@ -177,7 +182,7 @@
 ;;; A comment: POST /comments/ID
 
 (def (comment-form rq u repo o mode directory rest form)
-  (let* ((c (and (pregexp-match "^[1-9][0-9]{0,14}$" (car rest)) (row "SELECT * FROM comment WHERE id = ?" (string->number (car rest))))) (i (and c (issue-by-id (hash-ref c 'issue_id)))) (mine? (and c (eqv? (id-of u) (hash-ref c 'poster_id)))))
+  (let* ((c (and (rx-find "^[1-9][0-9]{0,14}$" (car rest)) (row "SELECT * FROM comment WHERE id = ?" (string->number (car rest))))) (i (and c (issue-by-id (hash-ref c 'issue_id)))) (mine? (and c (eqv? (id-of u) (hash-ref c 'poster_id)))))
     (cond
      ((not (and i (eqv? (hash-ref i 'repo_id) (id-of repo)) (can? mode repo (if (pull? i) 3 2) 1) (or mine? (not (pending-comment? c))))) (not-found rq))
      ((and (pair? (cdr rest)) (string=? (cadr rest) "reactions")) (if (memv (hash-ref c 'type) '(0 21 22)) (reaction-answer rq u i (id-of c) form (cddr rest) (string-append (repo-link repo) "/comments/" (number->string (id-of c)))) (make-answer 204 [] (u8vector))))
@@ -197,29 +202,49 @@
     (let (chosen (map whole (string-split (form-value form "label_ids") #\,)))
       (label-pickers! rq repo chosen) (team-mentions! rq repo)
       (put! rq 'label_ids (form-value form "label_ids") 'OpenMilestones (milestones repo #f) 'ClosedMilestones (milestones repo #t) 'Assignees (repo-assignees repo u)
-        'OpenProjects (repo-projects repo #f) 'ClosedProjects (repo-projects repo #t) 'Branches (branch-names refs (text (hash-ref repo 'default_branch))) 'CanCreateIssueDependencies #t))))
+        'OpenProjects (projects-shown u repo mode #f) 'ClosedProjects (projects-shown u repo mode #t) 'OwnerHasProjects (owner-has-projects? u repo) 'IsOwnerProjectsEnabled #t 'Branches (branch-names refs (text (hash-ref repo 'default_branch))) 'CanCreateIssueDependencies #t))))
 (define-issue-page! "new"
   (lambda (rq repo o mode directory refs pull? rest)
-    (let ((u (rq-user rq)) (m (row "SELECT id FROM milestone WHERE id = ? AND repo_id = ?" (int-of rq "milestone") (id-of repo))))
+    (let ((u (rq-user rq)) (m (row "SELECT id FROM milestone WHERE id = ? AND repo_id = ?" (int-of rq "milestone") (id-of repo))) (p (and (can? mode repo 2 2) (project-by-id (int-of rq "project")))))
       (cond
        ((or pull? (on? (hash-ref repo 'is_archived))) (not-found rq))
        ((not u) (sign-in-first rq))
-       ((equal? rest '("choose")) (redirect (string-append (repo-link repo) "/issues/new")))
+       ((and p (why-not-into u repo mode p)) => (cut not-into <> rq))
+       ((equal? rest '("choose"))
+        (let-values (((l bad) (templates-of repo)) ((config) (template-config repo)))
+          (if (not (template-choices? repo)) (redirect (string-append (repo-link repo) "/issues/new?" (raw-query rq)))
+            (begin
+              (when (pair? bad) (put! rq 'Flash (flash 'WarningMsg (template-problems bad))))
+              (put! rq 'Title (tr-text "repo.issues.new") 'PageIsIssueList #t 'IssueTemplates l 'IssueConfig (car config) 'IssueConfigError (or (cdr config) (void)) 'milestone (int-of rq "milestone") 'project (int-of rq "project"))
+              (page rq 200 "repo/issue/choose")))))
        ((pair? rest) (not-found rq))
        (else
-        (put! rq 'Title (tr-text "repo.issues.new") 'PageIsIssueList #t 'NewIssueChooseTemplate #f 'PullRequestWorkInProgressPrefixes (map string-trim (string-split (setting "repository.pull-request.WORK_IN_PROGRESS_PREFIXES" "WIP:,[WIP]") #\,)) 'TitleQuery (query rq "title") 'BodyQuery (query rq "body")
-          'IsProjectsEnabled (can? mode repo 8 1) 'IsOwnerProjectsEnabled #t 'HasIssuesOrPullsWritePermission (can? mode repo 2 2) 'Tags (map (cut hash-ref <> 'tag_name) (rows "SELECT tag_name FROM release WHERE repo_id = ? AND sha1 <> '' ORDER BY created_unix DESC, id DESC" (id-of repo))))
+        (put! rq 'Title (tr-text "repo.issues.new") 'PageIsIssueList #t 'NewIssueChooseTemplate (template-choices? repo) 'PullRequestWorkInProgressPrefixes (map string-trim (string-split (setting "repository.pull-request.WORK_IN_PROGRESS_PREFIXES" "WIP:,[WIP]") #\,)) 'TitleQuery (query rq "title") 'BodyQuery (query rq "body")
+          'IsProjectsEnabled (can? mode repo 8 1) 'HasIssuesOrPullsWritePermission (can? mode repo 2 2) 'Tags (map (cut hash-ref <> 'tag_name) (rows "SELECT tag_name FROM release WHERE repo_id = ? AND sha1 <> '' ORDER BY created_unix DESC, id DESC" (id-of repo))))
+        (when p (put! rq 'project_id (id-of p) 'Project (project-object p) 'redirect_after_creation "project"))
         (when m (put! rq 'milestone_id (id-of m) 'Milestone (milestone-object (row "SELECT * FROM milestone WHERE id = ?" (id-of m)) (repo-link repo))))
         (upload-context! rq (repo-link repo)) (choices! rq u repo o mode directory refs #f [])
-        (page rq 200 "repo/issue/new"))))))
+        (if (and (not (with-template! rq repo issue-places 'IssueTemplate)) (not (field (car (template-config repo)) 'BlankIssuesEnabled [])) (template-choices? repo)) (redirect (string-append (repo-link repo) "/issues/new/choose?" (raw-query rq)))
+          (page rq 200 "repo/issue/new")))))))
+(def (raw-query rq) (using (req (rq-raw rq) : Request) (or req.url.query "")))
+;; what the repository gives as a start, put into the page; => was there one?
+(def (with-template! rq repo places key)
+  (let*-values (((every) (append (repo-labels repo) (org-labels repo))) ((l others) (if (eq? key 'IssueTemplate) (templates-of repo) (values [] [])))
+                ((found bad) (use-template! rq repo places key (map (lambda (l) (cons (field l 'ID []) (go-text (field l 'Name [])))) every) (lambda (id) (query rq (string-append "field:" id))))))
+    (when found (label-pickers! rq repo (map whole (string-split (go-text (data rq 'label_ids)) #\,))))
+    (let (bad (append others (filter (lambda (p) (not (assoc (car p) others))) bad))) (when (pair? bad) (put! rq 'Flash (flash 'WarningMsg (template-problems bad)))))
+    found))
+;; the text of what is opened: filled in by a form of the repository's, or as it was written
+(def (written-text repo form)
+  (let* ((file (form-value form "template-file")) (t (and (not (string=? file "")) (let-values (((t bad) (template-here repo [file]))) t)))) (if t (form->markdown t (cut form-value form <>)) (form-value form "content"))))
 (def (new-issue-form rq u repo o mode directory form)
-  (let* ((title (form-value form "title")) (write? (can? mode repo 2 2)) (chosen (lambda (name) (if write? (filter (lambda (n) (> n 0)) (map whole (string-split (form-value form name) #\,))) []))) (assignees (append (chosen "assignee_ids") (chosen "assignee_id"))) (milestone (if write? (whole (form-value form "milestone_id")) 0)))
+  (let* ((title (form-value form "title")) (write? (can? mode repo 2 2)) (chosen (lambda (name) (if write? (filter (lambda (n) (> n 0)) (map whole (string-split (form-value form name) #\,))) []))) (assignees (append (chosen "assignee_ids") (chosen "assignee_id"))) (milestone (if write? (whole (form-value form "milestone_id")) 0)) (project-id (if write? (whole (form-value form "project_id")) 0)) (project (project-by-id project-id)))
     (cond
      ((not (can? mode repo 2 1)) (not-found rq)) ((blank-text? title) (json-error "repo.issues.new.title_empty")) ((longer? title 255) (json-answer 400 (go-map 'errorMessage (string-append "form.Title" (tr-text "form.max_size_error" "255")) 'renderFormat "text")))
      ((not (andmap (cut assignable? repo <>) assignees)) (plain 400 "This user can't be assigned.\n")) ((blocked? u (hash-ref repo 'owner_id)) (json-error "repo.issues.blocked_by_user"))
-     ((> (whole (form-value form "project_id")) 0) (plain 501 "Projects are not ported yet.\n"))
-     (else (let (i (new-issue! u repo title (form-value form "content") milestone (chosen "label_ids") assignees (let (ref (form-value form "ref")) (if (and write? (pregexp-match "^refs/(?:heads|tags)/[^\\s]{1,200}$" ref)) ref "")) files: (sent-files form)))
-             (announce-issue! u repo i) (go-to (link-to-issue repo i)))))))
+     ((and (> project-id 0) (why-not-into u repo mode project)) => (cut not-into <> rq))
+     (else (let (i (new-issue! u repo title (written-text repo form) milestone (chosen "label_ids") assignees (let (ref (form-value form "ref")) (if (and write? (rx-find "^refs/(?:heads|tags)/[^\\s]{1,200}$" ref)) ref "")) files: (sent-files form)))
+             (announce-issue! u repo i) (when project (set-project! u repo i project)) (go-to (if (and project (string=? (form-value form "redirect_after_creation") "project")) (project-link project) (link-to-issue repo i))))))))
 
 ;;; Where a form goes
 
@@ -234,8 +259,9 @@
     (lambda (owner repo mode)
       (let ((u (rq-user rq)) (handler (and (pair? rest) (or (hash-get forms (car rest)) (hash-get raw-forms (joined rest "/"))))))
         (cond
-         ((not handler) (not-found rq)) ((not u) (redirect "/user/login")) ((and (on? (hash-ref repo 'is_archived)) (not (member (car rest) '("settings" "action")))) (not-found rq)) ; those two look at it themselves
-         ((hash-get raw-forms (joined rest "/")) => (lambda (handler) (handler rq u repo mode)))
+         ((not handler) (not-found rq)) ((not u) (redirect "/user/login")) ((and (or (on? (hash-ref repo 'is_archived)) (eqv? 1 (hash-ref repo 'status))) (not (member (car rest) '("settings" "action")))) (not-found rq)) ; those two look at it themselves
+         ((begin (when (quota-on?) (let (what (form-takes rest)) (when (and what (or (member (car rest) '("issues" "pulls")) (at-least? mode 2))) (enough-room-at! repo what)))) (hash-get raw-forms (joined rest "/")))
+          => (lambda (handler) (handler rq u repo mode)))
          (else
           (let ((form (form rq)) (o (assign-repo! rq owner repo mode)))
             (put! rq 'repo-row repo)
@@ -253,11 +279,11 @@
      ((equal? rest '("attachments" "remove")) ((hash-get singles "attachments/remove") rq u repo o mode directory form))
      ((and (null? (cdr rest)) (hash-get batches (car rest)))
       => (lambda (handler) (let (issues (named-issues repo mode form)) (if (and issues (writable? mode repo issues)) (in-transaction (lambda () (handler rq u repo o mode directory issues form))) (not-found rq)))))
-     ((and (pair? (cdr rest)) (pregexp-match "^[1-9][0-9]{0,14}$" (car rest)) (hash-get actions (cadr rest)))
+     ((and (pair? (cdr rest)) (rx-find "^[1-9][0-9]{0,14}$" (car rest)) (hash-get actions (cadr rest)))
       => (lambda (handler)
            (let (i (issue-row repo (string->number (car rest))))
              (if (and i (can? mode repo (if (pull? i) 3 2) 1)) (in-transaction (lambda () (handler rq u repo o mode directory i form (cddr rest)))) (not-found rq)))))
-     ((and at-pulls? (pair? (cdr rest)) (pregexp-match "^[1-9][0-9]{0,14}$" (car rest)) (hash-get long-actions (cadr rest)))
+     ((and at-pulls? (pair? (cdr rest)) (rx-find "^[1-9][0-9]{0,14}$" (car rest)) (hash-get long-actions (cadr rest)))
       => (lambda (handler)
            (let (i (issue-row repo (string->number (car rest))))
              (if (and i (pull? i) (can? mode repo 3 1)) (begin (when (cdr handler) (read-by! (id-of u) i)) ((car handler) rq u repo o mode directory i form (cddr rest))) (not-found rq)))))
@@ -268,7 +294,7 @@
 (define-form! "markup"                      ; the Preview tab
   (lambda (rq u repo o mode directory rest form)
     (let ((s (form-value form "text")) (mode (form-value form "mode")))
-      (cond ((pair? rest) (not-found rq)) ((member mode '("comment" "gfm" "markdown" "")) (html-answer (go-text (marked s rq (and (string=? mode "comment") (reference-names repo u directory)))))) ((not (string=? mode "file")) (plain 422 (string-append "Unknown mode: " mode "\n"))) ((string=? s "") (html-answer ""))
+      (cond ((pair? rest) (not-found rq)) ((member mode '("comment" "gfm" "markdown" "")) (html-answer (go-text (let (names (and (string=? mode "comment") (reference-names repo u directory))) (or (and (yes? (form-value form "wiki")) (markdown->html s (make-links (repo-link repo) 'wiki "" #f) names comment?: (string=? mode "comment"))) (marked s rq names (string=? mode "comment"))))))) ((not (string=? mode "file")) (plain 422 (string-append "Unknown mode: " mode "\n"))) ((string=? s "") (html-answer ""))
             ((not (string=? (markup-type (form-value form "file_path")) "markdown")) (plain 422 (string-append "Unsupported render extension: " (form-value form "file_path") "\n")))
             (else (html-answer (go-text (let* ((path (form-value form "file_path")) (cut (string-rindex path #\/))) (or (markdown->html s (make-links (repo-link repo) (form-value form "branch_path") (if cut (substring path 0 cut) "") #t) (reference-names repo u directory)) (html-text s))))))))))
 

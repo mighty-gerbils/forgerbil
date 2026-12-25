@@ -1,0 +1,33 @@
+;; QML, from Chroma (MIT, Alec Thomas and others)
+(rules "ms" #f
+ ("badregex"
+  ("\\n" "" (pop 1)))
+ ("commentsandwhitespace"
+  ("\\s+" "")
+  ("<!--" "c")
+  ("//.*?\\n" "c1")
+  ("/\\*.*?\\*/" "cm"))
+ ("root"
+  ("^(?=\\s|/|<!--)" "" (push "slashstartsregex"))
+  ("" #f (include "commentsandwhitespace"))
+  ("\\+\\+|--|~|&&|\\?|:|\\|\\||\\\\(?=\\n)|(<<|>>>?|==?|!=?|[-<>+*%&|^/])=?" "o" (push "slashstartsregex"))
+  ("[{(\\[;,]" "p" (push "slashstartsregex"))
+  ("[})\\].]" "p")
+  ("\\bid\\s*:\\s*[A-Za-z][\\w.]*" "kd" (push "slashstartsregex"))
+  ("\\b[A-Za-z][\\w.]*\\s*:" "k" (push "slashstartsregex"))
+  ("(for|in|while|do|break|return|continue|switch|case|default|if|else|throw|try|catch|finally|new|delete|typeof|instanceof|void|this)\\b" "k" (push "slashstartsregex"))
+  ("(var|let|with|function)\\b" "kd" (push "slashstartsregex"))
+  ("(abstract|boolean|byte|char|class|const|debugger|double|enum|export|extends|final|float|goto|implements|import|int|interface|long|native|package|private|protected|public|short|static|super|synchronized|throws|transient|volatile)\\b" "kr")
+  ("(true|false|null|NaN|Infinity|undefined)\\b" "kc")
+  ("(Array|Boolean|Date|Error|Function|Math|netscape|Number|Object|Packages|RegExp|String|sun|decodeURI|decodeURIComponent|encodeURI|encodeURIComponent|Error|eval|isFinite|isNaN|parseFloat|parseInt|document|this|window)\\b" "nb")
+  ("[$a-zA-Z_]\\w*" "nx")
+  ("[0-9][0-9]*\\.[0-9]+([eE][0-9]+)?[fd]?" "mf")
+  ("0x[0-9a-fA-F]+" "mh")
+  ("[0-9]+" "mi")
+  ("\"(\\\\\\\\|\\\\\"|[^\"])*\"" "s2")
+  ("'(\\\\\\\\|\\\\'|[^'])*'" "s1"))
+ ("slashstartsregex"
+  ("" #f (include "commentsandwhitespace"))
+  ("/(\\\\.|[^[/\\\\\\n]|\\[(\\\\.|[^\\]\\\\\\n])*])+/([gim]+\\b|\\B)" "sr" (pop 1))
+  ("(?=/)" "" (push "#pop" "badregex"))
+  ("" #f (pop 1))))

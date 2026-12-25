@@ -1,7 +1,7 @@
 ;;; own-pages.ss: what is somebody's own over all repositories: /issues, /pulls, /milestones, the same for an organisation and its teams
 ;;; (/org/<name>/issues[/<team>] …), and /notifications (routers/web/user/home.go, notification.go). Whose repositories count is said by
 ;;; `own-repos`, which of them somebody may read issues or pull requests in by `may-read-in`: a **security boundary**, every list here asks it.
-(import :std/string/misc :std/text/pregexp
+(import :std/string/misc "../text/patterns"
         (only-in "repo" pull-statuses!) "../template/value" "settings" "locale" "helpers" "db" "model" "web" "page" "issues" "activity" "org-pages"
         (only-in "issue-write" id-of) (only-in "issue-forms" sign-in-first json-answer yes?) (only-in "issue-view" comment-link) (only-in "repo" reference-names) "markup")
 (export overview-page org-overview notifications-page notifications-form may-read-in)
@@ -36,7 +36,7 @@
     (pull-statuses! rq issues)
     (put! rq 'Issues issues 'IssueRefEndNames (by-ref issues short-ref) 'IssueRefURLs (by-ref issues (cut ref-url "" <>))
       'ApprovalCounts (make-func (lambda (id kind) (let (r (find (lambda (r) (and (eqv? (hash-ref r 'issue_id) id) (eqv? (hash-ref r 'type) (cond ((equal? kind "reject") 3) ((equal? kind "waiting") 4) (else 1))))) counts)) (if r (hash-ref r 'n) 0)))))))
-(def (label-numbers s) (let (parts (string-split s #\,)) (let (l (if (and (not (string=? s "")) (andmap (lambda (p) (pregexp-match "^-?[0-9]{1,15}$" p)) parts)) (map string->number parts) [])) (if (memv 0 l) [0] l))))
+(def (label-numbers s) (let (parts (string-split s #\,)) (let (l (if (and (not (string=? s "")) (andmap (lambda (p) (rx-find "^-?[0-9]{1,15}$" p)) parts)) (map string->number parts) [])) (if (memv 0 l) [0] l))))
 (def (parameters . l) (let loop ((l l) (out [])) (if (null? l) (joined (reverse out) "&") (loop (cddr l) (cons (string-append (car l) "=" (query-escape (go-text (cadr l)))) out)))))
 
 ;;; /issues, /pulls, /milestones: kind is one of these words; org, team: rows or #f; the page's data about them is there already
@@ -82,7 +82,7 @@
   (if (not (setting-on? "service.SHOW_MILESTONES_DASHBOARD_PAGE" #t)) (make-answer 403 '(("Content-Type" . "text/plain; charset=utf-8")) (string->utf8 "Forbidden\n"))
     (let* ((all (every-of [["repository.num_milestones > 0"] (either (own-repos u org team 2) (own-repos u org team 3))])) (repos (apply rows (string-append "SELECT * FROM repository WHERE " (car all)) (cdr all)))
            (full (lambda (r) (string-append (text (hash-ref r 'owner_name)) "/" (hash-ref r 'name)))) (repos (list-sort (lambda (a b) (string<? (full a) (full b))) repos)) (ids (map id-of repos)) (asked (query rq "repos"))
-           (wanted (if (pregexp-match "^\\[[0-9]+(,[0-9]+)*,?\\]$" asked) (filter (lambda (n) (and n (> n 0))) (map string->number (string-split (substring asked 1 (- (string-length asked) 1)) #\,))) [])) (chosen (if (null? wanted) ids (filter (cut memv <> ids) wanted)))
+           (wanted (if (rx-find "^\\[[0-9]+(,[0-9]+)*,?\\]$" asked) (filter (lambda (n) (and n (> n 0))) (map string->number (string-split (substring asked 1 (- (string-length asked) 1)) #\,))) [])) (chosen (if (null? wanted) ids (filter (cut memv <> ids) wanted)))
            (closed? (string=? (query rq "state") "closed")) (sort (query rq "sort")) (keyword (string-trim (query rq "q"))) (named (if (string=? keyword "") ["1 = 1"] ["name LIKE ? ESCAPE '\\'" (like keyword)]))
            (among (lambda (l) (if (null? l) ["1 = 0"] (cons (string-append "repo_id IN " (places l)) l)))) (number (lambda (l closed?) (let (c (every-of [(among l) named ["is_closed = ?" (if closed? 1 0)]])) (apply value (string-append "SELECT count(*) FROM milestone WHERE " (car c)) (cdr c)))))
            (open (number chosen #f)) (closed (number chosen #t)) (size (size-of "ui.ISSUE_PAGING_NUM" "20")) (at (page-number rq)) (c (every-of [(among chosen) named ["is_closed = ?" (if closed? 1 0)]])) (order (assoc sort milestone-orders)) (state (if closed? "closed" "open")) (objects (make-hash-table))
@@ -94,7 +94,7 @@
         'SortType sort 'Keyword keyword 'RepoIDs chosen 'IsShowClosed closed? 'Page (pagination (if closed? closed open) size at 5 (parameters "q" keyword "repos" listed "sort" sort "state" state))
         'Milestones (map (lambda (m)
                            (let* ((p (hash-ref objects (hash-ref m 'repo_id))) (o (milestone-object m (repo-link (car p)))))
-                             (set-field! o 'Repo (cdr p)) (set-field! o 'RenderedContent (let (s (text (hash-ref m 'content))) (if (string=? (string-trim s) "") (html "") (or (markdown->html s (make-links (repo-link (car p)) "" "" #f) (reference-names (car p) u (repo-path (car p)))) (html-text s)))))
+                             (set-field! o 'Repo (cdr p)) (set-field! o 'RenderedContent (let (s (text (hash-ref m 'content))) (if (string=? (string-trim s) "") (html "") (or (markdown->html s (make-links (repo-link (car p)) "" "" #f) (reference-names (car p) u (repo-path (car p))) comment?: #t) (html-text s)))))
                              (set-field! o 'TotalTrackedTime (count-of (value "SELECT sum(time) FROM tracked_time WHERE deleted = FALSE AND issue_id IN (SELECT id FROM issue WHERE milestone_id = ?)" (id-of m)))) o)) found))
       (page rq 200 "user/dashboard/milestones"))))
 
@@ -112,7 +112,7 @@
          (comment (and i (value "SELECT id FROM comment WHERE id = ? AND issue_id = ?" (count-of (of 'comment_id)) (id-of i)))) (link (cond ((not issue) (repo-link r)) (comment (comment-link (field issue 'Link []) comment)) (else (field issue 'Link [])))))
     (new-object 'Notification 'ID (of 'id) 'Status (of 'status) 'Issue (or issue (void)) 'Repository o 'UpdatedUnix (of 'updated_unix) 'Link (lambda _ link))))
 (def (notifications rq asked)               ; asked: what is sent, by name => an answer where it leads elsewhere, else #f
-  (let* ((u (rq-user rq)) (q (string-trim (asked "q"))) (status (if (string=? q "read") 2 1)) (whole (lambda (s) (if (pregexp-match "^[0-9]{1,6}$" s) (string->number s) 0))) (size (let (n (whole (asked "perPage"))) (if (< n 1) 20 (min n 100)))) (at (max 1 (whole (asked "page")))) (mine (told-of u))
+  (let* ((u (rq-user rq)) (q (string-trim (asked "q"))) (status (if (string=? q "read") 2 1)) (whole (lambda (s) (if (rx-find "^[0-9]{1,6}$" s) (string->number s) 0))) (size (let (n (whole (asked "perPage"))) (if (< n 1) 20 (min n 100)))) (at (max 1 (whole (asked "page")))) (mine (told-of u))
          (total (count-told (every-of [mine ["notification.status = ?" status]]))) (pages (max 1 (quotient (+ total size -1) size))) (c (every-of [mine ["notification.status IN (?, 3)" status]])))
     (if (> at pages) (redirect (string-append "/notifications?q=" (query-escape (asked "q")) "&page=" (number->string pages)))
       (begin
@@ -136,7 +136,7 @@
      ((not u) (sign-in-first rq))
      ((equal? rest '("purge")) (run! "UPDATE notification SET status = 2, updated_unix = ? WHERE user_id = ? AND status = 1" (current-seconds) (id-of u)) (redirect "/notifications"))
      ((equal? rest '("status"))
-      (let* ((f (form rq)) (of (cut form-value f <>)) (status (assoc (of "status") '(("unread" . 1) ("read" . 2) ("pinned" . 3)))) (id (of "notification_id")) (id (and (pregexp-match "^[0-9]{1,15}$" id) (string->number id))))
+      (let* ((f (form rq)) (of (cut form-value f <>)) (status (assoc (of "status") '(("unread" . 1) ("read" . 2) ("pinned" . 3)))) (id (of "notification_id")) (id (and (rx-find "^[0-9]{1,15}$" id) (string->number id))))
         (cond
          ((not status) (make-answer 400 '(("Content-Type" . "text/plain; charset=utf-8")) (string->utf8 "Invalid notification status\n")))
          ((not (and id (value "SELECT id FROM notification WHERE id = ? AND user_id = ?" id (id-of u)))) (not-found rq))

@@ -1,0 +1,27 @@
+;; PostScript, from Chroma (MIT, Alec Thomas and others)
+(rules "m" #f
+ ("escape"
+  ("[0-8]{3}|n|r|t|b|f|\\\\|\\(|\\)" "se" (pop 1))
+  ("" #f (pop 1)))
+ ("root"
+  ("^%!.+\\n" "cp")
+  ("%%.*\\n" "cs")
+  ("(^%.*\\n){2,}" "cm")
+  ("%.*\\n" "c1")
+  ("\\(" "s" (push "stringliteral"))
+  ("[{}<>\\[\\]]" "p")
+  ("<[0-9A-Fa-f]+>(?=[()<>\\[\\]{}/%\\s])" "mh")
+  ("[0-9]+\\#(\\-|\\+)?([0-9]+\\.?|[0-9]*\\.[0-9]+|[0-9]+\\.[0-9]*)((e|E)[0-9]+)?(?=[()<>\\[\\]{}/%\\s])" "mo")
+  ("(\\-|\\+)?([0-9]+\\.?|[0-9]*\\.[0-9]+|[0-9]+\\.[0-9]*)((e|E)[0-9]+)?(?=[()<>\\[\\]{}/%\\s])" "mf")
+  ("(\\-|\\+)?[0-9]+(?=[()<>\\[\\]{}/%\\s])" "mi")
+  ("\\/[^()<>\\[\\]{}/%\\s]+(?=[()<>\\[\\]{}/%\\s])" "nv")
+  ("[^()<>\\[\\]{}/%\\s]+(?=[()<>\\[\\]{}/%\\s])" "nf")
+  ("(false|true)(?=[()<>\\[\\]{}/%\\s])" "kc")
+  ("(eq|ne|g[et]|l[et]|and|or|not|if(?:else)?|for(?:all)?)(?=[()<>\\[\\]{}/%\\s])" "kr")
+  ("(dictstackoverflow|undefinedfilename|currentlinewidth|undefinedresult|currentmatrix|defaultmatrix|invertmatrix|concatmatrix|currentpoint|setlinewidth|syntaxerror|idtransform|identmatrix|setrgbcolor|stringwidth|setlinejoin|getinterval|itransform|strokepath|pathforall|rangecheck|setlinecap|dtransform|transform|translate|setmatrix|typecheck|undefined|scalefont|closepath|findfont|showpage|rcurveto|grestore|truncate|pathbbox|charpath|rlineto|rmoveto|ceiling|newpath|setdash|setfont|restore|curveto|setgray|stroke|pstack|matrix|length|lineto|repeat|rotate|moveto|shfill|concat|gsave|aload|scale|array|round|stack|index|begin|print|floor|exch|quit|clip|copy|bind|loop|idiv|fill|show|roll|exit|load|dict|save|arcn|sqrt|exec|rand|atan|end|div|abs|run|def|cvs|exp|cvi|sin|cos|get|dup|mod|put|sub|pop|add|neg|mul|arc|log|ln|gt)(?=[()<>\\[\\]{}/%\\s])" "nb")
+  ("\\s+" ""))
+ ("stringliteral"
+  ("[^()\\\\]+" "s")
+  ("\\\\" "se" (push "escape"))
+  ("\\(" "s" (push))
+  ("\\)" "s" (pop 1))))

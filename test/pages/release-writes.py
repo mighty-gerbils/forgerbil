@@ -18,8 +18,8 @@ def words(body):                             # of a page: what it says went wron
     body = body.replace("form.TagName", "Tag name").replace("form.Title", "Release title")   # Forgejo has no words for these two
     l = re.findall(r'(?s)<div[^>]*flash-message[^>]*>.*?</div>', body) + re.findall(r'<input[^>]*name="(?:tag_name|title|tag_target)"[^>]*>', body)
     return "(a page) " + " | ".join(re.sub(r"\s+", " ", re.sub(r"<(?!input)[^>]*>", "", x)).strip() for x in l)
-def tell(r, body):
-    t = w.norm(body); note = "; ".join(urllib.parse.unquote_plus(urllib.parse.unquote_plus(c.split(";")[0])) for c in r.headers.get_all("Set-Cookie") or [] if c.startswith("flash="))
+def tell(r, body):               # a note: "flash=success%3D…", escaped twice by Forgejo, once here
+    t = w.norm(body); note = "; ".join(urllib.parse.unquote_plus(urllib.parse.unquote(c.split(";")[0]) if "%3D" in c.split(";")[0][:20] else c.split(";")[0]) for c in r.headers.get_all("Set-Cookie") or [] if c.startswith("flash="))
     if r.status >= 300: return r.status, None, r.headers.get("Location"), " " + note if len(note) > 6 else ""   # their words are their own
     return r.status, (r.headers.get("Content-Type") or "").split(";")[0], r.headers.get("Location"), (words(t) if "<!DOCTYPE" in t else plain(t.strip())) + (" " + note if len(note) > 6 else "")
 def sent(who, path, fields=(), meant=None):  # a form; {name} in it is what an upload was called

@@ -1,12 +1,12 @@
 ;;; api-read.ss: what the API can be asked for: the server, users, repositories, code, issues, pull requests.
 ;;; The addresses and scopes are those of routers/api/v1/api.go.
-(import :std/error :std/io (only-in :std/net/http/server Request) :std/string/misc :std/text/pregexp
+(import (only-in "repo" media-file) :std/error :std/io (only-in :std/net/http/server Request) :std/string/misc "../text/patterns"
         "../template/value" "settings" "helpers" "db" "files" "model" "web" "git" "repo" "diff" "issues" "issue-view" "pulls" "commits" "api" "api-objects")
 (export #t)
 
 (def (ok v) (json 200 v))
 (def (listed! c l total) (paged! c total #t) (ok l))
-(def (id-of s) (if (pregexp-match "^[0-9]{1,15}$" s) (string->number s) 0))
+(def (id-of s) (if (rx-find "^[0-9]{1,15}$" s) (string->number s) 0))
 (def (row-id r) (hash-ref r 'id))
 
 ;;; The server
@@ -106,14 +106,14 @@
 (def (directory-of c) (repo-path (call-repo c)))
 (def (empty? c) (on? (hash-ref (call-repo c) 'is_empty)))
 (def (named-commit directory name)          ; => (id . kind), or #f
-  (let (m (pregexp-match "^([^~^]+)((?:[~^][0-9]{0,6}){1,10})$" name))
+  (let (m (rx-find "^([^~^]+)((?:[~^][0-9]{0,6}){1,10})$" name))
     (if (not m) (plainly-named directory name)
       (let* ((from (plainly-named directory (cadr m))) (id (and from (commit-id directory (string-append (car from) (caddr m)))))) (and id (cons id "commit"))))))
 (def (plainly-named directory name)
   (def (at kind ref) (let (id (commit-id directory ref)) (and id (cons id kind))))
   (and (ref-name? name)
        (or (and (object-id? name) (at "commit" name)) (at "tag" (string-append "refs/tags/" name)) (at "branch" (string-append "refs/heads/" name))
-           (and (string=? name "HEAD") (at "commit" "HEAD")) (and (string-prefix? "refs/" name) (at "commit" name)) (and (pregexp-match "^[0-9a-f]{4,64}$" name) (at "commit" name)))))
+           (and (string=? name "HEAD") (at "commit" "HEAD")) (and (string-prefix? "refs/" name) (at "commit" name)) (and (rx-find "^[0-9a-f]{4,64}$" name) (at "commit" name)))))
 (def (home-of c) (text (hash-ref (call-repo c) 'default_branch)))
 
 (define-repo-api! "branches" code 1
@@ -145,8 +145,8 @@
           (commit-pages! c count #t) (ok (map (cut commit-json c (call-repo c) <>) ids)))))))
 (define-repo-api! "git/commits/:" code 1
   (lambda (c sha)
-    (unless (pregexp-match "^[^\\s:?*\\[\\\\]+$" sha) (stop 422 (string-append "no valid ref or sha: " sha)))
-    (let (m (pregexp-match "^(.+)\\.(diff|patch)$" sha))
+    (unless (rx-find "^[^\\s:?*\\[\\\\]+$" sha) (stop 422 (string-append "no valid ref or sha: " sha)))
+    (let (m (rx-find "^(.+)\\.(diff|patch)$" sha))
       (when m (let (found (named-commit (directory-of c) (cadr m))) (unless found (missing-as (cadr m))) (raise (raw-diff (call-rq c) (directory-of c) (car found) (read-commit (directory-of c) (car found)) (caddr m))))))
     (let (found (named-commit (directory-of c) sha)) (unless found (missing-as sha)) (ok (commit-json c (call-repo c) (car found))))))
 
@@ -162,7 +162,7 @@
 (define-repo-api! "contents/*" code 1 contents)
 
 ;; a file as it is; where ?ref= isn't given the path may begin with a branch, a tag or a whole id
-(def raw-by-path
+(def (by-path media?)
   (lambda (c path)
     (when (empty? c) (missing "repository is empty"))
     (let* ((directory (directory-of c)) (ref (string-trim (asked c "ref"))) (refs (all-refs directory)) (names (string-split path #\/))
@@ -170,11 +170,11 @@
            (place (cond ((not (string=? ref "")) (let (found (named-commit directory ref)) (and found (cons (car found) names)))) ((begins "refs/heads/")) ((begins "refs/tags/")) ((object-id? (car names)) (let (id (commit-id directory (car names))) (and id (cons id (cdr names)))))
                         (else (let (id (branch-commit directory (home-of c))) (and id (cons id names)))))) (names (if place (clean-path (cdr place)) (missing))) (e (and (pair? names) (entry-at directory (car place) names))))
       (unless (and e (equal? (entry-type e) "blob")) (missing))
-      (let ((kind (if (equal? (entry-mode e) "120000") "symlink" "file")) (a (raw-file directory e)))
+      (let ((kind (if (equal? (entry-mode e) "120000") "symlink" "file")) (a (if media? (media-file (call-rq c) (row-id (call-repo c)) directory e) (raw-file directory e))))
         (header! c "X-Gitea-Object-Type" kind) (header! c "X-Forgejo-Object-Type" kind) (header! c "Cache-Control" "private, max-age=300") (header! c "Access-Control-Expose-Headers" "Content-Disposition")
         (header! c "Content-Disposition" (named-inline (entry-name e))) a))))
-(define-repo-api! "raw/*" code 1 raw-by-path)
-(define-repo-api! "media/*" code 1 raw-by-path)
+(define-repo-api! "raw/*" code 1 (by-path #f))
+(define-repo-api! "media/*" code 1 (by-path #t))
 (define-repo-api! "languages" code 1
   (lambda (c) (ok (list->vector (apply append (map (lambda (r) [(hash-ref r 'language) (hash-ref r 'size)]) (rows "SELECT language, size FROM language_stat WHERE repo_id = ? ORDER BY size DESC" (row-id (call-repo c)))))))))
 
@@ -195,14 +195,14 @@
 (define-repo-api! "labels/:" talk #f
   (lambda (c id)
     (either-unit! c)
-    (let* ((n (pregexp-match "^-?[0-9]{1,15}$" id)) (l (row (string-append "SELECT * FROM label WHERE repo_id = ? AND " (if n "id" "name") " = ?") (row-id (call-repo c)) (if n (string->number id) id)))) (unless l (missing)) (ok (label-json l (call-repo c))))))
+    (let* ((n (rx-find "^-?[0-9]{1,15}$" id)) (l (row (string-append "SELECT * FROM label WHERE repo_id = ? AND " (if n "id" "name") " = ?") (row-id (call-repo c)) (if n (string->number id) id)))) (unless l (missing)) (ok (label-json l (call-repo c))))))
 (define-repo-api! "milestones" talk #f
   (lambda (c)
     (either-unit! c)
     (let* ((state (asked c "state")) (name (asked c "name")) (found (every-of [["repo_id = ?" (row-id (call-repo c))] (cond ((string=? state "closed") ["is_closed = 1"]) ((string=? state "open") ["is_closed = 0"]) (else #f)) (and (not (string=? name "")) ["lower(name) LIKE ? ESCAPE '\\'" (like (string-downcase name))])])))
       (let-values (((l total) (found-page c "milestone" (car found) (cdr found) "deadline_unix, name"))) (paged! c total #f) (ok (map milestone-json l))))))
 (def (milestone-named c name)
-  (or (and (pregexp-match "^[0-9]{1,15}$" name) (row "SELECT * FROM milestone WHERE repo_id = ? AND id = ?" (row-id (call-repo c)) (string->number name))) (row "SELECT * FROM milestone WHERE repo_id = ? AND name = ?" (row-id (call-repo c)) name)))
+  (or (and (rx-find "^[0-9]{1,15}$" name) (row "SELECT * FROM milestone WHERE repo_id = ? AND id = ?" (row-id (call-repo c)) (string->number name))) (row "SELECT * FROM milestone WHERE repo_id = ? AND name = ?" (row-id (call-repo c)) name)))
 (define-repo-api! "milestones/:" talk #f (lambda (c id) (either-unit! c) (ok (milestone-json (or (milestone-named c id) (missing))))))
 
 ;;; Issues
@@ -267,7 +267,7 @@
       (ok (vector "issues" (room? #f) "pull_requests" (room? #t))))))
 (define-repo-api! "pulls/:" code 3
   (lambda (c index)
-    (let (m (pregexp-match "^([0-9]{1,15})\\.(diff|patch)$" index))
+    (let (m (rx-find "^([0-9]{1,15})\\.(diff|patch)$" index))
       (if m
         (let* ((pr (the-pull c (cadr m))) (directory (directory-of c)) (head (commit-id directory (head-ref pr))) (base (commit-id* directory (text (hash-ref pr 'merge_base)))))
           (unless (and head base) (missing)) ((pull-download) (call-rq c) directory (issue-by-id (hash-ref pr 'issue_id)) (caddr m)))

@@ -3,9 +3,9 @@
 ;;; A SECURITY BOUNDARY: every change of a branch or tag asks here before it happens: pushes by git's pre-receive hook (tools/hooks),
 ;;; merges, files, branches and tags of the pages and the API by themselves. What can't be told is refused.
 ;;; Stricter than Forgejo: who has lost the right to write is no longer let through by a list; a renamed file counts under both names;
-;;; a rule that asks for signed commits takes no commits at all, since signatures can't be checked here yet.
-(import :std/string/misc :std/text/pregexp :std/text/rx :std/encoding/hex :std/encoding/json (only-in :std/crypto/random random-bytes)
-        "../template/value" "glob" "settings" "helpers" "db" "git" "model" (only-in "diff" empty-tree))
+;;; a rule that asks for signed commits takes those only whose signatures are right (signatures.ss); this server signs nothing itself, so no merge and no change by a page.
+(import :std/string/misc "../text/patterns" :std/text/rx :std/encoding/hex :std/encoding/json (only-in :std/crypto/random random-bytes)
+        "../template/value" "glob" "settings" "helpers" "db" (only-in "quota" room-for?) "git" "model" (only-in "signatures" check-commits verdict-verified) (only-in "diff" empty-tree))
 (export #t)
 
 (def (json-items s right?) (let (v (and s (not (string=? s "")) (with-catch false (lambda () (string->json s))))) (if (list? v) (filter right? v) [])))
@@ -37,7 +37,7 @@
 
 ;;; Who
 
-(def (writes-to? u repo) (and u (can? (mode-of u (hash-ref repo 'id)) repo 1 2)))
+(def (writes-to? u repo) (and u (can? (mode-of u (hash-ref repo 'id)) repo (if (wiki? repo) 5 1) 2)))
 (def (listed? u r users teams)              ; users, teams: columns with lists of ids
   (let ((id (hash-ref u 'id)) (teams (ids-in r teams)))
     (or (and (memv id (ids-in r users)) #t)
@@ -75,13 +75,19 @@
 
 ;;; A branch that is to move from old to new: => why it can't, in words, or #f. allowed?: may who moves it push there
 
+(def (unverified directory arguments)       ; => the first new commit without a right signature, or #f
+  (let (ids (string-split (string-trim (apply surely-git directory "rev-list" arguments)) #\newline))
+    (let loop ((l (filter object-id? ids)))
+      (and (pair? l)
+           (let*-values (((some rest) (let cut-off ((l l) (n 0) (out [])) (if (or (null? l) (= n 200)) (values (reverse out) l) (cut-off (cdr l) (+ n 1) (cons (car l) out))))))
+             (or (ormap (lambda (id v) (and (not (verdict-verified v)) id)) some (check-commits directory (map (cut read-commit directory <>) some))) (loop rest)))))))
 (def (branch-refusal directory rule branch old new allowed?)
   (def (not-there? . arguments) (not (string=? (string-trim (apply surely-git directory "rev-list" "--max-count=1" arguments)) "")))
   (cond
    ((not rule) (and (not allowed?) (string-append "Not allowed to push to branch " branch)))
    ((not new) (string-append "branch " branch " is protected from deletion"))
    ((and old (not-there? old (string-append "^" new) "--")) (string-append "branch " branch " is protected from force push"))
-   ((and (on? (hash-ref rule 'require_signed_commits)) (if old (not-there? new (string-append "^" old) "--") (not-there? new "--not" "--all"))) (string-append "branch " branch " takes signed commits only, whose signatures this server can't check yet"))
+   ((and (on? (hash-ref rule 'require_signed_commits)) (unverified directory (if old [new (string-append "^" old) "--"] [new "--not" "--all"]))) => (lambda (id) (string-append "branch " branch " is protected from unverified commit " id)))
    (else
     (let (files (or (protected-files directory rule old new 1) []))
       (cond ((pair? files) (string-append "branch " branch " is protected from changing file " (car files))) (allowed? #f) ((only-free-files? directory rule old new) #f)
@@ -154,19 +160,21 @@
 (def (push-answer lines)
   (let* ((l (string-split lines #\newline)) (p (and (pair? l) (with-lock push-lock (lambda () (hash-ref under-way (car l) #f))))))
     (if (or (not p) (null? (cdr l))) "This push can't be checked."
-      (let* ((folder (path-strip-directory (cadr l))) (repo (repo-by-id (hash-ref (push-repo p) 'id))) (user (user-by-id (hash-ref (push-user p) 'id))) (directory (and repo (repo-path repo)))
-             (changes (map (lambda (s) (let (m (pregexp-match "^([0-9a-f]{40,64}) ([0-9a-f]{40,64}) (refs/.+)$" s)) (and m (cdr m)))) (filter (lambda (s) (not (string=? s ""))) (cddr l)))))
+      (let* ((folder (path-strip-directory (cadr l))) (repo (let (r (repo-by-id (hash-ref (push-repo p) 'id))) (if (and r (wiki? (push-repo p))) (as-wiki r) r))) (user (user-by-id (hash-ref (push-user p) 'id))) (directory (and repo (repo-path repo)))
+             (changes (map (lambda (s) (let (m (rx-find "^([0-9a-f]{40,64}) ([0-9a-f]{40,64}) (refs/.+)$" s)) (and m (cdr m)))) (filter (lambda (s) (not (string=? s ""))) (cddr l)))))
         (set! (push-asked? p) #t)
         (cond
-         ((or (not repo) (not user) (null? changes) (not (andmap values changes)) (not (or (string=? folder "") (pregexp-match "^tmp_objdir-incoming-[A-Za-z0-9]+$" folder)))) "This push can't be read.")
+         ((or (not repo) (not user) (null? changes) (not (andmap values changes)) (not (or (string=? folder "") (rx-find "^tmp_objdir-incoming-[A-Za-z0-9]+$" folder)))) "This push can't be read.")
          ((or (on? (hash-ref repo 'is_archived)) (not (or (push-key? p) (writes-to? user repo)))) "You may no longer push to this repository.")
+         ((and (not (wiki? (push-repo p))) (ormap (lambda (c) (none-as-false (cadr c))) changes) (not (room-for? (hash-ref repo 'owner_id) "size:repos:all"))) "Quota exceeded")
          (else
           (parameterize ((more-environment (if (string=? folder "") [] [(string-append "GIT_OBJECT_DIRECTORY=" directory "/objects/" folder) (string-append "GIT_ALTERNATE_OBJECT_DIRECTORIES=" directory "/objects")])))
             (or (ormap (lambda (c) (ref-refusal user repo directory (push-key? p) (caddr c) (none-as-false (car c)) (none-as-false (cadr c)))) changes) "ok"))))))))
-(def (none-as-false id) (and (not (pregexp-match "^0+$" id)) id))
+(def (none-as-false id) (and (not (rx-find "^0+$" id)) id))
 (def (ref-refusal u repo directory key? ref old new)
   (let (below (lambda (prefix) (and (string-prefix? prefix ref) (substring ref (string-length prefix) (string-length ref)))))
     (cond
+     ((and (wiki? repo) (or (below "refs/heads/") (below "refs/tags/"))) #f) ; rules are for the code
      ((below "refs/heads/")
       => (lambda (branch)
            (if (and (not new) (string=? branch (text (hash-ref repo 'default_branch)))) (string-append "branch " branch " is the default branch and cannot be deleted")
@@ -186,6 +194,6 @@
 (def hooks-work? #f)
 (def (pushes-checked?) hooks-work?)
 (def (start-hooks! listen)
-  (set! address (string-append "http://" (pregexp-replace "^0\\.0\\.0\\.0:" (pregexp-replace "^inet[46]:" listen "") "127.0.0.1:")))
+  (set! address (string-append "http://" (rx-replace "^0\\.0\\.0\\.0:" (rx-replace "^inet[46]:" listen "") "127.0.0.1:")))
   (set! hooks-work? (with-catch false (lambda () (string=? (string-trim (hook-says)) "here")))))
 (def (hook-says) (let (port (open-process [path: (string-append hooks "/pre-receive") arguments: ["here?"] stderr-redirection: #t])) (let (s (read-line port #f)) (close-port port) (if (string? s) s ""))))

@@ -1,6 +1,6 @@
 ;;; hook-pages.ss: webhooks in the settings of a repository, an organisation or one's own account (routers/web/repo/setting/webhook.go and
 ;;; the forms of services/webhook). Whoever calls hooks-page has asked who it is. Not here: sourcehut builds, git's hooks.
-(import :std/net/http/server :std/string/misc :std/text/pregexp
+(import :std/net/http/server :std/string/misc "../text/patterns"
         "../template/value" "settings" "locale" "helpers" "db" "git" "model" "glob" "web" "page" (only-in "issue-write" id-of) (only-in "issue-forms" whole yes? longer?) (only-in "settings-pages" told sent-on wrong! define-pages-below!) (only-in "pulls" branch-commit)
         "webhooks" (only-in "hook-sender" web-address?))
 (export hook-shown handler-object hooks-page make-hooked check-hook-types slack-channel? meta-of types)
@@ -84,19 +84,19 @@
 
 ;;; What was typed: => what is kept, and #f or (words mark)
 
-(def (slack-channel? s) (and (pregexp-match "^#?[a-z0-9_-]{1,80}$" s) #t))
+(def (slack-channel? s) (and (rx-find "^#?[a-z0-9_-]{1,80}$" s) #t))
 (def (read-form t form)
   (let* ((of (cut form-value form <>)) (kind (cadddr t)) (filter* (of "branch_filter")) (header (if (eq? kind 'matrix) (string-append "Bearer " (string-trim (of "access_token"))) (of "authorization_header"))) (fault #f)
          (fault! (lambda (name words) (unless fault (set! fault [(string-append (tr-text (string-append "form." (symbol->string name))) words) (string->symbol (string-append "Err_" (symbol->string name)))]))))
          (needed (lambda (field name) (when (string=? (of field) "") (fault! name (tr-text "form.require_error"))))) (address (lambda (field name) (unless (or (string=? (of field) "") (web-address? (of field))) (fault! name (tr-text "form.url_error" "Url")))))
-         (content (lambda () (let (n (whole (of "content_type"))) (when (= n 0) (fault! 'ContentType (tr-text "form.require_error"))) (if (= n 2) 2 1)))) (number (lambda (s) (if (pregexp-match "^[0-9]{1,9}$" s) (string->number s) 0))))
+         (content (lambda () (let (n (whole (of "content_type"))) (when (= n 0) (fault! 'ContentType (tr-text "form.require_error"))) (if (= n 2) 2 1)))) (number (lambda (s) (if (rx-find "^[0-9]{1,9}$" s) (string->number s) 0))))
     (def (kept url method content secret meta)
       (values (hash (url url) (http_method method) (content_type content) (secret secret) (is_active (yes? (of "active"))) (type (car t)) (meta meta) (header header)
                     (events (make-chosen-events (let (e (of "events")) (find (lambda (k) (string=? e (symbol->string k))) '(push_only send_everything choose_events))) filter*
                                                 (filter-map (lambda (p) (let (s (symbol->string (car p))) (and (yes? (of (cond ((string=? s "action_run_failure") "action_failure") ((string=? s "action_run_success") "action_success") (else s)))) (car p)))) flags))))
               fault))
     (unless (or (string=? filter* "") (glob filter*)) (fault! 'BranchFilter (tr-text "form.glob_pattern_error" "it can't be read")))
-    (when (pregexp-match "[[:cntrl:]]" header) (fault! 'AuthorizationHeader ": a header has one line only."))
+    (when (rx-find "[[:cntrl:]]" header) (fault! 'AuthorizationHeader ": a header has one line only."))
     (unless (memq kind '(telegram matrix packagist)) (needed "payload_url" 'PayloadURL) (address "payload_url" 'PayloadURL))
     (case kind
       ((any) (let (method (of "http_method")) (needed "http_method" 'HTTPMethod) (unless (member method '("" "POST" "GET")) (fault! 'HTTPMethod ": In")) (let (c (content)) (kept (of "payload_url") method c (of "secret") ""))))

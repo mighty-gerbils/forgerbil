@@ -1,6 +1,6 @@
 ;;; api-issue-work.ss: the API's addresses for what an issue waits for, the time spent on it, its whole history, and a search over all
 ;;; repositories (routers/api/v1/repo/{issue_dependency,issue_tracked_time,issue_stopwatch,issue_comment,issue}.go).
-(import :std/string/misc :std/text/pregexp
+(import :std/string/misc "../text/patterns"
         "../template/value" "settings" "helpers" "db" "model" "web" "issues" (only-in "issue-view" issue-by-id may-track? tracking-on?) (only-in "issue-write" add-comment! stop-watch! now) "issue-work"
         "api" "api-objects" (only-in "api-read" ok listed! row-id id-of the-issue talk in-time known-order words directory-of) (only-in "api-write" nothing refuse writes? writer! issue-answer) (only-in "api-orgs" team-json whole-token!))
 (export #t)
@@ -152,7 +152,7 @@
          (issue (lambda (id) (or-null (issue-by-id id) (lambda (x) (if (reads-it? c x) (issue-json c x (home c x)) (hidden-json x #f)))))) ; Forgejo shows it to everybody
          (time (one 'time_id (lambda (id) (or-null (row-of "tracked_time" id) (cut time-json c <> #t))))))
     (vector "id" (of 'id) "type" (if (< -1 type (vector-length comment-types)) (vector-ref comment-types type) "unknown") "html_url" (string-append url "#issuecomment-" (number->string (of 'id))) "pull_request_url" (if pull? url "") "issue_url" (if pull? "" url)
-      "user" (plain-user (writer (of 'poster_id))) "body" (if (and (memv type '(13 14 26)) (pregexp-match "^\\|[0-9]{1,15}$" content)) (seconds->text (string->number (substring content 1 (string-length content)))) content)
+      "user" (plain-user (writer (of 'poster_id))) "body" (if (and (memv type '(13 14 26)) (rx-find "^\\|[0-9]{1,15}$" content)) (seconds->text (string->number (substring content 1 (string-length content)))) content)
       "created_at" (time-of (of 'created_unix)) "updated_at" (time-of (of 'updated_unix)) "old_project_id" (n 'old_project_id) "project_id" (n 'project_id) "old_milestone" (milestone 'old_milestone_id) "milestone" (milestone 'milestone_id) "tracked_time" time
       "old_title" (text (of 'old_title)) "new_title" (text (of 'new_title)) "old_ref" (text (of 'old_ref)) "new_ref" (text (of 'new_ref)) "ref_issue" (one 'ref_issue_id issue)
       "ref_comment" (one 'ref_comment_id (lambda (id) (or-null (row-of "comment" id) (lambda (x) (let (there (issue-by-id (hash-ref x 'issue_id))) (if (and there (reads-it? c there)) (comment-json x there (home c there)) null))))))

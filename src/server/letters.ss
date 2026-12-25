@@ -2,7 +2,7 @@
 ;;; requests, reviews, releases, repositories offered and new collaborators. What changes something says so by `post!` (events.ss), inside
 ;;; its transaction; what is to be written is worked out after it, in a thread of its own, from the rows as they are then. Who gets one is
 ;;; decided in `readers`: only who may read the thing now, and wants mail.
-(import :std/string/misc :std/text/pregexp :std/encoding/json
+(import :std/string/misc "../text/patterns" :std/encoding/json
         "../template/value" "settings" "locale" "helpers" "db" "events" "model" "markup" "mail" "repo" "issues" "pulls" (only-in "web" log-line) (only-in "issue-write" id-of comment-row)
         (only-in "issue-view" comment-link issue-by-id) (only-in "release-pages" release-object listed-files))
 (export start-letters!)
@@ -23,14 +23,14 @@
 (def (domain) (setting "server.DOMAIN" "localhost"))
 ;; whom it seems to come from: app.ini's FROM_DISPLAY_NAME_FORMAT
 (def (sender-name u)
-  (foldl (lambda (p s) (pregexp-replace* (string-append "\\{\\{\\s*\\." (car p) "\\s*\\}\\}") s (pregexp-replace* "\\\\" (cdr p) "\\\\\\\\")))
+  (foldl (lambda (p s) (rx-replace* (string-append "\\{\\{\\s*\\." (car p) "\\s*\\}\\}") s (rx-replace* "\\\\" (cdr p) "\\\\\\\\")))
          (setting "mailer.FROM_DISPLAY_NAME_FORMAT" "{{ .DisplayName }}") (list (cons "DisplayName" (field (user-object u) 'GetDisplayName [])) (cons "AppName" (app-name)) (cons "Domain" (domain)))))
 ;; Markdown for a mail: every address has to be a whole one
 (def (whole-text s repo u)
   (let (s (text s))
     (if (string=? (string-trim s) "") (html "")
-      (let (h (markdown->html s (make-links (repo-link repo) "" "" #f) (reference-names repo u (repo-path repo))))
-        (if (not h) (html-text s) (html (pregexp-replace* "( (?:href|src)=\")/(?!/)" (go-text h) (string-append "\\1" (pregexp-replace* "\\\\" (app-url) "\\\\\\\\")))))))))
+      (let (h (markdown->html s (make-links (repo-link repo) "" "" #f) (reference-names repo u (repo-path repo)) comment?: #t))
+        (if (not h) (html-text s) (html (rx-replace* "( (?:href|src)=\")/([^/])" (go-text h) (string-append "\\1" (rx-replace* "\\\\" (app-url) "\\\\\\\\") "\\2"))))))))
 
 ;;; Who gets one
 
@@ -84,7 +84,7 @@
     (append (list (cons "List-ID" (string-append full " <" name "." (hash-ref repo 'owner_name) "." (domain) ">")) (cons "List-Archive" (string-append "<" (url-of repo) ">")) (cons "X-Mailer" "Forgejo"))
             (named "X-Gitea-" (append to at)) (named "X-Forgejo-" (append to at)) (named "X-GitHub-" to)
             (list (cons "X-GitLab-NotificationReason" reason) (cons "X-GitLab-Project" name) (cons "X-GitLab-Project-Path" full) (cons "X-GitLab-Issue-IID" n)))))
-(def (subject-text s) (let (s (string-trim (pregexp-replace* "[\\s]+" (with-aliases s) " "))) (if (> (string-length s) 256) (substring s 0 256) s)))
+(def (subject-text s) (let (s (string-trim (rx-replace* "[\r\n]+" (with-aliases s) " "))) (if (> (string-length s) 256) (substring s 0 256) s)))
 ;; what the letter asks of a comment: of a push its commits, of a review dropped whose it was
 (def (comment-for c issue review pull?)
   (let ((o (new-object 'Comment 'ID (id-of c) 'Issue issue 'Type (hash-ref c 'type) 'Content (text (hash-ref c 'content)) 'IsForcePush #f 'OldCommit "" 'NewCommit "" 'Commits [] 'CommitsNum 0

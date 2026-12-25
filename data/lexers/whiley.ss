@@ -1,0 +1,18 @@
+;; Whiley, from Chroma (MIT, Alec Thomas and others)
+(rules "m" #f
+ ("root"
+  ("\\n" "")
+  ("\\s+" "")
+  ("\\\\\\n" "")
+  ("/[*](.|\\n)*?[*]/" "cm")
+  ("//.*?\\n" "c1")
+  ("(function|import|from|method|property|type|with|variant)\\b" "kd")
+  ("(assert|assume|all|break|case|continue|debug|default|do|else|ensures|export|fail|final|for|if|in|is|native|no|new|private|protected|public|return|requires|skip|some|switch|unsafe|where|while)\\b" "k")
+  ("(true|false|null)\\b" "kc")
+  ("(bool|byte|int|void)\\b" "kt")
+  ("0b(?:_?[01])+" "mb")
+  ("0[xX][0-9a-fA-F]+" "mh")
+  ("(0|[1-9][0-9]*)" "mi")
+  ("[a-zA-Z_]\\w*" "n")
+  ("[+%=><|^!?/\\-*&~:]" "o")
+  ("[{}()\\[\\],.;\\|]" "p")))

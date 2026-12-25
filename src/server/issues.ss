@@ -1,17 +1,17 @@
 ;;; issues.ss: issues and pull requests as the pages see them, and their lists (routers/web/repo/issue.go, models/issues).
-(import :std/string/misc :std/text/pregexp :std/encoding/json
-        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "page" "repo" "markup")
+(import "projects" :std/string/misc "../text/patterns" :std/encoding/json
+        (only-in "templates" template-choices?) "../template/value" "settings" "locale" "helpers" "db" "model" "web" "page" "repo" "markup")
 (export #t)
 
-(def (int-of rq name) (let (m (pregexp-match "^-?[0-9]{1,15}$" (query rq name))) (if m (string->number (car m)) 0)))
+(def (int-of rq name) (let (m (rx-find "^-?[0-9]{1,15}$" (query rq name))) (if m (string->number (car m)) 0)))
 (def (true-of rq name) (and (member (query rq name) '("1" "t" "T" "true" "TRUE" "True")) #t))
 (def (count-of v) (or v 0))
 (def (places l) (string-append "(" (joined (map (lambda (_) "?") l) ", ") ")"))
 (def (data rq key) (hash-ref (rq-data rq) key))
 ;; the branch or tag an issue is about: its name, and where it is; for a list, by the issues' ids
-(def (short-ref ref) (pregexp-replace "^refs/(heads|tags|pull|for)/" ref ""))
+(def (short-ref ref) (rx-replace "^refs/(heads|tags|pull|for)/" ref ""))
 (def (ref-url link ref)
-  (string-append link (cond ((string-prefix? "refs/tags/" ref) "/src/tag/") ((and (not (string-prefix? "refs/heads/" ref)) (pregexp-match "^[0-9a-f]{40}$" ref)) "/src/commit/") (else "/src/branch/")) (path-escape-segments (short-ref ref))))
+  (string-append link (cond ((string-prefix? "refs/tags/" ref) "/src/tag/") ((and (not (string-prefix? "refs/heads/" ref)) (rx-find "^[0-9a-f]{40}$" ref)) "/src/commit/") (else "/src/branch/")) (path-escape-segments (short-ref ref))))
 (def (by-ref issues f) (apply go-map (append-map* (lambda (i) (let (ref (field i 'Ref [])) (if (string=? ref "") [] [(field i 'ID []) (f ref)]))) issues)))
 (def (set-field! o k v) (hash-put! (object-fields o) k v))
 
@@ -24,7 +24,7 @@
 ;;; Colours and labels (modules/util/color.go, modules/templates/util_render.go)
 
 (def (rgb color)
-  (let (m (pregexp-match "^#?([0-9a-fA-F]{3}[0-9a-fA-F]?|[0-9a-fA-F]{6}([0-9a-fA-F]{2})?)$" color))
+  (let (m (rx-find "^#?([0-9a-fA-F]{3}[0-9a-fA-F]?|[0-9a-fA-F]{6}([0-9a-fA-F]{2})?)$" color))
     (if (not m) [0 0 0]
       (let* ((s (cadr m)) (s (if (< (string-length s) 6) (apply string (append-map* (lambda (i) (let (c (string-ref s i)) [c c])) '(0 1 2))) s)))
         (map (lambda (i) (string->number (substring s i (+ i 2)) 16)) '(0 2 4))))))
@@ -75,6 +75,8 @@
                          (apply string-append (map (lambda (l) (string-append "<a href='" (html-text link) "/" (if pull? "pulls" "issues") "?labels=" (number->string (field l 'ID [])) "' rel='nofollow'>" (go-text (render-label ctx l)) "</a> ")) labels)) "</span>"))))
 (define-number-method! 'IsZero (lambda (v) (eqv? v 0)))
 (define-number-method! 'FormatDate date-text)
+(define-number-method! 'AsTime identity)
+(define-number-method! 'Before (lambda (_ t) (< (current-seconds) t)))   ; only of the page's own start
 (define-number-method! 'Format (lambda (v layout) (let-values (((day time zone) (moment-parts v))) (if (equal? layout "2006-01-02") day (error "this way to write a time isn't ported" layout)))))
 (define-helper! "RenderEmoji" (lambda (ctx s) (emoji-html (go-text s))))
 (define-helper! "RenderRefIssueTitle" (lambda (ctx s) (title-html (go-text s) #f)))
@@ -108,7 +110,7 @@
 ;;; One issue. repo: its row; o: the repository as the pages see it
 
 (def (tasks-in s pattern)
-  (let loop ((from 0) (n 0)) (let (m (pregexp-match-positions pattern s from)) (if m (loop (cdar m) (+ n 1)) n))))
+  (length (rx-all pattern s)))
 (def (issue-row repo index) (row "SELECT * FROM issue WHERE repo_id = ? AND \"index\" = ?" (hash-ref repo 'id) index))
 (def (issue-link repo index pull?) (string-append (repo-link repo) (if pull? "/pulls/" "/issues/") (number->string index)))
 (def (work-in-progress title) (let (up (string-upcase title)) (find (lambda (p) (string-prefix? (string-upcase p) up)) (filter (lambda (s) (not (string=? s ""))) (map string-trim (string-split (setting "repository.pull-request.WORK_IN_PROGRESS_PREFIXES" "WIP:,[WIP]") #\,))))))
@@ -120,7 +122,7 @@
          (assignees (map (cut user-or-ghost <>) (map (cut hash-ref <> 'assignee_id) (rows "SELECT assignee_id FROM issue_assignees WHERE issue_id = ? ORDER BY id" id)))) (poster (user-or-ghost (of 'poster_id))))
     (new-object 'Issue 'ID id 'Index index 'RepoID (of 'repo_id) 'Repo o 'PosterID (of 'poster_id) 'Poster poster 'Title (text (of 'name)) 'Content content 'ContentVersion (count-of (of 'content_version)) 'IsClosed closed? 'IsPull pull? 'IsRead #t 'IsLocked (on? (of 'is_locked)) 'NumComments (count-of (of 'num_comments)) 'Ref (text (of 'ref))
       'PinOrder (count-of (of 'pin_order)) 'IsPinned (> (count-of (of 'pin_order)) 0) 'DeadlineUnix due 'CreatedUnix (of 'created_unix) 'UpdatedUnix (of 'updated_unix) 'ClosedUnix (count-of (of 'closed_unix)) 'Link link 'HTMLURL (string-append (app-url) (substring link 1 (string-length link)))
-      'OriginalAuthor (text (of 'original_author)) 'OriginalAuthorID (count-of (of 'original_author_id)) 'HasOriginalAuthor (not (string=? (text (of 'original_author)) "")) 'Labels (issue-labels id) 'MilestoneID (count-of (of 'milestone_id)) 'Milestone (or (milestone-by-id (of 'milestone_id) repo) (void)) 'Project (void) 'Assignees assignees
+      'OriginalAuthor (text (of 'original_author)) 'OriginalAuthorID (count-of (of 'original_author_id)) 'HasOriginalAuthor (not (string=? (text (of 'original_author)) "")) 'Labels (issue-labels id) 'MilestoneID (count-of (of 'milestone_id)) 'Milestone (or (milestone-by-id (of 'milestone_id) repo) (void)) 'Project (let (p (project-of-issue id)) (if p (project-object p) (void))) 'Assignees assignees
       'TotalTrackedTime (count-of (value "SELECT sum(time) FROM tracked_time WHERE issue_id = ? AND deleted = FALSE" id)) 'GetLastEventLabel (label "") 'GetLastEventLabelFake (label "_fake") 'GetLastEventTimestamp (if closed? (count-of (of 'closed_unix)) (of 'created_unix))
       'GetTasks (tasks-in content "(^|\n)\\s*[-*]\\s*\\[[\\sxX]\\]") 'GetTasksDone (tasks-in content "(^|\n)\\s*[-*]\\s*\\[[xX]\\]") 'IsOverdue (>= (if closed? (count-of (of 'closed_unix)) (current-seconds)) due) 'PullRequest (if pr (pull-object pr o (text (of 'name))) (void))
       'IsPoster (lambda (who) (eqv? who (of 'poster_id))) 'APIURL (lambda _ (string-append (field o 'APIURL []) "/issues/" (number->string index))) 'Attachments [] 'Reactions (void))))
@@ -138,8 +140,8 @@
   (let* ((owner (user-by-id (hash-ref repo 'owner_id))) (l (rows "SELECT * FROM user WHERE is_active = 1 AND id IN (SELECT user_id FROM access WHERE repo_id = ? AND mode >= 2 UNION SELECT team_user.uid FROM team_user JOIN team_repo ON team_repo.team_id = team_user.team_id JOIN team_unit ON team_unit.team_id = team_user.team_id WHERE team_repo.repo_id = ? AND (team_unit.access_mode >= 2 OR (team_unit.access_mode = 1 AND team_unit.type = 3))) ORDER BY name" (hash-ref repo 'id) (hash-ref repo 'id)))
          (l (if (or (eqv? (hash-ref owner 'type) 1) (ormap (lambda (u) (eqv? (hash-ref u 'id) (hash-ref owner 'id))) l)) l (append l [owner]))) (me? (lambda (u) (and doer (eqv? (hash-ref u 'id) (hash-ref doer 'id))))))
     (map user-object (append (filter me? l) (filter (lambda (u) (not (me? u))) l)))))
-(def (repo-projects repo closed?)
-  (map (lambda (p) (new-object 'Project 'ID (hash-ref p 'id) 'Title (hash-ref p 'title) 'IconName "octicon-project" 'IsClosed closed?)) (rows "SELECT id, title FROM project WHERE repo_id = ? AND type = 2 AND is_closed = ? ORDER BY id" (hash-ref repo 'id) (if closed? 1 0))))
+(def (projects-shown u repo mode closed?) (map project-object (projects-for u repo mode closed?)))
+(def (owner-has-projects? u repo) (ormap (lambda (closed?) (ormap (lambda (p) (not (eqv? (hash-ref p 'type) of-repo))) (projects-for u repo 0 closed?))) [#f #t]))
 
 ;;; What a list shows. A condition is a list: SQL with ?, then its values.
 
@@ -177,7 +179,7 @@
                  (else (loop (+ i 1) (cons c l)))))))))))))
 (def (like s) (string-append "%" (apply string-append (map (lambda (c) (if (memv c '(#\% #\_ #\\)) (string #\\ c) (string c))) (string->list s))) "%"))
 (def (word-condition w)
-  (let ((l (like w)) (m (pregexp-match "^[#!]?([0-9]{1,15})$" w)))
+  (let ((l (like w)) (m (rx-find "^[#!]?([0-9]{1,15})$" w)))
     (append [(string-append "issue.name LIKE ? ESCAPE '\\' OR issue.content LIKE ? ESCAPE '\\' OR issue.id IN (SELECT comment.issue_id FROM comment JOIN issue i ON i.id = comment.issue_id WHERE i.repo_id = issue.repo_id AND comment.type = 0 AND comment.content LIKE ? ESCAPE '\\')" (if m " OR issue.\"index\" = ?" "")) l l l]
             (if m [(string->number (cadr m))] []))))
 (def (words-condition words)
@@ -189,7 +191,7 @@
 (def due "CASE WHEN count_due = 0 AND coalesce(m_due, 0) = 0 THEN 253370764800 WHEN coalesce(m_due, 0) = 0 THEN count_due WHEN m_due < count_due OR count_due = 0 THEN m_due ELSE count_due END")
 (def (order sort)
   (let ((new "issue.created_unix DESC, issue.id DESC")
-        (due (pregexp-replace* "m_due" (pregexp-replace* "count_due" due "coalesce(issue.deadline_unix, 0)") "(SELECT deadline_unix FROM milestone WHERE milestone.id = issue.milestone_id)")))
+        (due (rx-replace* "m_due" (rx-replace* "count_due" due "coalesce(issue.deadline_unix, 0)") "(SELECT deadline_unix FROM milestone WHERE milestone.id = issue.milestone_id)")))
     (cond
      ((equal? sort "oldest") "issue.created_unix, issue.id") ((equal? sort "recentupdate") (string-append "issue.updated_unix DESC, " new)) ((equal? sort "leastupdate") "issue.updated_unix, issue.created_unix, issue.id") ((equal? sort "recentclose") (string-append "issue.updated_unix DESC, " new))
      ((equal? sort "mostcomment") (string-append "issue.num_comments DESC, " new)) ((equal? sort "leastcomment") (string-append "issue.num_comments, " new)) ((equal? sort "nearduedate") (string-append due ", " new))
@@ -218,10 +220,10 @@
          (cond
           ((not (caddr w)) (set! plain (cons w plain)))
           ((equal? t "is:open") (set! forced (if not? "closed" "open")) (set! state forced)) ((equal? t "is:closed") (set! forced (if not? "open" "closed")) (set! state forced)) ((and (not not?) (equal? t "is:all")) (set! forced #f) (set! state "all"))
-          ((of "sort:") => (lambda (by) (let (m (pregexp-match "^(relevance|created|comments|updated|deadline)(?::(asc|desc))?$" by)) (when m (set! sort (sort-named (cadr m) (caddr m)))))))
+          ((of "sort:") => (lambda (by) (let (m (rx-find "^(relevance|created|comments|updated|deadline)(?::(asc|desc))?$" by)) (when m (set! sort (sort-named (cadr m) (caddr m)))))))
           ((of "author:") => (lambda (n) (let (id (user n)) (when id (set! poster id))))) ((of "assignee:") => (lambda (n) (let (id (user n)) (when id (set! assignee id)))))
           ((of "review:") => (lambda (n) (let (id (user n)) (when id (add (reviewed-condition id)))))) ((of "mentions:") => (lambda (n) (let (id (user n)) (when id (add (mention-condition id))))))
-          ((of "modified:") => (lambda (d) (let* ((m (pregexp-match "^([<>]?)([0-9]{4}-[0-9]{2}-[0-9]{2})$" d)) (at (and m (day-seconds (caddr m)))))
+          ((of "modified:") => (lambda (d) (let* ((m (rx-find "^([<>]?)([0-9]{4}-[0-9]{2}-[0-9]{2})$" d)) (at (and m (day-seconds (caddr m)))))
                                              (when at (add [(cond ((string=? (cadr m) ">") "issue.updated_unix >= ?") ((string=? (cadr m) "<") "issue.updated_unix <= ?") (else "issue.updated_unix = ?")) at])))))
           (else (set! plain (cons w plain))))))
      words)
@@ -230,7 +232,7 @@
 (def (assign-list! rq repo o mode pull? milestone project)
   (let* ((u (rq-user rq)) (id (hash-ref repo 'id)) (view (query rq "type")) (view (if (member (string-downcase view) '("all" "your_repositories" "assigned" "created_by" "mentioned" "review_requested" "reviewed_by")) view "all")) (me (and u (hash-ref u 'id))) (mine (lambda (v) (and me (equal? view v))))
          (assignee (if (mine "assigned") me (int-of rq "assignee"))) (poster (if (mine "created_by") me (int-of rq "poster"))) (select (query rq "labels")) (parts (string-split select #\,))
-         (chosen (if (and (not (string=? select "")) (andmap (lambda (p) (pregexp-match "^-?[0-9]{1,15}$" p)) parts)) (map string->number parts) [])) (chosen (if (memv 0 chosen) [0] chosen))
+         (chosen (if (and (not (string=? select "")) (andmap (lambda (p) (rx-find "^-?[0-9]{1,15}$" p)) parts)) (map string->number parts) [])) (chosen (if (memv 0 chosen) [0] chosen))
          (keyword (string-trim (query rq "q"))) (keyword (if (string-index keyword #\nul) "" keyword)) (words (tokens keyword)) (sort (query rq "sort")) (state (query rq "state")) (state (if (member state '("closed" "all")) state (if (string=? state "") "" "open")))
          (known []) (plain []) (forced #f))
     (let-values (((state* sort* poster* assignee* known* plain* forced*) (words-asked words state sort poster assignee)))
@@ -249,7 +251,7 @@
       (when (and (null? chosen) (not (string=? select ""))) (put! rq 'Flash (flash 'ErrorMsg (tr "invalid_data" select))))
       (when u (for-each (lambda (i) (let (r (row "SELECT is_read FROM issue_user WHERE uid = ? AND issue_id = ?" me (field i 'ID []))) (set-field! i 'IsRead (and r (on? (hash-ref r 'is_read)))))) issues))
       (pull-statuses! rq issues)
-      (put! rq 'Issues issues 'Assignees (repo-assignees repo u) 'Labels labels 'OrgLabels shared 'NumLabels (length labels) 'IssueRefEndNames (by-ref issues short-ref) 'IssueRefURLs (by-ref issues (cut ref-url (repo-link repo) <>)) 'OpenProjects (repo-projects repo #f) 'ClosedProjects (repo-projects repo #t)
+      (put! rq 'Issues issues 'Assignees (repo-assignees repo u) 'Labels labels 'OrgLabels shared 'NumLabels (length labels) 'IssueRefEndNames (by-ref issues short-ref) 'IssueRefURLs (by-ref issues (cut ref-url (repo-link repo) <>)) 'OpenProjects (projects-shown u repo mode #f) 'ClosedProjects (projects-shown u repo mode #t) 'OwnerHasProjects (owner-has-projects? u repo) 'IsOwnerProjectsEnabled #t
         'ApprovalCounts (make-func (lambda (id kind) (let (r (find (lambda (r) (and (eqv? (hash-ref r 'issue_id) id) (eqv? (hash-ref r 'type) (cond ((equal? kind "reject") 3) ((equal? kind "waiting") 4) (else 1))))) counts)) (if r (hash-ref r 'n) 0))))
         'PinnedIssues (if (boolean? pull?) (map (cut issue-object <> repo o) (rows "SELECT * FROM issue WHERE repo_id = ? AND is_pull = ? AND pin_order > 0 ORDER BY pin_order" id (if pull? 1 0))) [])
         'IsRepoAdmin (and u (at-least? mode 3)) 'OpenCount open 'ClosedCount closed 'AllCount (+ open closed) 'AllStatesLink (link "all") 'OpenLink (link "open") 'ClosedLink (link "closed") 'SelLabelIDs chosen 'SelectLabels select 'ViewType view 'SortType sort
@@ -265,6 +267,7 @@
 (def (list-page rq repo o mode pull?)
   (let (u (rq-user rq))
     (put! rq 'Title (tr-text (if pull? "repo.pulls" "repo.issues")) (if pull? 'PageIsPullList 'PageIsIssueList) #t)
+    (unless pull? (put! rq 'NewIssueChooseTemplate (template-choices? repo)))
     (assign-list! rq repo o mode pull? (int-of rq "milestone") (int-of rq "project"))
     (put! rq 'OpenMilestones (milestones repo #f) 'ClosedMilestones (milestones repo #t) 'CanWriteIssuesOrPulls (can? mode repo (if pull? 3 2) 2))
     (pull-context! rq repo o mode)
@@ -281,7 +284,7 @@
          (of (lambda (k) (let (v (and (hash-table? t) (or (hash-get t k) (hash-get t (symbol->string k))))) (if (string? v) v "")))) (home (of 'ExternalTrackerURL)) (format (of 'ExternalTrackerFormat)))
     (cond
      ((string=? home "") #f) ((null? rest) home)
-     ((and (null? (cdr rest)) (pregexp-match "^[1-9][0-9]{0,14}$" (car rest)) (member (of 'ExternalTrackerStyle) '("" "numeric")))
+     ((and (null? (cdr rest)) (rx-find "^[1-9][0-9]{0,14}$" (car rest)) (member (of 'ExternalTrackerStyle) '("" "numeric")))
       (if (string=? format "") home (foldl (lambda (p s) (string-subst s (car p) (cdr p))) format (list (cons "{user}" (path-escape (hash-ref repo 'owner_name))) (cons "{repo}" (path-escape (hash-ref repo 'name))) (cons "{index}" (car rest))))))
      (else #f))))
 (def (issues-handler pull?)
@@ -290,10 +293,10 @@
      ((and (not pull?) (can? mode repo 7 1) (tracker-place repo rest)) => redirect)
      ((not (can? mode repo (if pull? 3 2) 1)) (not-found rq))
      ((null? rest) (list-page rq repo o mode pull?))
-     ((and pull? (null? (cdr rest)) (pregexp-match "^([1-9][0-9]{0,14})[.](diff|patch)$" (car rest)))
+     ((and pull? (null? (cdr rest)) (rx-find "^([1-9][0-9]{0,14})[.](diff|patch)$" (car rest)))
       => (lambda (m) (let (i (issue-row repo (string->number (cadr m)))) (if (and i (on? (hash-ref i 'is_pull))) ((pull-download) rq directory i (caddr m)) (not-found rq)))))
      ((hash-get issue-pages (car rest)) => (lambda (handler) (handler rq repo o mode directory refs pull? (cdr rest))))
-     ((and (pregexp-match "^[1-9][0-9]{0,14}$" (car rest)) (hash-get issue-pages ""))
+     ((and (rx-find "^[1-9][0-9]{0,14}$" (car rest)) (hash-get issue-pages ""))
       => (lambda (handler)
            (let (i (issue-row repo (string->number (car rest))))
              (cond ((or (not i) (not (can? mode repo (if (on? (hash-ref i 'is_pull)) 3 2) 1))) (not-found rq))

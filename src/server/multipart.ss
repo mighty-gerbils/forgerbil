@@ -1,6 +1,6 @@
 ;;; multipart.ss: the parts of a multipart/form-data body (RFC 7578). Nothing here knows Forgejo: it is to become a
 ;;; module of :std.
-(import :std/error :std/io :std/string/misc :std/text/pregexp)
+(import :std/error :std/io :std/string/misc "../text/patterns")
 (export (struct-out broken-form) multipart-boundary multipart-parts multipart-for-each part-name part-file-name part-type part-body)
 
 (defstruct part (name file-name type body) final: #t) ; file-name: #f when the part isn't a file; body: bytes
@@ -9,7 +9,7 @@
 
 ;; the boundary in a Content-Type, or #f when it isn't multipart/form-data
 (def (multipart-boundary type)
-  (let (m (pregexp-match "^\\s*(?i:multipart/form-data)\\s*;(?:.*;)?\\s*(?i:boundary)=(?:\"([^\"]{1,70})\"|([^\\s;\"]{1,70}))" type))
+  (let (m (rx-find "^\\s*(?i:multipart/form-data)\\s*;(?:.*;)?\\s*(?i:boundary)=(?:\"([^\"]{1,70})\"|([^\\s;\"]{1,70}))" type))
     (and m (or (cadr m) (caddr m)))))
 
 ;; where part begins in bytes, at or after from, or #f
@@ -40,8 +40,8 @@
 (def (header-of headers name) (let (h (assoc name headers)) (if h (cdr h) "")))
 ;; name="value"; browsers write a quote, a return and a newline in it as %22, %0D and %0A
 (def (parameter header name)
-  (let (m (pregexp-match (string-append ";\\s*(?i:" name ")=(?:\"([^\"]*)\"|([^\\s;]*))") header))
-    (and m (pregexp-replace* "%0[aA]" (pregexp-replace* "%0[dD]" (pregexp-replace* "%22" (or (cadr m) (caddr m)) "\"") "\r") "\n"))))
+  (let (m (rx-find (string-append ";\\s*(?i:" name ")=(?:\"([^\"]*)\"|([^\\s;]*))") header))
+    (and m (rx-replace* "%0[aA]" (rx-replace* "%0[dD]" (rx-replace* "%22" (or (cadr m) (caddr m)) "\"") "\r") "\n"))))
 
 ;;; The same without holding the body: one part after another, as it comes in.
 

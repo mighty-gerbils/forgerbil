@@ -1,0 +1,23 @@
+;; Z80 Assembly, from Chroma (MIT, Alec Thomas and others)
+(rules "mi" #f
+ ("root"
+  (";.*?$" "c1")
+  ("^[.\\w]+:" "nl")
+  ("((0x)|\\$)[0-9a-fA-F]+" "mh")
+  ("[0-9][0-9a-fA-F]+h" "mh")
+  ("((0b)|%)[01]+" "mb")
+  ("-?[0-9]+" "mi")
+  ("\"" "s" (push "string"))
+  ("'\\\\?.'" "sc")
+  ("[,=()\\\\]" "p")
+  ("^\\s*#\\w+" "cp")
+  ("\\.(db|dw|end|org|byte|word|fill|block|addinstr|echo|error|list|nolist|equ|show|option|seek)" "nb")
+  ("(ex|exx|ld|ldd|lddr|ldi|ldir|pop|push|adc|add|cp|cpd|cpdr|cpi|cpir|cpl|daa|dec|inc|neg|sbc|sub|and|bit|ccf|or|res|scf|set|xor|rl|rla|rlc|rlca|rld|rr|rra|rrc|rrca|rrd|sla|sra|srl|call|djnz|jp|jr|ret|rst|nop|reti|retn|di|ei|halt|im|in|ind|indr|ini|inir|out|outd|otdr|outi|otir)" "k")
+  ("(z|nz|c|nc|po|pe|p|m)" "k")
+  ("[+-/*~\\^&|]" "o")
+  ("\\w+" "")
+  ("\\s+" ""))
+ ("string"
+  ("[^\"\\\\]+" "s")
+  ("\\\\." "se")
+  ("\"" "s" (pop 1))))

@@ -1,6 +1,6 @@
 ;;; pulls.ss: a pull request's conversation, commits and files (routers/web/repo/pull.go, services/pull).
-(import :std/string/misc :std/text/pregexp :std/encoding/json :std/io :std/net/http/server
-        "../template/value" "settings" "locale" "helpers" "db" "model" "protection" "web" "page" "markup" "repo" "diff" "commits" "issues" "issue-view"
+(import :std/string/misc "../text/patterns" :std/encoding/json :std/io :std/net/http/server
+        "../template/value" "settings" "locale" "helpers" "db" "model" (only-in "signatures" verification-of-row) "protection" "web" "page" "markup" "repo" "diff" "commits" "issues" "issue-view"
         (only-in "git" ref-name? branch-commit run-git git-text commit-id read-commit commit-message commit-author-name commit-author-email load-commits! remembered drain object-id? entry-at blob text-of entry-type))
 (export #t)
 
@@ -71,9 +71,9 @@
 
 ;;; The words of a merge (services/pull/merge.go)
 
-(def (signature u) (string-append (let (full (string-trim (text (hash-ref u 'full_name)))) (pregexp-replace* "[<>\n]" (if (string=? full "") (hash-ref u 'name) full) "")) " <" (user-email u) ">"))
+(def (signature u) (string-append (let (full (string-trim (text (hash-ref u 'full_name)))) (rx-replace* "[<>\n]" (if (string=? full "") (hash-ref u 'name) full) "")) " <" (user-email u) ">"))
 (def (user-email u) (if (on? (hash-ref u 'keep_email_private)) (string-append (hash-ref u 'lower_name) "@" (setting "service.NO_REPLY_ADDRESS" (string-append "noreply." (setting "server.DOMAIN" "localhost")))) (hash-ref u 'email)))
-(def (merge-message repo i pr directory home style)
+(def (merge-message repo i pr directory home style (extra []))
   (let* ((title (text (hash-ref i 'name))) (number (string-append "(#" (number->string (hash-ref i 'index)) ")")) (head-repo (repo-by-id (hash-ref pr 'head_repo_id))) (branch (text (hash-ref pr 'head_branch))) (base (text (hash-ref pr 'base_branch)))
          (approvers (rows "SELECT user.* FROM review JOIN user ON user.id = review.reviewer_id WHERE review.id IN (SELECT max(id) FROM review WHERE issue_id = ? AND type IN (1, 3) AND official = 1 AND dismissed = 0 GROUP BY reviewer_id) AND review.type = 1 ORDER BY review.updated_unix" (hash-ref i 'id)))
          (message (if (equal? style "squash") (string-append title " " number)
@@ -81,19 +81,25 @@
          (body (string-append "Reviewed-on: " (app-url) (let (l (issue-link repo (hash-ref i 'index) #t)) (substring l 1 (string-length l))) "\n" (apply string-append (map (lambda (u) (string-append "Reviewed-by: " (signature u) "\n")) approvers))))
          (e (and home (ormap (lambda (folder) (entry-at directory home [folder "default_merge_message" (string-append (string-upcase style) "_TEMPLATE.md")])) '(".forgejo" ".gitea")))))
     (if (and e (equal? (entry-type e) "blob"))
-      (let* ((poster (user-by-id (hash-ref i 'poster_id))) (names (list (cons "BaseRepoOwnerName" (hash-ref repo 'owner_name)) (cons "BaseRepoName" (hash-ref repo 'name)) (cons "BaseBranch" base) (cons "HeadRepoOwnerName" (if head-repo (hash-ref head-repo 'owner_name) "")) (cons "HeadRepoName" (if head-repo (hash-ref head-repo 'name) "")) (cons "HeadBranch" branch)
-               (cons "PullRequestTitle" title) (cons "PullRequestDescription" (text (hash-ref i 'content))) (cons "PullRequestPosterName" (if poster (hash-ref poster 'name) "Ghost")) (cons "PullRequestIndex" (number->string (hash-ref i 'index))) (cons "PullRequestReference" (string-append "#" (number->string (hash-ref i 'index)))) (cons "ReviewedOn" (first-line body)) (cons "ReviewedBy" (let (n (string-index body #\newline)) (substring body (+ n 1) (string-length body)))) (cons "ClosingIssues" "")))
-             (s (filled (text-of (blob directory e)) names)) (n (string-index s #\newline)))
-        (if n (values (substring s 0 n) (string-trim (substring s (+ n 1) (string-length s)))) (values s "")))
+      (let* ((poster (user-by-id (hash-ref i 'poster_id))) (names (append extra (list (cons "BaseRepoOwnerName" (hash-ref repo 'owner_name)) (cons "BaseRepoName" (hash-ref repo 'name)) (cons "BaseBranch" base) (cons "HeadRepoOwnerName" (if head-repo (hash-ref head-repo 'owner_name) "")) (cons "HeadRepoName" (if head-repo (hash-ref head-repo 'name) "")) (cons "HeadBranch" branch)
+               (cons "PullRequestTitle" title) (cons "PullRequestDescription" (text (hash-ref i 'content))) (cons "PullRequestPosterName" (if poster (hash-ref poster 'name) "Ghost")) (cons "PullRequestIndex" (number->string (hash-ref i 'index))) (cons "PullRequestReference" (string-append "#" (number->string (hash-ref i 'index)))) (cons "ReviewedOn" (first-line body)) (cons "ReviewedBy" (let (n (string-index body #\newline)) (substring body (+ n 1) (string-length body)))) (cons "ClosingIssues" (closing-words repo i)))))
+             (s (text-of (blob directory e))) (n (string-index s #\newline)))
+        (cond ((string=? s "") (values message body)) ((not n) (values (filled (string-trim s) names) body))
+              (else (values (if (= n 0) message (filled (string-trim (substring s 0 n)) names)) (let (rest (substring s (+ n 1) (string-length s))) (if (string=? rest "") body (filled (rx-replace "\\s+$" rest "") names)))))))
       (values message body))))
-(def (filled s names)                       ; ${Name}
+(def (closing-words repo i)                 ; "close #1, close #2": what it and its commits said they close
+  (let (word (let (l (string-split (setting "repository.pull-request.CLOSE_KEYWORDS" "close") #\,)) (if (null? l) "close" (string-trim (car l)))))
+    (joined (filter-map (lambda (r) (and (eqv? (hash-ref r 'ref_action) 1) (string-append word " #" (number->string (hash-ref r 'index)))))
+                        (rows "SELECT i.\"index\", c.ref_action FROM comment c JOIN issue i ON i.id = c.issue_id WHERE c.id IN (SELECT max(id) FROM comment WHERE ref_repo_id = ? AND ref_issue_id = ? AND ref_action > 0 GROUP BY issue_id) ORDER BY c.id" (hash-ref repo 'id) (hash-ref i 'id)))
+            ", ")))
+(def (filled s names)                       ; ${Name} or $Name
   (let loop ((s s) (out []))
-    (let (m (pregexp-match-positions "\\$\\{([A-Za-z]+)\\}" s))
+    (let (m (rx-positions "\\$(\\{[^}]*\\}|[A-Za-z_][A-Za-z0-9_]*)" s))
       (if (not m) (apply string-append (reverse (cons s out)))
-        (loop (substring s (cdar m) (string-length s)) (cons (let (p (assoc (substring s (caadr m) (cdadr m)) names)) (if p (cdr p) "")) (cons (substring s 0 (caar m)) out)))))))
+        (loop (substring s (cdar m) (string-length s)) (cons (let* ((n (substring s (caadr m) (cdadr m))) (p (assoc (if (char=? (string-ref n 0) #\{) (substring n 1 (- (string-length n) 1)) n) names))) (if p (cdr p) "")) (cons (substring s 0 (caar m)) out)))))))
 (def trailers "(?:^|\n\n)(?:[A-Za-z0-9-]+: [^\n]+\n?)+$")
 (def (squash-messages directory i pr commits)
-  (let* ((poster (user-by-id (hash-ref i 'poster_id))) (mine (if poster (signature poster) "")) (limit (or (string->number (setting "repository.pull-request.DEFAULT_MERGE_MESSAGE_COMMITS_LIMIT" "50")) 50)) (commits (first-of commits limit)) (s (string-trim (text (hash-ref i 'content)))) (head (if (string=? s "") "" (string-append s (if (pregexp-match trailers s) "\n" "\n\n")))))
+  (let* ((poster (user-by-id (hash-ref i 'poster_id))) (mine (if poster (signature poster) "")) (limit (or (string->number (setting "repository.pull-request.DEFAULT_MERGE_MESSAGE_COMMITS_LIMIT" "50")) 50)) (commits (first-of commits limit)) (s (string-trim (text (hash-ref i 'content)))) (head (if (string=? s "") "" (string-append s (if (rx-find trailers s) "\n" "\n\n")))))
     (load-commits! directory commits)
     (let loop ((l (reverse commits)) (seen []) (out []))
       (if (null? l) (apply string-append head (map (lambda (a) (string-append "Co-authored-by: " a "\n")) (reverse out)))
@@ -180,8 +186,11 @@
     (set-field! o 'MustGetUnit
       (lambda _ (new-object 'RepoUnit 'PullRequestsConfig
                   (apply new-object 'PullRequestsConfig (append (append-map* (lambda (p) [(car p) (style-allowed? config (car p))]) styles) ['DefaultDeleteBranchAfterMerge (config-on? config 'DefaultDeleteBranchAfterMerge #f) 'AllowRebaseUpdate (config-on? config 'AllowRebaseUpdate #t)])))))
-    (put! rq 'AllowMerge (may-merge? u pr) 'MergeStyle style 'UpdateStyle (text-of-config config 'DefaultUpdateStyle "merge") 'AutodetectManualMerge (config-on? config 'AutodetectManualMerge #f) 'ShowMergeInstructions #t 'WillSign #f 'WontSignReason (if u "nokey" "not_signed_in") 'IsPullBranchDeletable deletable? 'StillCanManualMerge #f 'HasPendingPullRequestMerge #f 'PendingPullRequestMerge (void)
+    (put! rq 'AllowMerge (may-merge? u pr) 'MergeStyle style 'UpdateStyle (text-of-config config 'DefaultUpdateStyle "merge") 'AutodetectManualMerge (config-on? config 'AutodetectManualMerge #f) 'ShowMergeInstructions #t 'WillSign #f 'WontSignReason (if u "nokey" "not_signed_in") 'IsPullBranchDeletable deletable? 'StillCanManualMerge (and u (not merged?) (not (on? (hash-ref i 'is_closed))) (not (memv (hash-ref pr 'status) '(1 2))) (not (work-in-progress (text (hash-ref i 'name)))) (may-merge? u pr) (style-allowed? config 'AllowManualMerge))
       'CanWriteToHeadRepo (and u head-repo (may-write-code? u (hash-ref head-repo 'id))) 'DisableStatusChange (or merged? (and (eq? #t (hash-get (rq-data rq) 'IsPullRequestBroken)) (on? (hash-ref i 'is_closed)))))
+    (let (plan (row "SELECT * FROM pull_auto_merge WHERE pull_id = ? AND doer_id IN (SELECT id FROM user)" (hash-ref pr 'id)))
+      (put! rq 'HasPendingPullRequestMerge (and plan #t)
+        'PendingPullRequestMerge (if plan (new-object 'AutoMerge 'ID (hash-ref plan 'id) 'DoerID (hash-ref plan 'doer_id) 'Doer (user-object (user-by-id (hash-ref plan 'doer_id))) 'MergeStyle (text (hash-ref plan 'merge_style)) 'Message (text (hash-ref plan 'message)) 'CreatedUnix (hash-ref plan 'created_unix)) (void))))
     (rule! rq repo pr)
     (when (hash-get (rq-data rq) 'CanWriteToHeadRepo) (put! rq 'DeleteBranchLink (string-append (field issue 'Link []) "/cleanup")))
     (put! rq 'PullRequestPosterIsNotTrustedWithActions #f 'SomePullRequestRunsNeedApproval #f)))
@@ -217,7 +226,7 @@
   (pull-page
    (lambda (rq repo o mode directory refs i issue rest)
      (set-view! rq)
-     (let* ((f (assign-pull! rq repo o mode directory refs i issue)) (known (lambda (id) (and (member id (found-commits f)) id))) (range (and f (pair? rest) (null? (cdr rest)) (pregexp-match "^([0-9a-f]{4,64})(?:\\.\\.([0-9a-f]{4,64}))?$" (car rest)))))
+     (let* ((f (assign-pull! rq repo o mode directory refs i issue)) (known (lambda (id) (and (member id (found-commits f)) id))) (range (and f (pair? rest) (null? (cdr rest)) (rx-find "^([0-9a-f]{4,64})(?:\\.\\.([0-9a-f]{4,64}))?$" (car rest)))))
        (cond
         ((not f) (not-found rq))
         ((null? rest) (files-page rq repo o mode directory i issue f (found-base f) (found-head f) #f))
@@ -242,10 +251,10 @@
            (remembered [directory 'place from path line extra patch to]
              (lambda ()
                (let* ((s (git-text directory "blame" "--reverse" (string-append from ".." to) "-L" (string-append (number->string n) "," (number->string (+ n extra))) "-p" "--" path)) (l (if s (string-split s #\newline) []))
-                      (found (filter-map (lambda (x) (let (m (pregexp-match "^([0-9a-f]{40,64}) ([0-9]+) ([0-9]+)" x)) (and m [(string->number (cadddr m)) (cadr m) (string->number (caddr m))]))) l)) (first (assv n found)) (name (find (lambda (x) (string-prefix? "filename " x)) l)) (path (if name (substring name 9 (string-length name)) path)))
+                      (found (filter-map (lambda (x) (let (m (rx-find "^([0-9a-f]{40,64}) ([0-9]+) ([0-9]+)" x)) (and m [(string->number (cadddr m)) (cadr m) (string->number (caddr m))]))) l)) (first (assv n found)) (name (find (lambda (x) (string-prefix? "filename " x)) l)) (path (if name (substring name 9 (string-length name)) path)))
                  (cond ((not first) #f) ((not (string=? (cadr first) to)) 'gone) ((or (zero? extra) (range-kept? directory path n extra (caddr first) patch to found)) (cons path (+ (caddr first) extra))) (else 'gone))))))))))
 (def (last-of l) (if (null? (cdr l)) (car l) (last-of (cdr l))))
-(def (hunk-start s at) (let (m (pregexp-match "^@@ -([0-9]+)(?:,[0-9]+)? \\+([0-9]+)(?:,[0-9]+)? @@" s)) (and m (string->number (list-ref m at)))))
+(def (hunk-start s at) (let (m (rx-find "^@@ -([0-9]+)(?:,[0-9]+)? \\+([0-9]+)(?:,[0-9]+)? @@" s)) (and m (string->number (list-ref m at)))))
 ;; the old line n in a diff, if it still reads as it did
 (def (still-there lines n was)
   (let loop ((l lines) (left #f))
@@ -320,6 +329,6 @@
       (hash-put! (rq-page-data rq) 'prReview (go-map 'numberOfFiles (field (data rq 'DiffMetadata) 'TotalNumberOfFiles []) 'numberOfViewedFiles seen)))
     (when (eq? one? #t)
       (let (c (read-commit directory to))
-        (put! rq 'CommitID to 'Commit (known-commit to c) 'Author (or (author c) (void)) 'Verification (verification-of c)) (put-statuses! rq to 'CommitStatus 'CommitStatuses)
+        (put! rq 'CommitID to 'Commit (known-commit to c repo) 'Author (or (author c) (void)) 'Verification (verification-of-row repo c)) (put-statuses! rq to 'CommitStatus 'CommitStatuses)
         (when previous (put! rq 'PrevCommitLink (string-append link "/commits/" previous))) (when next (put! rq 'NextCommitLink (string-append link "/commits/" next))) (note! rq directory to)))
     (page rq 200 "repo/pulls/files")))

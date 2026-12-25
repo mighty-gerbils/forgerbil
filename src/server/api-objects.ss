@@ -1,7 +1,7 @@
 ;;; api-objects.ss: users, repositories, commits, issues … as the API writes them: the fields of Forgejo's modules/structs in
 ;;; their order, filled as services/convert does.
-(import :std/error :std/io :std/string/misc :std/text/pregexp :std/encoding/base64
-        "../template/value" "settings" "helpers" "db" "model" "protection" "git" "repo" "diff" "issues" "issue-view" "pulls" "api")
+(import :std/error :std/io :std/string/misc "../text/patterns" :std/encoding/base64
+        "../template/value" "settings" "helpers" "db" "model" (only-in "signatures" check-commit verdict-verified verdict-reason verdict-signer verdict-email) "protection" "git" "repo" "diff" "issues" "issue-view" "pulls" "api")
 (export #t)
 
 (def null (void))
@@ -33,14 +33,14 @@
 (def (user-for c u) (let (me (call-user c)) (user-json u (and me #t) (and me (not (outward)) (or (eqv? (hash-ref me 'id) (hash-ref u 'id)) (on? (hash-ref me 'is_admin))) #t))))
 (def (plain-user u) (user-json u #f #f))
 (def (writer id) (or (and id (> id 0) (user-by-id id)) ghost-row))
-(def (email-owner email) (and (not (string=? email "")) (row "SELECT u.* FROM user u JOIN email_address e ON e.uid = u.id WHERE e.lower_email = ? AND e.is_activated = 1" (string-downcase email))))
+(def (email-owner email) (owner-of-address email))
 
 ;;; Repositories. A parent they may not read isn't shown, and the rights in it are theirs in it (Forgejo gives those in the fork).
 
 (def (duration nanoseconds)                 ; Go's text for whole seconds: 8h0m0s
   (let* ((s (quotient (number nanoseconds) 1000000000)) (h (quotient s 3600)) (m (quotient (remainder s 3600) 60)) (t number->string))
     (cond ((zero? s) "0s") ((> h 0) (string-append (t h) "h" (t m) "m" (t (remainder s 60)) "s")) ((> m 0) (string-append (t m) "m" (t (remainder s 60)) "s")) (else (string-append (t s) "s")))))
-(def (without-password url) (pregexp-replace "^([a-zA-Z][a-zA-Z0-9+.-]*://)[^/@]*@" url "\\1"))
+(def (without-password url) (rx-replace "^([a-zA-Z][a-zA-Z0-9+.-]*://)[^/@]*@" url "\\1"))
 (def transfer-teams (lambda (transfer) []))  ; api-orgs.ss knows how a team is shown
 (def (set-transfer-teams! f) (set! transfer-teams f))
 (def (repo-json c repo (mode (call-mode c)) (units (repo-units repo)) parent?: (parent? #f))
@@ -82,23 +82,24 @@
           (cond
            ((and signing? (starts " ")) (set! signature (cons (rest " ") signature)) (loop (cdr l) #t))
            ((starts "gpgsig ") (set! signature (cons (rest "gpgsig ") signature)) (loop (cdr l) #t))
+           ((starts "gpgsig-sha256 ") (set! signature (cons (rest "gpgsig-sha256 ") signature)) (loop (cdr l) #t))
            (else (cond ((starts "tree ") (set! tree (rest "tree "))) ((starts "parent ") (set! parents (cons (rest "parent ") parents))) ((starts "author ") (set! author (rest "author "))) ((starts "committer ") (set! committer (rest "committer "))))
                  (set! payload (cons line payload)) (loop (cdr l) #f))))))
     (let ((a (person-of author)) (p (person-of committer)) (at list-ref))
       (make-raw (make-commit id tree (reverse parents) (at a 0) (at a 1) (at a 2) (at a 3) (at p 0) (at p 1) (at p 2) (at p 3) message)
                 (and (pair? signature) (string-append (joined (reverse signature) "\n") "\n")) (string-append (joined (reverse payload) "\n") "\n\n" message)))))
 (def (person-of s)                          ; "Name <address> 1790000000 +0200" => a list of four
-  (let (m (pregexp-match "^(.*?) ?<([^>]*)> ([0-9]+) ([+-][0-9]{4})$" s)) (if m [(cadr m) (caddr m) (string->number (cadddr m)) (list-ref m 4)] [s "" 0 "+0000"])))
+  (let (m (rx-find "^(.*?) ?<([^>]*)> ([0-9]+) ([+-][0-9]{4})$" s)) (if m [(cadr m) (caddr m) (string->number (cadddr m)) (list-ref m 4)] [s "" 0 "+0000"])))
 (def (authored c) (rfc3339 (make-moment (commit-author-time c) (commit-author-zone c))))
 (def (committed c) (rfc3339 (make-moment (commit-committer-time c) (commit-committer-zone c))))
 
-;; signatures aren't checked by this server, so none is ever said to be right
-(def (verification-json r)
-  (vector "verified" #f "reason" (if (raw-signature r) "This server does not check signatures yet." "gpg.error.not_signed_commit") "signature" (or (raw-signature r) "") "signer" null "payload" (if (raw-signature r) (raw-payload r) "")))
+(def (verdict-json v signature payload)
+  (vector "verified" (verdict-verified v) "reason" (verdict-reason v) "signature" signature "signer" (if (verdict-signer v) (vector "name" (hash-ref (verdict-signer v) 'name) "email" (verdict-email v) "username" "") null) "payload" payload))
+(def (verification-json r directory) (verdict-json (check-commit directory (raw-of r)) (or (raw-signature r) "") (if (raw-signature r) (raw-payload r) "")))
 (def (payload-commit repo id)               ; a branch's
   (let* ((r (raw-commit (repo-path repo) id)) (c (raw-of r)) (person (lambda (name email) (vector "name" name "email" email "username" (let (u (email-owner email)) (if u (hash-ref u 'name) ""))))))
     (vector "id" id "message" (commit-message c) "url" (string-append (repo-page-url repo) "/commit/" id) "author" (person (commit-author-name c) (commit-author-email c)) "committer" (person (commit-committer-name c) (commit-committer-email c))
-      "verification" (verification-json r) "timestamp" (authored c) "added" null "removed" null "modified" null)))
+      "verification" (verification-json r (repo-path repo)) "timestamp" (authored c) "added" null "removed" null "modified" null)))
 
 ;; what a commit changed: ((name . status) …), and its lines
 (def (affected directory id)
@@ -111,14 +112,14 @@
                   ((member kind '("M" "T")) (loop (cddr l) added removed (cons (cons name "modified") modified))) (else (loop (cdr l) added removed modified)))))))))
 (def (short-stat directory . arguments)     ; (files added removed)
   (remembered [directory 'stat arguments]
-    (lambda () (let* ((s (or (apply git-text directory "diff-tree" "--shortstat" "--find-renames" arguments) "")) (of (lambda (word) (let (m (pregexp-match (string-append "([0-9]+) " word) s)) (if m (string->number (cadr m)) 0))))) [(of "file") (of "insertion") (of "deletion")]))))
+    (lambda () (let* ((s (or (apply git-text directory "diff-tree" "--shortstat" "--find-renames" arguments) "")) (of (lambda (word) (let (m (rx-find (string-append "([0-9]+) " word) s)) (if m (string->number (cadr m)) 0))))) [(of "file") (of "insertion") (of "deletion")]))))
 
 (def (commit-json c repo id stat?: (stat? (asked? c "stat" #t)) files?: (files? (asked? c "files" #t)) verification?: (verification? (asked? c "verification" #t)))
   (let* ((directory (repo-path repo)) (r (raw-commit directory id)) (k (raw-of r)) (api-url (repo-api-url repo)) (url (string-append api-url "/git/commits/" id)) (at (committed k))
          (person (lambda (name email date) (vector "name" name "email" email "date" date))) (account (lambda (email) (let (u (email-owner email)) (if u (plain-user u) null)))) (stat (if stat? (short-stat directory "--no-commit-id" "--root" id) [0 0 0])))
     (vector "url" url "sha" id "created" at "html_url" (string-append (repo-page-url repo) "/commit/" id)
       "commit" (vector "url" url "author" (person (commit-author-name k) (commit-author-email k) (authored k)) "committer" (person (commit-committer-name k) (commit-committer-email k) at) "message" (commit-message k)
-                 "tree" (vector "url" (string-append api-url "/git/trees/" id) "sha" id "created" at) "verification" (if verification? (verification-json r) null))
+                 "tree" (vector "url" (string-append api-url "/git/trees/" id) "sha" id "created" at) "verification" (if verification? (verification-json r directory) null))
       "author" (account (commit-author-email k)) "committer" (account (commit-committer-email k)) "parents" (map (lambda (p) (vector "url" (string-append api-url "/git/commits/" p) "sha" p "created" never)) (commit-parents k))
       "files" (if files? (map (lambda (f) (vector "filename" (car f) "status" (cdr f))) (affected directory id)) null)
       "stats" (if stat? (vector "total" (+ (cadr stat) (caddr stat)) "additions" (cadr stat) "deletions" (caddr stat)) null))))
@@ -145,7 +146,7 @@
 
 (def (label-json l repo)
   (let (of (cut hash-ref l <>))
-    (vector "id" (of 'id) "name" (of 'name) "exclusive" (and (on? (of 'exclusive)) #t) "is_archived" (not (no-time? (of 'archived_unix))) "color" (pregexp-replace "^#+" (text (of 'color)) "") "description" (text (of 'description))
+    (vector "id" (of 'id) "name" (of 'name) "exclusive" (and (on? (of 'exclusive)) #t) "is_archived" (not (no-time? (of 'archived_unix))) "color" (rx-replace "^#+" (text (of 'color)) "") "description" (text (of 'description))
       "url" (if (on? (of 'repo_id)) (string-append (repo-api-url repo) "/labels/" (number->string (of 'id))) (string-append (app-url) "api/v1/orgs/" (path-escape (hash-ref repo 'owner_name)) "/labels/" (number->string (of 'id)))))))
 (def (labels-json issue-id repo) (map (cut label-json <> repo) (rows "SELECT label.* FROM label JOIN issue_label ON issue_label.label_id = label.id WHERE issue_label.issue_id = ? ORDER BY label.name" issue-id)))
 (def (milestone-json m)
@@ -214,5 +215,14 @@
   (let* ((e (entry-at directory id [".gitmodules"])) (s (and e (text-of (blob directory e)))))
     (and s (let loop ((l (string-split s #\newline)) (path* #f) (url #f))
              (let (done (and path* url (string=? path* path) url))
-               (cond (done done) ((null? l) #f) ((pregexp-match "^\\s*\\[" (car l)) (loop (cdr l) #f #f))
-                     ((pregexp-match "^\\s*path\\s*=\\s*(.*?)\\s*$" (car l)) => (lambda (m) (loop (cdr l) (cadr m) url))) ((pregexp-match "^\\s*url\\s*=\\s*(.*?)\\s*$" (car l)) => (lambda (m) (loop (cdr l) path* (cadr m)))) (else (loop (cdr l) path* url))))))))
+               (cond (done done) ((null? l) #f) ((rx-find "^\\s*\\[" (car l)) (loop (cdr l) #f #f))
+                     ((rx-find "^\\s*path\\s*=\\s*(.*?)\\s*$" (car l)) => (lambda (m) (loop (cdr l) (cadr m) url))) ((rx-find "^\\s*url\\s*=\\s*(.*?)\\s*$" (car l)) => (lambda (m) (loop (cdr l) path* (cadr m)))) (else (loop (cdr l) path* url))))))))
+
+;;; Packages. A repository who asks can't see isn't named
+
+(def (package-json c p v (parent-seen (seen-repository c p)))
+  (let (owner (or (user-by-id (hash-ref p 'owner_id)) ghost-row))
+    (vector "id" ((lambda (r) (hash-ref r 'id)) v) "owner" (user-for c owner) "repository" (if parent-seen parent-seen (void)) "creator" (user-for c (writer (hash-ref v 'creator_id))) "type" (hash-ref p 'type) "name" (hash-ref p 'name) "version" (hash-ref v 'version) "created_at" (time-of (hash-ref v 'created_unix))
+      "html_url" (string-append (app-url) (path-escape (hash-ref owner 'name)) "/-/packages/" (hash-ref p 'type) "/" (path-escape (hash-ref p 'lower_name)) "/" (path-escape (hash-ref v 'lower_version))))))
+(def (seen-repository c p)
+  (let* ((id (or (hash-ref p 'repo_id) 0)) (r (and (> id 0) (repo-by-id id))) (owner (and r (user-by-id (hash-ref r 'owner_id)))) (mode (if owner (mode-by c owner r) 0))) (and owner (some-unit? mode 1) (repo-json c r mode))))

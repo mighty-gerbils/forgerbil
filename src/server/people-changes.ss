@@ -1,7 +1,7 @@
 ;;; people-changes.ss: what changes an account as a whole: its name, what an administrator sets, and deleting it (services/user/user.go,
 ;;; delete.go, models/user/redirect.go). Callers have checked who may; what can't be done is raised as a `refusal` (orgs.ss) or a
 ;;; `fault-of-repo`. Rows and folders change together or not at all.
-(import :std/string/misc :std/text/pregexp (only-in :std/encoding/json string->json)
+(import (only-in "packages" rename-images!) (only-in "projects" delete-projects-of!) :std/string/misc "../text/patterns" (only-in :std/encoding/json string->json)
         (only-in "git" forget-folder!) "../template/value" "settings" "helpers" "db" "model" "web" "orgs" "accounts" "factors" "mail" "locale" "repositories" "repo-changes" (only-in "issue-view" issue-by-id) (only-in "issue-write" insert! id-of delete-comment! delete-issue!) (only-in "issue-forms" after-delete))
 (export #t)
 
@@ -22,6 +22,7 @@
          (let ((folders (map repo-path (rows "SELECT * FROM repository WHERE owner_id = ?" id))) (from (string-append (repositories) "/" was)) (to (string-append (repositories) "/" low)))
            (run! "UPDATE user SET name = ?, lower_name = ?, updated_unix = ? WHERE id = ?" name low (current-seconds) id)
            (run! "UPDATE repository SET owner_name = ? WHERE owner_id = ?" name id)
+           (rename-images! id low)
            (run! "DELETE FROM user_redirect WHERE lower_name IN (?, ?)" was low)
            (insert! "user_redirect" 'lower_name was 'redirect_user_id id 'created_unix (current-seconds))
            (let (most (most-redirects)) (when (> most 0) (run! "DELETE FROM user_redirect WHERE redirect_user_id = ? AND id NOT IN (SELECT id FROM user_redirect WHERE redirect_user_id = ? ORDER BY created_unix DESC, id DESC LIMIT ?)" id id most)))
@@ -66,7 +67,7 @@
        (when (value "SELECT id FROM repository WHERE owner_id = ? LIMIT 1" id) (refuse! (words "admin.users.still_own_repo")))
        (when (value "SELECT org_id FROM org_user WHERE uid = ? LIMIT 1" id) (refuse! (words "admin.users.still_has_org")))
        (when (value "SELECT id FROM package WHERE owner_id = ? LIMIT 1" id) (refuse! (words "admin.users.still_own_packages")))
-       (keep-for-reports! u)
+       (keep-for-reports! u) (delete-projects-of! id)
        (run! "UPDATE repository SET num_watches = num_watches - 1 WHERE id IN (SELECT repo_id FROM watch WHERE user_id = ? AND (watch_selection_issues = 1 OR watch_selection_pull_requests = 1 OR watch_selection_releases = 1))" id)
        (run! "UPDATE repository SET num_stars = num_stars - 1 WHERE id IN (SELECT repo_id FROM star WHERE uid = ?)" id)
        (run! "UPDATE user SET num_followers = num_followers - 1 WHERE id IN (SELECT follow_id FROM follow WHERE user_id = ?)" id)

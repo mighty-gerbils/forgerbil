@@ -1,6 +1,6 @@
 ;;; api-admin.ss: the API's addresses for administrators (routers/api/v1/admin): accounts, their keys, tokens and addresses,
 ;;; organisations, tasks. A security boundary: each asks `admin!`, whatever the token says its scope is.
-(import :std/string/misc "../template/value" "settings" (only-in "helpers" moment? moment-seconds) "db" "model" "web" "api" "api-objects" "accounts" "people-changes" "tasks"
+(import (only-in "api-orgs" define-org! owner!) :std/string/misc "../template/value" "settings" (only-in "helpers" moment? moment-seconds) "db" "model" "web" "api" "api-objects" "accounts" "people-changes" "tasks"
         (only-in "api-read" ok id-of row-id listed!) (only-in "issues" like) (only-in "orgs" refusal? refusal-words new-org! organization?) (only-in "api-keys" key-added)
         (only-in "api-orgs" org-json org-fields checked-org! short! change visibility-name) (only-in "api-repos" repo-fields make-asked!) (only-in "api-people" token-routes!))
 (export #t)
@@ -22,11 +22,11 @@
 (define-admin-api! "GET" "users"
   (lambda (c)
     (let* ((login (string-trim (asked c "login_name"))) (source (asked c "source_id")) (codes (asked c "is_2fa_enabled"))
-           (parts (append (if (string=? login "") [] [["user.login_name = ?" login]]) (if (pregexp-digits? source) [["user.login_source = ?" (string->number source)]] [])
+           (parts (append (if (string=? login "") [] [["user.login_name = ?" login]]) (if (only-digits? source) [["user.login_source = ?" (string->number source)]] [])
                           (if (string=? codes "") [] [[(string-append "user.id " (if (said-yes? codes) "" "NOT ") "IN (SELECT uid FROM two_factor UNION SELECT user_id FROM webauthn_credential)")]])))
            (condition (joined (cons "user.type = 0" (map car parts)) " AND ")))
       (let-values (((l total) (found-page c "user" condition (apply append (map cdr parts)) (order-asked c)))) (paged! c total #t) (ok (map (cut user-for c <>) l))))))
-(def (pregexp-digits? s) (and (< 0 (string-length s) 16) (andmap char-numeric? (string->list s))))
+(def (only-digits? s) (and (< 0 (string-length s) 16) (andmap char-numeric? (string->list s))))
 (def seen-numbers '(("public" . 0) ("limited" . 1) ("private" . 2)))
 (def (seen-asked given) (let (s (or (given "visibility") "")) (cond ((string=? s "") #f) ((assoc s seen-numbers) => cdr) (else (stop 422 "[Visibility]: In")))))
 (define-admin-api! "POST" "users"
@@ -77,6 +77,12 @@
     (let* ((given (body c '(("new_username" text #t)))) (name (given "new_username")))
       (unless (and (good-name? name) (<= (string-length name) 40)) (stop 422 "[NewName]: Username"))
       (or-stop 422 (lambda () (rename-account! u name #t))) (nothing* 204))))
+(define-org! "POST" "/rename"
+  (lambda (c org)
+    (owner! c org)
+    (let* ((given (body c '(("new_name" text #t)))) (name (given "new_name")))
+      (unless (good-name? name) (stop 422 "[NewName]: Username"))
+      (or-stop 422 (lambda () (rename-account! org name #f))) (nothing* 204))))
 (define-account! "POST" "/keys" (lambda (c u) (key-added c u)))
 (define-account! "DELETE" "/keys/:"
   (lambda (c u id) (let (k (or (own-key u (whole-number id)) (missing))) (delete-key! k) (nothing* 204))))

@@ -1,0 +1,35 @@
+;; Handlebars, from Chroma (MIT, Alec Thomas and others)
+(rules "m" #f
+ ("dynamic-partial"
+  ("\\s+" "")
+  ("\\)" "p" (pop 1))
+  ("(lookup)(\\s+)(\\.|this)(\\s+)" (groups "k" "" "nv" ""))
+  ("(lookup)(\\s+)(\\S+)" (groups "k" "" (self "variable")))
+  ("[\\w-]+" "nf")
+  ("" #f (include "generic")))
+ ("generic"
+  ("" #f (include "variable"))
+  (":?\"(\\\\\\\\|\\\\\"|[^\"])*\"" "s2")
+  (":?'(\\\\\\\\|\\\\'|[^'])*'" "s1")
+  ("[0-9](\\.[0-9]*)?(eE[+-][0-9])?[flFLdD]?|0[xX][0-9a-fA-F]+[Ll]?" "m"))
+ ("root"
+  ("[^{]+" "x")
+  ("\\{\\{!.*\\}\\}" "c")
+  ("(\\{\\{\\{)(\\s*)" (groups "cs" "") (push "tag"))
+  ("(\\{\\{)(\\s*)" (groups "cp" "") (push "tag")))
+ ("tag"
+  ("\\s+" "")
+  ("\\}\\}\\}" "cs" (pop 1))
+  ("\\}\\}" "cp" (pop 1))
+  ("([#/]*)(each|if|unless|else|with|log|in(?:line)?)" (groups "k" "k"))
+  ("#\\*inline" "k")
+  ("([#/])([\\w-]+)" (groups "nf" "nf"))
+  ("([\\w-]+)(=)" (groups "na" "o"))
+  ("(>)(\\s*)(@partial-block)" (groups "k" "" "k"))
+  ("(#?>)(\\s*)([\\w-]+)" (groups "k" "" "nv"))
+  ("(>)(\\s*)(\\()" (groups "k" "" "p") (push "dynamic-partial"))
+  ("" #f (include "generic")))
+ ("variable"
+  ("[a-zA-Z][\\w-]*" "nv")
+  ("\\.[\\w-]+" "nv")
+  ("(this\\/|\\.\\/|(\\.\\.\\/)+)[\\w-]+" "nv")))

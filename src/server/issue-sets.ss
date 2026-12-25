@@ -1,6 +1,6 @@
 ;;; issue-sets.ss: a repository's labels and milestones: their pages, forms and buttons (routers/web/repo/issue_label.go, milestone.go).
-(import :std/string/misc :std/text/pregexp
-        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "page" "repo" "markup" "issues" "issue-view" "issue-write" "issue-forms")
+(import :std/string/misc "../text/patterns"
+        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "page" "repo" "markup" "issues" "issue-view" "issue-write" "issue-forms" (only-in "templates" templates-of))
 (export fault label-sets label-set colour-of new-label! change-label! delete-label! add-milestone! change-milestone! close-milestone! delete-milestone! end-of-day)
 
 (def (labels-link repo) (string-append (repo-link repo) "/labels"))
@@ -19,7 +19,7 @@
 ;;; Labels
 
 (def (colour-of s)                          ; "#aabbcc", or #f
-  (let* ((s (string-downcase (string-trim s))) (s (if (memv (string-length s) '(3 6)) (string-append "#" s) s)) (m (pregexp-match "^#(?:([0-9a-f])([0-9a-f])([0-9a-f])|[0-9a-f]{6})$" s)))
+  (let* ((s (string-downcase (string-trim s))) (s (if (memv (string-length s) '(3 6)) (string-append "#" s) s)) (m (rx-find "^#(?:([0-9a-f])([0-9a-f])([0-9a-f])|[0-9a-f]{6})$" s)))
     (and m (if (= (string-length s) 4) (apply string-append "#" (map (lambda (c) (string-append c c)) (cdr m))) s))))
 (def (new-label! repo name description colour exclusive?)
   (let (at (now)) (insert! "label" 'repo_id (id-of repo) 'org_id 0 'name name 'exclusive (if exclusive? 1 0) 'description description 'color colour 'num_issues 0 'num_closed_issues 0 'created_unix at 'updated_unix at 'archived_unix 0)))
@@ -36,9 +36,9 @@
 (def (label-set name)
   (let* ((yaml? (string=? name "Advanced")) (lines (string-split (utf8->string (read-file-bytes (string-append (assets) "/options/label/" name (if yaml? ".yaml" "")))) #\newline)))
     (if (not yaml?)
-      (filter-map (lambda (s) (let (m (pregexp-match "^\\s*(#\\S+)\\s+([^;]*?)\\s*(?:;\\s*(.*?)\\s*)?$" s)) (and m [(caddr m) (colour-of (cadr m)) (or (cadddr m) "") #f]))) lines)
+      (filter-map (lambda (s) (let (m (rx-find "^\\s*(#\\S+)\\s+([^;]*?)\\s*(?:;\\s*(.*?)\\s*)?$" s)) (and m [(caddr m) (colour-of (cadr m)) (or (cadddr m) "") #f]))) lines)
       (let loop ((l lines) (current #f) (out []))
-        (let ((m (and (pair? l) (pregexp-match "^\\s*(- )?\\s*(name|color|description|exclusive):\\s*\"?(.*?)\"?\\s*$" (car l)))) (done (lambda () (if current (cons (let (of (lambda (k) (let (p (assoc k current)) (if p (cdr p) "")))) [(of "name") (colour-of (of "color")) (of "description") (string=? (of "exclusive") "true")]) out) out))))
+        (let ((m (and (pair? l) (rx-find "^\\s*(- )?\\s*(name|color|description|exclusive):\\s*\"?(.*?)\"?\\s*$" (car l)))) (done (lambda () (if current (cons (let (of (lambda (k) (let (p (assoc k current)) (if p (cdr p) "")))) [(of "name") (colour-of (of "color")) (of "description") (string=? (of "exclusive") "true")]) out) out))))
           (cond ((null? l) (reverse (done))) ((not m) (loop (cdr l) current out)) ((cadr m) (loop (cdr l) [(cons (caddr m) (cadddr m))] (done))) (else (loop (cdr l) (cons (cons (caddr m) (cadddr m)) (or current [])) out))))))))
 
 (define-repo-page! "labels"
@@ -91,7 +91,7 @@
   (count-milestones! repo))
 (def (delete-milestone! repo m)
   (run! "DELETE FROM milestone WHERE id = ?" (id-of m)) (count-milestones! repo) (run! "UPDATE issue SET milestone_id = 0 WHERE milestone_id = ?" (id-of m)) (run! "UPDATE repository SET updated_unix = ? WHERE id = ?" (now) (id-of repo)))
-(def (milestone-here repo id) (and (pregexp-match "^[1-9][0-9]{0,14}$" id) (row "SELECT * FROM milestone WHERE id = ? AND repo_id = ?" (string->number id) (id-of repo))))
+(def (milestone-here repo id) (and (rx-find "^[1-9][0-9]{0,14}$" id) (row "SELECT * FROM milestone WHERE id = ? AND repo_id = ?" (string->number id) (id-of repo))))
 (def (shown-milestone rq repo m directory)
   (let (o (milestone-object m (repo-link repo))) (set-field! o 'RenderedContent (marked (hash-ref m 'content) rq (reference-names repo (rq-user rq) directory))) o))
 (def (end-of-day s)                         ; "2027-03-01" => its last second; "" => never; else #f
@@ -127,7 +127,7 @@
         (begin
           (put! rq 'Title (hash-ref m 'name) 'Milestone (shown-milestone rq repo m directory))
           (assign-list! rq repo o mode (cond ((not (can? mode repo 3 1)) #f) ((not (can? mode repo 2 1)) #t) (else 'both)) (id-of m) (int-of rq "project"))
-          (put! rq 'NewIssueChooseTemplate #f 'CanWriteIssues (can? mode repo 2 2) 'CanWritePulls (can? mode repo 3 2))
+          (put! rq 'NewIssueChooseTemplate (let-values (((l bad) (templates-of repo))) (pair? l)) 'CanWriteIssues (can? mode repo 2 2) 'CanWritePulls (can? mode repo 3 2))
           (page rq 200 "repo/issue/milestone_issues"))))))
 
 (define-form! "milestones"

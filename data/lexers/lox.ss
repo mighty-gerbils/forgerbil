@@ -1,0 +1,20 @@
+;; lox, from Chroma (MIT, Alec Thomas and others)
+(rules "ms" #t
+ ("root"
+  ("" #f (include "whitespace"))
+  ("//.*?\\n" "c1")
+  ("(and|break|case|continue|default|else|for|if|or|print|return|super|switch|this|while)\\b" "k")
+  ("(false|nil|true)\\b" "kc")
+  ("(class)(\\s+)([a-zA-Z_]\\w*)" (groups "kd" "" "nc"))
+  ("(fun)(\\s+)([a-zA-Z_]\\w*)" (groups "kd" "" "nf"))
+  ("(const)(\\s+)([a-zA-Z_]\\w*)" (groups "kd" "" "no"))
+  ("(var)(\\s+)([a-zA-Z_]\\w*)" (groups "kd" "" "nv"))
+  ("\\d+(\\.\\d*|[eE][+\\-]?\\d+)" "mf")
+  ("[0-9][0-9]*" "mi")
+  ("\"(\\\\\\\\|\\\\\"|[^\"])*\"" "s2")
+  ("!|\\+|-|\\*|/|<|>|=" "o")
+  ("[{}():;.,]" "p")
+  ("[a-zA-Z_]\\w*" "nv"))
+ ("whitespace"
+  ("\\n" "")
+  ("\\s+" "")))

@@ -27,23 +27,24 @@
         (cond ((zero? n) (apply u8vector-append (reverse chunks)))
               ((> (+ size n) limit) (raise (plain 413 "The request is too large.\n")))
               (else (loop (cons (subu8vector chunk 0 n) chunks) (+ size n))))))))
-;; the fields of a form, however it was sent: name=value&…, in parts, or a JSON object. Files are left out.
+;; the fields of a form, however it was sent: name=value&…, in parts, or a JSON object. Files are left out, but for a picture
+;; (a file called `avatar`): that is bytes.
 ;; What can't be read is answered with 400 (raised: main.ss gives a raised answer as it is).
 (def (form rq)
   (let (body (read-body rq 4194304)) (with-catch (lambda (e) (raise (if (answer? e) e (plain 400 "This form can't be read.\n")))) (lambda () (let (f (form-of (or (header rq "Content-Type") "") body)) (if (no-nul-in? f) f (error "a form with a NUL")))))))
 (def (form-of type body)
   (let (boundary (multipart-boundary type))
     (when (and (not boundary) (string-prefix? "multipart/" (string-downcase type))) (error "a form in parts without its boundary"))
-    (cond (boundary (map (lambda (p) (cons (part-name p) (utf8->string (part-body p)))) (filter (lambda (p) (not (part-file-name p))) (multipart-parts body boundary))))
+    (cond (boundary (map (lambda (p) (cons (part-name p) (if (part-file-name p) (part-body p) (utf8->string (part-body p))))) (filter (lambda (p) (or (not (part-file-name p)) (equal? (part-name p) "avatar"))) (multipart-parts body boundary))))
           ((string-prefix? "application/json" (string-downcase type))
-           (let (t (string->json (utf8->string body) (JSONReadOptions object-as-hash: #t))) (if (hash-table? t) (map (lambda (p) (cons (if (symbol? (car p)) (symbol->string (car p)) (car p)) (cond ((void? (cdr p)) "") ((hash-table? (cdr p)) (cdr p)) (else (go-text (cdr p)))))) (hash->list t)) [])))
+           (let (t (string->json (utf8->string body) (JSONReadOptions object-as-hash: #t))) (if (hash-table? t) (map (lambda (p) (cons (if (symbol? (car p)) (symbol->string (car p)) (car p)) (cond ((void? (cdr p)) "") ((or (hash-table? (cdr p)) (and (list? (cdr p)) (andmap hash-table? (cdr p))) (and (vector? (cdr p)) (andmap hash-table? (vector->list (cdr p))))) (cdr p)) (else (go-text (cdr p)))))) (hash->list t)) [])))
           (else (decoded-query (utf8->string body))))))
 (def (form-value form name) (let (p (assoc name form)) (if p (or (cdr p) "") "")))
 
 ;;; An answer written as it is made. write is given what takes its bytes: (take buffer how-many). The status is sent by then, so when
 ;;; write fails the connection is cut without the last chunk: nobody may take a piece for the whole.
-(def (stream! rq (res : ResponseHandler) headers write)
-  (using (writer (res.begin! (status-code->status 200) headers) : BufferedWriter)
+(def (stream! rq (res : ResponseHandler) headers write (status 200))
+  (using (writer (res.begin! (status-code->status status) headers) : BufferedWriter)
     (with-catch
      (lambda (e)
        (log-line "broken off: " (rq-method rq) " /" (string-join (rq-path rq) "/") ": " (call-with-output-string (cut display-exception e <>)))

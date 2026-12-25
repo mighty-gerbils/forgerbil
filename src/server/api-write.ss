@@ -1,7 +1,7 @@
 ;;; api-write.ss: what the API changes besides code: issues, comments, labels, milestones, reactions, pins, locks, who follows
 ;;; an issue (routers/api/v1/repo). The changes themselves are those of the pages: issue-write, issue-sets.
 ;;; What someone may do is always asked of call-mode, which the token has already narrowed.
-(import :std/net/http/server :std/string/misc :std/text/pregexp
+(import :std/net/http/server :std/string/misc "../text/patterns"
         "../template/value" "settings" "locale" "helpers" "db" "events" "model" "web" "issues" "issue-view" "issue-write" "issue-sets" "api" "api-objects"
         (only-in "issue-forms" mine? reported? reopen-pull after-delete allowed-reactions reaction-blocked? blank-text?)
         (only-in "api-read" ok the-issue milestone-named either-unit! row-id page-or-all listed!))
@@ -63,7 +63,7 @@
       (when (and (pull? i) (not close?)) (let (ready ((reopen-pull) u repo i (repo-path repo))) (when (pair? ready) (stop 409 (apply tr-words ready)))))
       (case (set-closed! u repo i close?)
         ((dependencies) (stop 412 (string-append "cannot close this " (if (pull? i) "pull request" "issue") " because it still has open dependencies"))) ((blocked) (refuse "You are blocked here.")) (else (void))))))
-(def (tr-words key . args) (pregexp-replace* "<[^>]*>" (safe-text (apply tr key args)) ""))
+(def (tr-words key . args) (rx-replace* "<[^>]*>" (safe-text (apply tr key args)) ""))
 
 (define-repo-change! "POST" "issues" ["issue"] 2
   (lambda (c)

@@ -1,8 +1,8 @@
 ;;; pushes.ss: what follows a push, however it was made: the feed, tags, issues its commits name, and the pull requests of
 ;;; its branches (services/repository/push.go, services/pull/pull.go, check.go, patch.go). It happens after the answer, in
 ;;; one thread, in order; pull requests still being looked at when the server stops are looked at when it starts again.
-(import :std/string/misc :std/text/pregexp
-        "../template/value" "settings" "locale" "helpers" "db" "events" "git" "model" "protection" "web" "repo" "markup" "commits" "issues" "issue-view" "issue-write" "pulls")
+(import (only-in "lfs" lfs-size) :std/string/misc "../text/patterns"
+        "../template/value" "settings" "locale" "helpers" "db" "events" "git" "model" (only-in "signatures" signed-of) "protection" "web" (only-in "language" count-languages!) "repo" "markup" "commits" "issues" "issue-view" "issue-write" "pulls")
 (export #t)
 
 ;;; Later
@@ -13,9 +13,10 @@
 
 ;;; What changed: ((ref old new) …), ids or #f
 
+;; by their names, as git sends them: so tags stand in the same order in lists that have no other
 (def (ref-changes before after)
-  (append (filter-map (lambda (r) (let (old (assoc (car r) before)) (and (not (and old (equal? (cdr old) (cdr r)))) [(car r) (and old (cdr old)) (cdr r)]))) after)
-          (filter-map (lambda (r) (and (not (assoc (car r) after)) [(car r) (cdr r) #f])) before)))
+  (list-sort (lambda (a b) (string<? (car a) (car b))) (append (filter-map (lambda (r) (let (old (assoc (car r) before)) (and (not (and old (equal? (cdr old) (cdr r)))) [(car r) (and old (cdr old)) (cdr r)]))) after)
+          (filter-map (lambda (r) (and (not (assoc (car r) after)) [(car r) (cdr r) #f])) before))))
 
 (def (folder-size path)
   (let ((info (with-catch false (lambda () (file-info path #f)))))
@@ -27,7 +28,7 @@
 ;; repo's row may be old by now: its default branch and so on are read again
 (def (pushed! u repo changes)
   (let* ((repo (repo-by-id (id-of repo))) (directory (repo-path repo)) (size (folder-size directory)))
-    (run! "UPDATE repository SET size = ? + coalesce(lfs_size, 0), git_size = ? WHERE id = ?" size size (id-of repo))
+    (let (large (lfs-size (id-of repo))) (run! "UPDATE repository SET size = ?, git_size = ?, lfs_size = ? WHERE id = ?" (+ size large) size large (id-of repo)))
     (for-each
      (lambda (c)
        (with ([ref old new] c)
@@ -35,35 +36,38 @@
           ((string-prefix? "refs/tags/" ref) (tag-pushed! u repo directory ref old new))
           ((string-prefix? "refs/heads/" ref) (branch-pushed! u repo directory ref (substring ref 11 (string-length ref)) old new)))))
      changes)
-    (run! "UPDATE repository SET updated_unix = ? WHERE id = ?" (now) (id-of repo))))
+    (run! "UPDATE repository SET updated_unix = ? WHERE id = ?" (now) (id-of repo))
+    (count-languages! repo directory)))
 
 ;;; The feed's words for commits: a struct of Forgejo's as JSON
 
 (def (zoned-time seconds zone)              ; 2026-12-22T17:10:18-07:00
-  (let* ((sign (if (char=? (string-ref zone 0) #\-) -1 1)) (n (lambda (i) (string->number (substring zone i (+ i 2))))) (off (* sign (+ (* 3600 (n 1)) (* 60 (n 3))))) (m (pregexp-match "^(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2})" (rfc3339 (+ seconds off)))))
+  (let* ((sign (if (char=? (string-ref zone 0) #\-) -1 1)) (n (lambda (i) (string->number (substring zone i (+ i 2))))) (off (* sign (+ (* 3600 (n 1)) (* 60 (n 3))))) (m (rx-find "^(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2})" (rfc3339 (+ seconds off)))))
     (string-append (cadr m) (if (zero? off) "Z" (string-append (substring zone 0 3) ":" (substring zone 3 5))))))
-(def (commit-data c)
+(def (commit-data directory c)
   (vector "Sha1" (commit-hash c) "Message" (abridged (commit-message c)) "AuthorEmail" (commit-author-email c) "AuthorName" (commit-author-name c) "CommitterEmail" (commit-committer-email c) "CommitterName" (commit-committer-name c)
-          "Signature" (void) "Verification" (void) "Timestamp" (zoned-time (commit-author-time c) (commit-author-zone c))))
+          "Signature" (let (p (signed-of directory (commit-hash c))) (if (pair? p) (vector "Signature" (car p) "Payload" (text-of (cdr p))) (void))) "Verification" (void) "Timestamp" (zoned-time (commit-author-time c) (commit-author-zone c))))
 (def (push-data repo commits head old (new (and head (commit-hash head)))) ; commits: newest first; old, new: what to compare, or #f
-  (go-json (vector "Commits" (map commit-data (first-of commits (or (string->number (setting "ui.FEED_MAX_COMMIT_NUM" "5")) 5))) "HeadCommit" (if head (commit-data head) (void))
+  (def directory (repo-path repo))
+  (go-json (vector "Commits" (map (cut commit-data directory <>) (first-of commits (or (string->number (setting "ui.FEED_MAX_COMMIT_NUM" "5")) 5))) "HeadCommit" (if head (commit-data directory head) (void))
                    "CompareURL" (if (and old head) (compare-path repo old new) "") "Len" (length commits))))
 (def (compare-path repo old new) (string-append (path-escape (hash-ref repo 'owner_name)) "/" (path-escape (hash-ref repo 'name)) "/compare/" (path-escape-segments old) "..." new))
 (def no-commit (make-string 40 #\0))
 
 ;;; A tag
 
+(def (unsigned s) (let (m (rx-find "^((?:.|\n)*?\n)-----BEGIN (?:PGP|SSH) SIGNATURE-----\n" s)) (if m (cadr m) s)))
 ;; what a tag says: => (values its words, or its commit's, who made it (a user or #f), when, how many commits it has, whether it has words of its own)
 (def (tag-facts directory ref new)
   (let* ((c (read-commit directory new)) (s (or (git-text directory "for-each-ref" "--format=%(objecttype)%00%(taggeremail:trim)%00%(taggerdate:unix)%00%(contents)" ref) "")) (parts (pieces s)) (tag? (and (= (length parts) 4) (string=? (car parts) "tag") (not (string=? (caddr parts) "")))))
-    (values (if (= (length parts) 4) (let (s (cadddr parts)) (substring s 0 (max 0 (- (string-length s) 1)))) (commit-message c)) (user-of-email (if tag? (cadr parts) (commit-author-email c))) (if tag? (string->number (caddr parts)) (commit-author-time c)) (commit-count directory new) tag?)))
+    (values (if (= (length parts) 4) (let* ((s (cadddr parts)) (s (substring s 0 (max 0 (- (string-length s) 1))))) (if tag? (unsigned s) s)) (commit-message c)) (user-of-email (if tag? (cadr parts) (commit-author-email c))) (if tag? (string->number (caddr parts)) (commit-author-time c)) (commit-count directory new) tag?)))
 (def (tag-row! repo name author title sha count note at)
   (insert! "release" 'repo_id (id-of repo) 'publisher_id (if author (id-of author) 0) 'tag_name name 'original_author "" 'original_author_id 0 'lower_tag_name (string-downcase name) 'target "" 'title title 'sha1 sha 'num_commits count 'note note 'is_draft 0 'is_prerelease 0 'is_tag 1 'created_unix at))
 (def (tag-pushed! u repo directory ref old new)
   (let* ((name (substring ref 10 (string-length ref))) (release (row "SELECT * FROM release WHERE repo_id = ? AND lower_tag_name = ?" (id-of repo) (string-downcase name))) (c (and new (read-commit directory new))))
     (cond
      (c
-      (let*-values (((raw author at count own?) (tag-facts directory ref new)) ((words) (if own? raw (string-trim raw))) ((n) (string-index words #\newline)) ((title) (if n (substring words 0 n) words)) ((note) (if n (substring words (+ n 1) (string-length words)) "")))
+      (let*-values (((raw author at count own?) (tag-facts directory ref new)) ((words) raw) ((n) (string-index words #\newline)) ((title) (if n (substring words 0 n) words)) ((note) (if n (substring words (+ n 1) (string-length words)) "")))
         (in-transaction
          (lambda ()
            (let (id (string-trim (or (git-text directory "rev-parse" "--verify" "--quiet" "--end-of-options" ref) new)))
@@ -82,7 +86,7 @@
 (def (tell-no-tag! u repo ref old) (tell! u repo 'push ref old #f [] #f "") (tell! u repo 'delete ref))
 (def (user-of-email email)
   (and (not (string=? email ""))
-       (or (row "SELECT user.* FROM email_address e JOIN user ON user.id = e.uid WHERE e.lower_email = ? AND e.is_activated = 1" (string-downcase email)) (row "SELECT * FROM user WHERE email = ? AND type = 0" (string-downcase email)))))
+       (or (owner-of-address email) (row "SELECT * FROM user WHERE email = ? AND type = 0" (string-downcase email)))))
 
 ;;; A branch
 
@@ -136,7 +140,7 @@
                 (git-text to "update-ref" (head-ref pr) id) id)))))
 
 (def (diverging directory base head)        ; how many commits only the head has, and only the base
-  (let* ((s (or (git-text directory "rev-list" "--count" "--left-right" (string-append base "..." head) "--") "")) (m (pregexp-match "^(\\d+)\\s+(\\d+)" s))) (if m (values (string->number (caddr m)) (string->number (cadr m))) (values 0 0))))
+  (let* ((s (or (git-text directory "rev-list" "--count" "--left-right" (string-append base "..." head) "--") "")) (m (rx-find "^(\\d+)\\s+(\\d+)" s))) (if m (values (string->number (caddr m)) (string->number (cadr m))) (values 0 0))))
 
 ;; both sides put together: => the tree, or #f; and the files in conflict; and git's words
 (def (merged-tree directory base head (from #f))
@@ -156,6 +160,9 @@
         (let (l (let skip ((l (cdr l)) (n n)) (if (zero? n) l (skip (cdr l) (- n 1))))) (loop (cddr l) (cons (cadr l) out)))))))
 
 ;; can it be merged? 0 conflict, 1 being looked at, 2 yes, 4 error, 5 nothing changes, 6 all of it is there already
+;; what merges.ss does with it: is it in the branch already, without us; may what was planned happen now
+(def went-in (make-parameter void))
+(def now-ready (make-parameter void))
 (def (look-at-pull! pr (count? #t))         ; count?: also how many commits lie between
   (let* ((directory (repo-path (repo-by-id (hash-ref pr 'base_repo_id)))) (base (branch-commit directory (text (hash-ref pr 'base_branch)))) (head (commit-id directory (head-ref pr))))
     (if (not (and base head)) (run! "UPDATE pull_request SET status = 4, merged_unix = ? WHERE id = ? AND has_merged = 0" (now) (id-of pr))
@@ -164,6 +171,7 @@
                     ((status) (cond ((string=? from head) 6) ((and tree (string=? tree (commit-tree (read-commit directory base)))) 5) (tree 2) ((pair? files) 0) (else 4))))
         (run! "UPDATE pull_request SET status = ?, merge_base = ?, conflicted_files = ?, changed_protected_files = ?, merged_unix = ? WHERE id = ? AND has_merged = 0"
               status from (if (pair? files) (go-json files) "null") (if (eqv? status 2) (let* ((rule (rule-of pr)) (l (and rule (protected-files directory rule from head 10)))) (if l (go-json l) "null")) (or (hash-ref pr 'changed_protected_files) "null")) (now) (id-of pr))
+        (case status ((6) (later (lambda () ((went-in) pr)))) ((2) (later (lambda () ((now-ready) pr)))))
         (when count? (run! "UPDATE pull_request SET commits_ahead = ?, commits_behind = ? WHERE id = ? AND has_merged = 0" ahead behind (id-of pr)))))))
 ;; merged_unix is when the row last changed, whatever its name says, until it is merged
 (def (being-looked-at! pr) (run! "UPDATE pull_request SET status = 1, merged_unix = ? WHERE id = ? AND has_merged = 0" (now) (id-of pr)))
@@ -211,7 +219,7 @@
 
 (def (seconds-of duration default)           ; Go's text for a time, whole numbers only: 24h, 1h30m
   (let loop ((rest duration) (sum 0))
-    (let (m (pregexp-match "^([0-9]+)([hms])(.*)$" rest))
+    (let (m (rx-find "^([0-9]+)([hms])(.*)$" rest))
       (cond (m (loop (cadddr m) (+ sum (* (string->number (cadr m)) (cdr (assoc (caddr m) '(("h" . 3600) ("m" . 60) ("s" . 1))))))))
             ((and (string=? rest "") (not (string=? duration ""))) sum)
             (else default)))))

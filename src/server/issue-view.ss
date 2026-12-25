@@ -1,10 +1,10 @@
 ;;; issue-view.ss: the page of one issue or pull request: its comments and what is beside them (ViewIssue in routers/web/repo/issue.go).
-(import :std/string/misc :std/text/pregexp :std/encoding/json
-        "../template/value" "settings" "locale" "helpers" "db" "files" "model" "git" "web" "repo" "markup" "issues")
+(import (only-in "projects" project-by-id project-object deleted-project) :std/string/misc "../text/patterns" :std/encoding/json
+        (only-in "templates" template-choices?) "../template/value" "settings" "locale" "helpers" "db" "files" "model" "git" "web" "repo" "markup" "issues")
 (export #t)
 
-(def (marked s rq names)                    ; Markdown of an issue; names: what @name, #number and commit ids point at
-  (let (s (text s)) (if (string=? (string-trim s) "") (html "") (or (markdown->html s (make-links (data rq 'RepoLink) "" "" #f) names) (html-text s)))))
+(def (marked s rq names (comment? #t))                    ; Markdown of an issue; names: what @name, #number and commit ids point at
+  (let (s (text s)) (if (string=? (string-trim s) "") (html "") (or (markdown->html s (make-links (data rq 'RepoLink) "" "" #f) names comment?: comment?) (html-text s)))))
 
 ;;; Reactions
 
@@ -49,7 +49,7 @@
          (let* ((uuid (hash-ref a 'uuid)) (external (text (hash-ref a 'external_url))))
            (new-object 'Attachment 'ID (hash-ref a 'id) 'UUID uuid 'Name (hash-ref a 'name) 'Size (count-of (hash-ref a 'size)) 'DownloadURL (if (string=? external "") (string-append (app-url) "attachments/" (path-escape uuid)) external) 'ExternalURL external)))
        (rows "SELECT * FROM attachment WHERE issue_id = ? AND coalesce(comment_id, 0) = ? ORDER BY id" issue-id comment-id)))
-(define-helper! "FilenameIsImage" (lambda (name) (and (pregexp-match "\\.(?i:png|jpe?g|gif|webp|bmp|svg|avif)$" name) #t)))
+(define-helper! "FilenameIsImage" (lambda (name) (and (rx-find "\\.(?i:png|jpe?g|gif|webp|bmp|svg|avif)$" name) #t)))
 
 ;;; Comments
 
@@ -68,7 +68,7 @@
   (let* ((of (cut hash-ref c <>)) (id (of 'id)) (type (of 'type)) (poster-id (of 'poster_id)) (original (text (of 'original_author))) (n (lambda (k) (count-of (of k)))) (ref-issue (delay (issue-by-id (of 'ref_issue_id))))
          (ref (lambda (f) (lambda _ (let (i (force ref-issue)) (if i (f (brief-issue i)) ""))))) (assignee (n 'assignee_id)) (content (text (of 'content)))
          (milestone (lambda (k) (let (id (n k)) (if (zero? id) (void) (let (m (row "SELECT * FROM milestone WHERE id = ?" id)) (if m (let (o (milestone-object m (repo-link repo))) (set-field! o 'IsGhost #f) o) (new-object 'Milestone 'ID -1 'Name (tr-text "repo.issues.deleted_milestone") 'IsGhost #t))))))) 
-         (project (lambda (k) (let (id (n k)) (if (zero? id) (void) (let (p (row "SELECT * FROM project WHERE id = ?" id)) (new-object 'Project 'ID id 'IsGhost (not p) 'Title (if p (hash-ref p 'title) (tr-text "repo.issues.deleted_project")) 'Type (if p (hash-ref p 'type) 2) 'Link (lambda _ (string-append (repo-link repo) "/projects/" (number->string id)))))))))
+         (project (lambda (k) (let (id (n k)) (if (zero? id) (void) (let (p (project-by-id id)) (if p (project-object p) (deleted-project id)))))))
          (target (and (memv type '(9 27)) (if (> assignee 0) (let (u (user-or-ghost assignee)) (set-field! u 'Type "user") u) (and (> (n 'assignee_team_id) 0) (let (t (row "SELECT * FROM team WHERE id = ?" (n 'assignee_team_id))) (new-object 'Team 'ID (n 'assignee_team_id) 'Name (if t (hash-ref t 'name) "Ghost team") 'Type "team" 'Link ""))))))
          (request (and (eqv? type 27) target (new-object 'RequestReviewTarget 'ID (field target 'ID []) 'Name (if (> assignee 0) (field target 'GetDisplayName []) (field target 'Name [])) 'Type (field target 'Type []) 'Link (lambda _ (if (> assignee 0) (field target 'HomeLink []) "")))))
          (removed? (on? (of 'removed_assignee))) (label (and (eqv? type 7) (let (l (row "SELECT * FROM label WHERE id = ?" (n 'label_id))) (and l (label-object l))))) (dependent (and (memv type '(19 20)) (issue-by-id (of 'dependent_issue_id))))
@@ -141,10 +141,10 @@
 (def (config-on? t k default) (let (v (or (hash-get t k) (hash-get t (symbol->string k)))) (cond ((or (hash-key? t k) (hash-key? t (symbol->string k))) (eq? v #t)) (else default))))
 (def (upload-context! rq link (index #f)) ; index: of the issue the files are for
   (let (types (types-for-issues))
-    (put! rq 'IsAttachmentEnabled (attachments-on?) 'UploadUrl (string-append link "/issues/attachments") 'UploadRemoveUrl (string-append link "/issues/attachments/remove") 'UploadLinkUrl (string-append link "/issues/" (if index (string-append (number->string index) "/") "") "attachments") 'UploadAccepts (pregexp-replace* "\\|" types ",")
+    (put! rq 'IsAttachmentEnabled (attachments-on?) 'UploadUrl (string-append link "/issues/attachments") 'UploadRemoveUrl (string-append link "/issues/attachments/remove") 'UploadLinkUrl (string-append link "/issues/" (if index (string-append (number->string index) "/") "") "attachments") 'UploadAccepts (rx-replace* "\\|" types ",")
       'UploadMaxFiles (or (string->number (setting "attachment.MAX_FILES" "5")) 5) 'UploadMaxSize (or (string->number (setting "attachment.MAX_SIZE" "2048")) 2048))))
 (def (hidden-types u)
-  (let* ((s (and u (value "SELECT setting_value FROM user_setting WHERE user_id = ? AND setting_key = 'issue.hidden_comment_types'" (hash-ref u 'id)))) (n (or (and s (pregexp-match "^[0-9]{1,30}$" s) (string->number s)) 0)))
+  (let* ((s (and u (value "SELECT setting_value FROM user_setting WHERE user_id = ? AND setting_key = 'issue.hidden_comment_types'" (hash-ref u 'id)))) (n (or (and s (rx-find "^[0-9]{1,30}$" s) (string->number s)) 0)))
     (make-func (lambda (type) (not (bit-set? type n))))))
 
 (def pull-details! (make-parameter void))   ; what a pull request's page has besides: pulls.ss
@@ -171,17 +171,17 @@
       (set-field! issue 'RenderedContent (marked (hash-ref i 'content) rq names)) (set-field! issue 'Attachments (attachments-of id 0)) (set-field! issue 'Reactions (reactions-of id 0))
       (set-field! o 'IsTimetrackerEnabled (lambda _ (and tracking? #t))) (set-field! o 'IsDependenciesEnabled (lambda _ dependencies?)) (set-field! o 'OriginalURL (text (hash-ref repo 'original_url)))
       (upload-context! rq link (hash-ref i 'index))
-      (put! rq 'IssueType (cond ((and pull? (not (can? mode repo 2 1))) "pulls") ((and (not pull?) (not (can? mode repo 3 1))) "issues") (else "all")) 'IsModerationEnabled #f 'IsProjectsEnabled (can? mode repo 8 1) 'IsOwnerProjectsEnabled #t 'OwnerHasProjects #f
+      (put! rq 'IssueType (cond ((and pull? (not (can? mode repo 2 1))) "pulls") ((and (not pull?) (not (can? mode repo 3 1))) "issues") (else "all")) 'IsModerationEnabled #f 'IsProjectsEnabled (can? mode repo 8 1)
         'Title (string-append "#" (number->string (hash-ref i 'index)) " - " (with-aliases title)) 'Participants (participants-of issue all) 'Reference (field issue 'Ref []) 'RefEndName (short-ref (field issue 'Ref []))
         'SignInLink (string-append "/user/login?redirect_to=" (query-escape (data rq 'Link))) 'HasProjectsWritePermission (can? mode repo 8 2) 'IsRepoAdmin (and u (at-least? mode 3)) 'LockReasons (map string-trim (string-split (setting "repository.issue.LOCK_REASONS" "Too heated,Off-topic,Spam,Resolved") #\,))
-        'PinEnabled (not (string=? (setting "repository.issue.MAX_PINNED" "3") "0")) 'NewPinAllowed (or (field issue 'IsPinned []) (< (value "SELECT count(*) FROM issue WHERE repo_id = ? AND is_pull = ? AND pin_order > 0" (hash-ref repo 'id) (if pull? 1 0)) (or (string->number (setting "repository.issue.MAX_PINNED" "3")) 3)))
+        'NewIssueChooseTemplate (and (not (on? (hash-ref i 'is_pull))) (template-choices? repo)) 'PinEnabled (not (string=? (setting "repository.issue.MAX_PINNED" "3") "0")) 'NewPinAllowed (or (field issue 'IsPinned []) (< (value "SELECT count(*) FROM issue WHERE repo_id = ? AND is_pull = ? AND pin_order > 0" (hash-ref repo 'id) (if pull? 1 0)) (or (string->number (setting "repository.issue.MAX_PINNED" "3")) 3)))
         'EnableFeed #t 'FeedURL (field issue 'HTMLURL []) 'OpenGraphTitle title 'OpenGraphURL (field issue 'HTMLURL []) 'OpenGraphDescription (text (hash-ref i 'content)) 'OpenGraphImageURL (string-append (field issue 'HTMLURL []) "/summary-card")
         'OpenGraphImageAltText (tr "repo.issues.summary_card_alt" title (field o 'FullName [])) 'LatestCloseCommentID (if closing (field closing 'ID []) 0) 'ShouldShowCommentType (hidden-types u) 'AllowCrossRepositoryDependencies (setting-on? "service.ALLOW_CROSS_REPOSITORY_DEPENDENCIES" #t)
         'IsBlocked (and u (value "SELECT id FROM forgejo_blocked_user WHERE block_id = ? AND user_id IN (?, ?) LIMIT 1" me (hash-ref i 'poster_id) (hash-ref repo 'owner_id)) #t) 'BaseName (hash-ref repo 'owner_name) 'CanCreateIssueDependencies (and u write? dependencies?)
         'IssueWatch (if u (new-object 'IssueWatch 'UserID me 'IssueID id 'IsWatching (watching-issue? u i repo)) (new-object 'IssueWatch 'UserID 0 'IssueID 0 'IsWatching #f))
         'Branches (branch-names refs (text (hash-ref repo 'default_branch))) 'Tags (map (cut hash-ref <> 'tag_name) (rows "SELECT tag_name FROM release WHERE repo_id = ? AND is_draft = 0 ORDER BY created_unix DESC, id DESC" (hash-ref repo 'id))))
       (put! rq 'NumParticipants (length (data rq 'Participants)))
-      (when write? (team-mentions! rq repo) (put! rq 'OpenMilestones (milestones repo #f) 'ClosedMilestones (milestones repo #t) 'Assignees (repo-assignees repo u) 'OpenProjects (repo-projects repo #f) 'ClosedProjects (repo-projects repo #t)))
+      (when write? (team-mentions! rq repo) (put! rq 'OpenMilestones (milestones repo #f) 'ClosedMilestones (milestones repo #t) 'Assignees (repo-assignees repo u) 'OpenProjects (projects-shown u repo mode #f) 'ClosedProjects (projects-shown u repo mode #t) 'OwnerHasProjects (owner-has-projects? u repo) 'IsOwnerProjectsEnabled #t))
       (when u (read-by! me i))
       (when tracking? (times! rq u i (may-track? u repo i mode)))
       (let-values (((by hidden) (dependencies "SELECT issue.* FROM issue JOIN issue_dependency d ON d.dependency_id = issue.id WHERE d.issue_id = ? ORDER BY issue.created_unix DESC, issue.id DESC" id repo u)) ((blocks blocks-hidden) (dependencies "SELECT issue.* FROM issue JOIN issue_dependency d ON d.issue_id = issue.id WHERE d.dependency_id = ? ORDER BY issue.created_unix DESC, issue.id DESC" id repo u)))

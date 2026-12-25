@@ -1,0 +1,62 @@
+;; PSL, from Chroma (MIT, Alec Thomas and others)
+(rules "m" #f
+ ("accept-directive"
+  (".+$" "c1"))
+ ("classdef-directive"
+  ("\\s+" "")
+  ("delimiter|extends" "k")
+  ("public" "kd")
+  ("=" "o")
+  ("[\\w\\d]+" "nc"))
+ ("directive"
+  ("ACCEPT" "kp" (push "accept-directive"))
+  ("CLASSDEF" "kp" (push "classdef-directive"))
+  ("IF|ELSEIF" "kp" (push "if-directive"))
+  ("PACKAGE" "kp" (push "package-directive"))
+  ("PROPERTYDEF" "kp" (pop 1))
+  ("INFO|WARN" "kp" (push "warn-directive"))
+  ("OPTION" "kp" (push "option-directive"))
+  ("BYPASS|ELSE|END|ENDBYPASS|ENDIF|OPTIMIZE" "kp" (push "other-directive")))
+ ("if-directive"
+  (".+$" #f (include "root")))
+ ("option-directive"
+  ("\\s+" "")
+  ("ON|OFF" "kc" (pop 1))
+  ("[\\w\\d]+" "n"))
+ ("other-directive"
+  (".+$" "c1"))
+ ("package-directive"
+  ("\\s+" "")
+  ("\\w+" "n")
+  ("" #f (include "root")))
+ ("root"
+  ("[^\\S\\n]+" "")
+  ("\\\\\\n" "")
+  ("\\n" "")
+  ("//.*$" "c1")
+  ("/(\\\\\\n)?[*](.|\\n)*?[*](\\\\\\n)?/" "cm")
+  ("\\+|-|\\*|\\/|\\b%\\b|<|>|=|'|\\band\\b|\\bor\\b|_|:|!" "o")
+  ("[{}(,)\\[\\]]" "p" (push "root"))
+  ("#" "kp" (push "directive"))
+  ("\\.?\\d+" "m")
+  ("\"" "s" (push "string"))
+  ("\\b(do|set|if|else|for|while|quit|catch|return|ret|while)\\b" "k")
+  ("\\b(true|false)\\b" "kc")
+  ("\\btype\\b" "kd" (push "typename"))
+  ("\\b(public|req|private|void)\\b" "kd")
+  ("\\b(Boolean|String|Number|Date)\\b" "kt")
+  ("(\\${0,2}[_a-zA-z]\\w*)?(\\^[_a-zA-Z]\\w*)" (groups "nf" "nc"))
+  ("([_a-zA-z]\\w*)(\\.[_a-zA-Z]\\w*)(\\()" (groups "n" "nf" "p"))
+  ("(\\${0,2}[_a-zA-z]\\w*)(\\.[_a-zA-Z]\\w*)" (groups "n" "py"))
+  ("\\.?(%|\\${0,2})[_a-zA-Z]\\w*" "n"))
+ ("string"
+  ("\"" "s" (pop 1))
+  ("\\\\([\\\\abfnrtv\"\\']|x[a-fA-F0-9]{2,4}|u[a-fA-F0-9]{4}|U[a-fA-F0-9]{8}|[0-7]{1,3})" "se")
+  ("[^\\\\\"\\n]+" "s")
+  ("\\\\\\n" "s")
+  ("\\\\" "s"))
+ ("typename"
+  ("\\s+" "")
+  ("\\b(public|req|private|void)\\b" "kd")
+  ("([_a-zA-Z]\\w*)?(\\s+)([_a-zA-Z]\\w*)" (groups "nc" "" "n") (pop 1))
+  ("" #f (pop 1))))

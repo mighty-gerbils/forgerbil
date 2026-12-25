@@ -1,0 +1,20 @@
+;; Smarty, from Chroma (MIT, Alec Thomas and others)
+(rules "ms" #f
+ ("root"
+  ("[^{]+" "x")
+  ("(\\{)(\\*.*?\\*)(\\})" (groups "cp" "c" "cp"))
+  ("(\\{php\\})(.*?)(\\{/php\\})" (groups "cp" (using "PHP") "cp"))
+  ("(\\{)(/?[a-zA-Z_]\\w*)(\\s*)" (groups "cp" "nf" "") (push "smarty"))
+  ("\\{" "cp" (push "smarty")))
+ ("smarty"
+  ("\\s+" "")
+  ("\\{" "cp" (push))
+  ("\\}" "cp" (pop 1))
+  ("#[a-zA-Z_]\\w*#" "nv")
+  ("\\$[a-zA-Z_]\\w*(\\.\\w+)*" "nv")
+  ("[~!%^&*()+=|\\[\\]:;,.<>/?@-]" "o")
+  ("(true|false|null)\\b" "kc")
+  ("[0-9](\\.[0-9]*)?(eE[+-][0-9])?[flFLdD]?|0[xX][0-9a-fA-F]+[Ll]?" "m")
+  ("\"(\\\\\\\\|\\\\\"|[^\"])*\"" "s2")
+  ("'(\\\\\\\\|\\\\'|[^'])*'" "s1")
+  ("[a-zA-Z_]\\w*" "na")))

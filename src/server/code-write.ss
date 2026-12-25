@@ -1,7 +1,7 @@
 ;;; code-write.ss: what changes a repository's code from here: files, branches, tags (services/repository/files/update.go,
 ;;; branch.go, services/release/release.go). Commits are made of git's objects in the bare repository, with an index of
 ;;; their own in /tmp; then the branch moves, if it is still where it was. Callers check who may.
-(import :std/string/misc :std/text/pregexp :std/encoding/hex (only-in :std/crypto/random random-bytes)
+(import (only-in "lfs" lfs-on? into-lfs! pointed-to lock-on) :std/string/misc "../text/patterns" :std/encoding/hex (only-in :std/crypto/random random-bytes)
         "../template/value" "settings" "locale" "helpers" "db" "events" "git" "model" "protection" "web" "repo" "issues" "issue-write" "pulls" "pushes" "merges")
 (export #t)
 
@@ -22,17 +22,23 @@
 
 ;; (name . address) for a commit: who asks for it unless they name someone (GetAuthorAndCommitterUsers). asked: (name . address)
 (def (named-identity u asked)
-  (let ((name (string-trim (pregexp-replace* "[<>[:cntrl:]]" (car asked) ""))) (address (pregexp-replace* "[<>[:cntrl:]]" (cdr asked) "")))
+  (let ((name (string-trim (rx-replace* "[<>[:cntrl:]]" (car asked) ""))) (address (rx-replace* "[<>[:cntrl:]]" (cdr asked) "")))
     (cond ((string=? address "") #f) ((string-ci=? address (text (hash-ref u 'email))) (cons (if (string=? name "") (car (identity u)) name) (hash-ref u 'email)))
           (else (cons (if (string=? name "") (string-append "user-" (number->string (id-of u))) name) address)))))
 
-(def (with-index directory proc)            ; proc: (lambda (git) …), git: a command and its input, with an index of its own
+(def (with-index directory proc)            ; proc: (lambda (git) …), git: a command and its input, with an index of its own; a third: the folder it runs in
   (let (path (string-append "/tmp/forgerbil-index-" (hex-encode (random-bytes 12))))
-    (unwind-protect (proc (lambda (arguments input) (git-fed directory arguments input [(string-append "GIT_INDEX_FILE=" path)])))
+    (unwind-protect (proc (lambda (arguments input (folder directory)) (git-fed folder arguments input [(string-append "GIT_INDEX_FILE=" path) (string-append "GIT_DIR=" directory)])))
       (for-each (lambda (p) (when (file-exists? p) (delete-file p))) [path (string-append path ".lock")]))))
+;; Only with --index, and from an empty folder, git merges a patch into what has changed since (-3); inside the repository it says the index doesn't match
+(def (git-applied git patch)
+  (let (folder (string-append "/tmp/forgerbil-empty-" (hex-encode (random-bytes 12))))
+    (create-directory folder)
+    (unwind-protect (git ["apply" "--index" "--cached" "--recount" "--ignore-whitespace" "--whitespace=fix" "--binary" "-3"] patch folder)
+      (with-catch void (lambda () (delete-directory folder))))))
 
 ;; Makes one commit of all changes, on branch, or on new-branch from there. author, committer: identities; the times: "seconds +0100".
-;; => (values its id, the files' clean names), or (values #f [why words]), why: gone branch-there path missing there sha no-sha protected lfs moved
+;; => (values its id, the files' clean names), or (values #f [why words]), why: gone branch-there path missing there sha no-sha protected locked moved
 (def (write-files! u repo changes branch new-branch message author committer author-at committer-at signoff? force?)
   (let/cc return
     (def (fail why . words) (return #f [why (apply string-append words)]))
@@ -54,7 +60,7 @@
                         (unless (or mine? (fits-one? free path)) (fail 'protected "user cannot commit to repo [user: " (hash-ref u 'lower_name) "]"))
                         (when (fits-one? kept path) (fail 'protected "file path is protected and can not be changed [path: " path "]")))
                       (append-map* (lambda (c) (if (string=? (file-change-path c) (file-change-from c)) [(file-change-path c)] [(file-change-from c) (file-change-path c)])) changes)))))
-      (when (lfs? directory root changes) (fail 'lfs "This file belongs into LFS, which isn't ported yet."))
+      (for-each (lambda (c) (not-locked! u repo fail (file-change-path c)) (not-locked! u repo fail (file-change-from c))) changes)
       (when old (for-each (cut check-change at names-of same? fail <>) changes))
       (let* ((nothing (make-string (if old (string-length old) (if (equal? (hash-ref repo 'object_format_name) "sha256") 64 40)) #\0))
              (entries
@@ -62,7 +68,7 @@
                 (if (null? l) (reverse out)
                   (let* ((c (car l)) (path (file-change-path c)) (from (file-change-from c)) (was (at from)) (drop (lambda (p) (string-append "0 " nothing "\t" p "\x0;"))))
                     (if (string=? (file-change-operation c) "delete") (loop (cdr l) (filter (lambda (p) (not (string=? p path))) made) (cons (drop path) out))
-                      (let* ((create? (string=? (file-change-operation c) "create")) (bytes (file-change-bytes c)) (id (if (pair? bytes) (cadr bytes) (string-trim (or (git-fed directory ["hash-object" "-w" "--stdin"] bytes []) (error "git could not keep a file")))))
+                      (let* ((create? (string=? (file-change-operation c) "create")) (bytes (file-change-bytes c)) (bytes (if (and (not (and (u8vector? bytes) (pointed-to (id-of repo) bytes))) (in-lfs? directory root path)) (string->utf8 (into-lfs! (id-of repo) directory (if (pair? bytes) (cadr bytes) bytes))) bytes)) (id (if (pair? bytes) (cadr bytes) (string-trim (or (git-fed directory ["hash-object" "-w" "--stdin"] bytes []) (error "git could not keep a file")))))
                              (line (string-append (if (and was (not create?)) (entry-mode was) "100644") " " id "\t" path "\x0;")) (moved? (and was (not (string=? from path)) (not (equal? (entry-type was) "tree")))))
                         (when (and create? (member path made)) (fail 'there "repository file already exists [path: " path "]"))
                         (loop (cdr l) (cons path made) (cons line (if moved? (cons (drop from) out) out)))))))))
@@ -89,7 +95,7 @@
       (let* ((tree (with-index directory
                      (lambda (git)
                        (unless (git ["read-tree" root] "") (error "git could not read a tree"))
-                       (unless (git ["apply" "--cached" "--recount" "--ignore-whitespace" "--whitespace=fix" "--binary" "-3"] patch) (fail 'patch "The patch doesn't fit."))
+                       (unless (git-applied git patch) (fail 'patch "The patch doesn't fit."))
                        (string-trim (or (git ["write-tree"] "") (fail 'patch "The patch doesn't fit."))))))
              (id (new-commit! directory tree [old] (string-append (string-trim message) "\n" (if signoff? (string-append "\nSigned-off-by: " (car committer) " <" (cdr committer) ">") "")) author committer author-at committer-at)))
         (let (why (change-refusal u repo new-branch there id)) (when why (fail 'protected why)))
@@ -134,9 +140,10 @@
              ((equal? (entry-mode e) "120000") (fail 'path "a symbolic link exists where you’re trying to create a subdirectory [path: " here "]"))
              ((equal? (entry-type e) "tree") (fail 'path "a directory exists where you’re trying to create a file [path: " here "]"))
              ((or (string=? operation "create") (not (string=? from path))) (fail 'there "repository file already exists [path: " path "]")))))))))
-(def (lfs? directory root changes)          ; does .gitattributes there want one of them in LFS
-  (and root (setting-on? "server.LFS_START_SERVER" #f)
-       (ormap (lambda (c) (and (not (string=? (file-change-operation c) "delete")) (let (s (git-text directory "check-attr" (string-append "--source=" root) "filter" "--" (file-change-path c))) (or (not s) (string-suffix? ": lfs\n" s))))) changes)))
+(def (in-lfs? directory root path)           ; does .gitattributes there want it in LFS
+  (and root (lfs-on?) (let (s (git-text directory "check-attr" (string-append "--source=" root) "filter" "--" path)) (and s (string-suffix? ": lfs\n" s)))))
+(def (not-locked! u repo fail path)          ; Forgejo looks at uploads only
+  (let (l (lock-on (id-of repo) path)) (when (and l (not (eqv? (hash-ref l 'owner_id) (id-of u)))) (let (who (user-by-id (hash-ref l 'owner_id))) (fail 'locked "File is lfs locked [locked by: " (if who (hash-ref who 'name) "Ghost") ", path: " path "]")))))
 
 ;;; Branches
 

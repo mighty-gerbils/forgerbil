@@ -1,0 +1,37 @@
+;; Go HTML Template, from Chroma (MIT, Alec Thomas and others)
+(within "HTML"
+(rules "m" #f
+ ("expression"
+  ("\\s+" "w")
+  ("\\(" "o" (push "subexpression"))
+  ("(range|if|else|while|with|template|end|true|false|nil|and|call|html|index|js|len|not|or|print|printf|println|urlquery|eq|ne|lt|le|gt|ge|block|break|continue|define|slice)\\b" "k")
+  ("\\||:?=|," "o")
+  ("[$]?[^\\W\\d]\\w*" "nx")
+  ("\\$|[$]?\\.(?:[^\\W\\d]\\w*)?" "na")
+  ("\"(\\\\\\\\|\\\\\"|[^\"])*\"" "s")
+  ("-?\\d+i" "m")
+  ("-?\\d+\\.\\d*([Ee][-+]\\d+)?i" "m")
+  ("\\.\\d+([Ee][-+]\\d+)?i" "m")
+  ("-?\\d+[Ee][-+]\\d+i" "m")
+  ("-?\\d+(\\.\\d+[eE][+\\-]?\\d+|\\.\\d*|[eE][+\\-]?\\d+)" "mf")
+  ("-?\\.\\d+([eE][+\\-]?\\d+)?" "mf")
+  ("-?0[0-7]+" "mo")
+  ("-?0[xX][0-9a-fA-F]+" "mh")
+  ("-?0b[01_]+" "mb")
+  ("-?(0|[1-9][0-9]*)" "mi")
+  ("'(\\\\['\"\\\\abfnrtv]|\\\\x[0-9a-fA-F]{2}|\\\\[0-7]{1,3}|\\\\u[0-9a-fA-F]{4}|\\\\U[0-9a-fA-F]{8}|[^\\\\])'" "sc")
+  ("`[^`]*`" "s"))
+ ("root"
+  ("{{(- )?/\\*(.|\\n)*?\\*/( -)?}}" "cm")
+  ("{{[-]?" "cp" (push "template"))
+  ("[^{]+" "x")
+  ("{" "x"))
+ ("subexpression"
+  ("\\)" "o" (pop 1))
+  ("" #f (include "expression")))
+ ("template"
+  ("[-]?}}" "cp" (pop 1))
+  ("(?=}})" "cp" (pop 1))
+  ("\\(" "o" (push "subexpression"))
+  ("\"(\\\\\\\\|\\\\\"|[^\"])*\"" "s")
+  ("" #f (include "expression")))))

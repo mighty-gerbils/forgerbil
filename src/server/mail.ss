@@ -1,6 +1,6 @@
 ;;; mail.ss: letters from this server (services/mailer): Forgejo's own mail templates, sent by SMTP or a sendmail program, one after another
 ;;; in a thread of their own. What can't be sent is tried twice more, minutes apart, then only said in the log.
-(import :std/error :std/io :std/net/ssl :std/net/smtp :std/os/process :std/string/misc :std/text/pregexp :std/encoding/hex :std/encoding/base64 (only-in :std/crypto/random random-bytes)
+(import :std/error :std/io :std/net/ssl :std/net/smtp :std/os/process :std/string/misc "../text/patterns" :std/encoding/hex :std/encoding/base64 (only-in :std/crypto/random random-bytes)
         "../template/value" "../template/render" "settings" "locale" "helpers" "git" "model" "smtp" (only-in "web" log-line))
 (export mail-on? mail-confirmed? start-mail! send-mail! mail-user! display-name-of letter-name written mail-new-user! mail-limited? mail-limit! friendly-minutes mail-date plain-text letter)
 
@@ -8,7 +8,7 @@
 (def (mail-on?) (setting-on? "mailer.ENABLED" #f))
 (def (mail-confirmed?) (and (mail-on?) (setting-on? "service.REGISTER_EMAIL_CONFIRM" #f))) ; an address counts only once a mail to it was answered
 ;; app.ini's older names for things count too
-(def (server) (let* ((s (of "SMTP_ADDR" (of "HOST"))) (m (pregexp-match "^(.*):([0-9]+)$" s))) (if (and m (string=? (of "SMTP_ADDR") "")) (cons (if (string=? (cadr m) "") "127.0.0.1" (cadr m)) (caddr m)) (cons s ""))))
+(def (server) (let* ((s (of "SMTP_ADDR" (of "HOST"))) (m (rx-find "^(.*):([0-9]+)$" s))) (if (and m (string=? (of "SMTP_ADDR") "")) (cons (if (string=? (cadr m) "") "127.0.0.1" (cadr m)) (caddr m)) (cons s ""))))
 (def (protocol)
   (let ((said (string-downcase (of "PROTOCOL"))) (tls (of "IS_TLS_ENABLED")) (port (port-said)))
     (cond ((string=? said "smtp+startls") "smtp+starttls") ((not (string=? said "")) said) ((string=? (of "MAILER_TYPE") "sendmail") "sendmail")
@@ -19,15 +19,15 @@
 (def (user) (first-setting '("mailer.USER" "mailer.USERNAME") ""))
 
 (def (all-matches pattern s)
-  (let loop ((at 0) (out [])) (let (m (and (< at (string-length s)) (pregexp-match-positions pattern s at))) (if (and m (< (caar m) (cdar m))) (loop (cdar m) (cons (substring s (caar m) (cdar m)) out)) (reverse out)))))
+  (map (lambda (m) (substring s (caar m) (cdar m))) (filter (lambda (m) (< (caar m) (cdar m))) (rx-all pattern s))))
 
 ;;; Addresses: "Name <a@b>" => (name . address)
 
 (def (address-parts s)
-  (let (m (pregexp-match "^\\s*(.*?)\\s*<([^<>\\s]+@[^<>\\s]+)>\\s*$" s))
-    (cond (m (cons (let (q (pregexp-match "^\"(.*)\"$" (cadr m))) (if q (pregexp-replace* "\\\\(.)" (cadr q) "\\1") (cadr m))) (caddr m))) (else (cons "" (string-trim s))))))
+  (let (m (rx-find "^\\s*(.*?)\\s*<([^<>\\s]+@[^<>\\s]+)>\\s*$" s))
+    (cond (m (cons (let (q (rx-find "^\"(.*)\"$" (cadr m))) (if q (rx-replace* "\\\\(.)" (cadr q) "\\1") (cadr m))) (caddr m))) (else (cons "" (string-trim s))))))
 (def (from) (address-parts (of "FROM" (user))))
-(def (safe-address? s) (pregexp-match "^[^-@\\s<>,;:\"()\\\\][^@\\s<>,;:\"()\\\\]*@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$" s))
+(def (safe-address? s) (rx-find "^[^-@\\s<>,;:\"()\\\\][^@\\s<>,;:\"()\\\\]*@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$" s))
 (def (ascii? s) (andmap (lambda (c) (char<=? #\space c #\~)) (string->list s)))
 ;; a text in a header: as it is, or in pieces of base64 of at most 75 letters (RFC 2047)
 (def (header-text s)
@@ -43,7 +43,7 @@
 
 (def day-names '#("Thu" "Fri" "Sat" "Sun" "Mon" "Tue" "Wed")) (def month-names '#("Jan" "Feb" "Mar" "Apr" "May" "Jun" "Jul" "Aug" "Sep" "Oct" "Nov" "Dec"))
 (def (mail-date seconds)                    ; Thu, 01 Jan 1970 00:00:00 +0000
-  (let* ((d (quotient seconds 86400)) (s (remainder seconds 86400)) (m (pregexp-match "^([0-9]{4})-([0-9]{2})-([0-9]{2})" (rfc3339 seconds))))
+  (let* ((d (quotient seconds 86400)) (s (remainder seconds 86400)) (m (rx-find "^([0-9]{4})-([0-9]{2})-([0-9]{2})" (rfc3339 seconds))))
     (string-append (vector-ref day-names (modulo d 7)) ", " (cadddr m) " " (vector-ref month-names (- (string->number (caddr m)) 1)) " " (cadr m) " " (two (quotient s 3600)) ":" (two (quotient (remainder s 3600) 60)) ":" (two (remainder s 60)) " +0000")))
 (def (two n) (if (< n 10) (string-append "0" (number->string n)) (number->string n)))
 (def (quoted-printable s)                   ; lines of at most 76 letters; ends of lines are \r\n
@@ -54,7 +54,7 @@
         (when (< i n)
           (let* ((b (u8vector-ref line i)) (plain? (or (<= 33 b 60) (<= 62 b 126) (and (memv b '(9 32)) (< i (- n 1))))) (piece (if plain? (string (integer->char b)) (string-append "=" (string-upcase (hex-encode (u8vector b)))))) (size (string-length piece)))
             (if (> (+ column size) 75) (begin (display "=\r\n" out) (display piece out) (loop (+ i 1) size)) (begin (display piece out) (loop (+ i 1) (+ column size)))))))))
-  (let loop ((l (string-split (pregexp-replace* "\r\n" s "\n") #\newline)) (first? #t)) (unless (null? l) (unless first? (display "\r\n" out)) (put-line (string->utf8 (car l))) (loop (cdr l) #f)))
+  (let loop ((l (string-split (rx-replace* "\r\n" s "\n") #\newline)) (first? #t)) (unless (null? l) (unless first? (display "\r\n" out)) (put-line (string->utf8 (car l))) (loop (cdr l) #f)))
   (get-output-string out))
 (def (letter to subject body (name #f) (headers [])) ; to: "Name <address>"; name: whom it seems to come from; headers: further ones, or instead
   (let* ((from (from)) (to (address-parts to)) (mark (hex-encode (random-bytes 15))) (prefix (of "SUBJECT_PREFIX")) (text (quoted-printable (plain-text body))) (more (override))
@@ -74,27 +74,27 @@
 (def (plain-text body)
   (let loop ((l (all-matches "<[^>]*>|[^<]+" (let (i (text-at body "<body>")) (if i (substring body i (string-length body)) body)))) (link #f) (out []))
     (if (null? l) (tidy (apply string-append (reverse out)))
-      (let* ((s (car l)) (m (pregexp-match "^<(/?)([a-zA-Z0-9]+)([^>]*)>?$" s)))
+      (let* ((s (car l)) (m (rx-find "^<(/?)([a-zA-Z0-9]+)([^>]*)>?$" s)))
         (cond
-         ((not (char=? (string-ref s 0) #\<)) (let (t (pregexp-replace* "\\s+" (unescaped s) " ")) (loop (cdr l) (and link (cons (car link) (string-append (cdr link) t))) (cons t out))))
+         ((not (char=? (string-ref s 0) #\<)) (let (t (rx-replace* "\\s+" (unescaped s) " ")) (loop (cdr l) (and link (cons (car link) (string-append (cdr link) t))) (cons t out))))
          ((not m) (loop (cdr l) link out))
          (else
           (let ((name (string-downcase (caddr m))) (end? (string=? (cadr m) "/")))
             (cond
-             ((and (string=? name "a") (not end?)) (let (h (pregexp-match "href=\"([^\"]*)\"" (cadddr m))) (loop (cdr l) (cons (if h (unescaped (cadr h)) "") "") out)))
+             ((and (string=? name "a") (not end?)) (let (h (or (rx-find "href=\"([^\"]*)\"" (cadddr m)) (rx-find "href='([^']*)'" (cadddr m)))) (loop (cdr l) (cons (if h (unescaped (cadr h)) "") "") out)))
              ((string=? name "a") (loop (cdr l) #f (if (and link (not (member (car link) ["" (cdr link)]))) (cons (string-append " ( " (car link) " )") out) out)))
              ((member name '("b" "strong")) (loop (cdr l) link (cons "*" out)))
              ((string=? name "br") (loop (cdr l) link (cons "\n" out))) ((string=? name "li") (loop (cdr l) link (cons (if end? "\n" "* ") out)))
              ((string=? name "h3") (loop (cdr l) link (cons (if end? "\n\x2;\n" "\n\n\x1;") out))) ; its words, then a line under them
              ((member name '("p" "ul" "ol" "h1" "h2" "h4" "blockquote" "table")) (loop (cdr l) link (cons "\n\n" out))) ((member name '("div" "tr")) (loop (cdr l) link (cons "\n" out)))
              (else (loop (cdr l) link out))))))))))
-(def (tidy s) (string-trim (pregexp-replace* "\n{3,}" (joined (underlined (map string-trim (string-split s #\newline))) "\n") "\n\n")))
+(def (tidy s) (string-trim (rx-replace* "\n{3,}" (joined (underlined (map string-trim (string-split s #\newline))) "\n") "\n\n")))
 (def (underlined lines)
   (let loop ((l lines) (size 0) (out []))
     (cond ((null? l) (reverse out)) ((string=? (car l) "\x2;") (loop (cdr l) 0 (cons (string-append (make-string size #\-) "\n") out)))
           (else (let (s (string-trim-prefix "\x1;" (car l))) (loop (cdr l) (if (string=? s "") size (string-length s)) (cons s out)))))))
 (def (unescaped s)
-  (pregexp-replace* "&amp;" (foldl (lambda (p s) (pregexp-replace* (car p) s (cdr p))) s '(("&lt;" . "<") ("&gt;" . ">") ("&#34;" . "\"") ("&quot;" . "\"") ("&#39;" . "'") ("&#43;" . "+") ("&nbsp;" . " "))) "&"))
+  (rx-replace* "&amp;" (foldl (lambda (p s) (rx-replace* (car p) s (cdr p))) s '(("&lt;" . "<") ("&gt;" . ">") ("&#34;" . "\"") ("&quot;" . "\"") ("&#39;" . "'") ("&#43;" . "+") ("&nbsp;" . " "))) "&"))
 
 ;;; Sending
 
@@ -111,7 +111,7 @@
 (def (deliver! to bytes info tries)
   (with-catch
    (lambda (e)
-     (log-line "error: a mail wasn't sent (" info (if (> tries 0) "), it is tried again: " "), for good: ") (pregexp-replace* "#u8\\([^)]*\\)?" (call-with-output-string (cut display-exception e <>)) "…")) ; what was being sent may be a password
+     (log-line "error: a mail wasn't sent (" info (if (> tries 0) "), it is tried again: " "), for good: ") (rx-replace* "#u8\\([^)]*\\)?" (call-with-output-string (cut display-exception e <>)) "…")) ; what was being sent may be a password
      (when (> tries 0) (spawn (lambda () (thread-sleep! (if (= tries 2) 60 600)) (thread-send sender [to bytes info (- tries 1)])))))
    (lambda ()
      (let* ((how (protocol)) (envelope (of "ENVELOPE_FROM")) (sent-by (cond ((string=? envelope "") (cdr (from))) ((string=? envelope "<>") "") (else (cdr (address-parts envelope))))))
@@ -132,8 +132,8 @@
        (with-catch void (lambda () (smtp.close)))))))
 (def (by-program! sent-by to bytes)
   (let* ((name (of "SENDMAIL_PATH" "sendmail")) (path (if (string-index name #\/) name (or (find file-exists? (map (cut string-append <> "/" name) '("/usr/sbin" "/usr/bin" "/sbin" "/bin" "/usr/local/bin"))) (error "there is no such program" name))))
-         (own (map (lambda (m) (pregexp-replace* "[\"']" m "")) (all-matches "(?:[^\\s\"']+|\"[^\"]*\"|'[^']*')+" (of "SENDMAIL_ARGS")))) (own (if (and (pair? own) (string=? (last own) "--")) own (append own ["--"]))) ; nothing after it is an option
-         (bytes (if (setting-on? "mailer.SENDMAIL_CONVERT_CRLF" #t) (string->utf8 (pregexp-replace* "\r\n" (utf8->string bytes) "\n")) bytes)))
+         (own (map (lambda (m) (rx-replace* "[\"']" m "")) (all-matches "(?:[^\\s\"']+|\"[^\"]*\"|'[^']*')+" (of "SENDMAIL_ARGS")))) (own (if (and (pair? own) (string=? (last own) "--")) own (append own ["--"]))) ; nothing after it is an option
+         (bytes (if (setting-on? "mailer.SENDMAIL_CONVERT_CRLF" #t) (string->utf8 (rx-replace* "\r\n" (utf8->string bytes) "\n")) bytes)))
     (using (p (start-process! path (append [name "-f" sent-by "-i"] own [to]) directory: "/tmp" gxexec: starter? helper: starter) : Process)
       (unwind-protect
        (let (errors (spawn (lambda () (with-catch (lambda (_) (u8vector)) (lambda () (all-of (p.stderr)))))))

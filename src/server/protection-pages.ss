@@ -1,7 +1,7 @@
 ;;; protection-pages.ss: the rules for branches and tags as rows, and the pages of a repository's settings where its
 ;;; administrators change them (models/git/protected_branch.go, routers/web/repo/setting/protected_branch.go, protected_tag.go,
 ;;; default_branch.go). What the rules do is in protection.ss.
-(import :std/string/misc :std/text/pregexp
+(import :std/string/misc "../text/patterns"
         "../template/value" "settings" "locale" "helpers" "db" "git" "model" "protection" "web" "page" "repo" "issues" "issue-view" "issue-write" "issue-forms" "pulls" "pushes" "merges")
 (export begin-at! rules-page rules-form settings-link rule-readers rule-teams save-rule! drop-rule! look-again-for! save-tag-rule! drop-tag-rule! tag-rule readable? longest-name)
 
@@ -101,11 +101,11 @@
 ;;; Forms
 
 (def (ids-from s)                           ; "1,2" => (1 2); #f when one isn't a number
-  (let (l (string-split s #\,)) (and (pair? l) (andmap (lambda (x) (pregexp-match "^[0-9]{1,15}$" x)) l) (map string->number l))))
+  (let (l (string-split s #\,)) (and (pair? l) (andmap (lambda (x) (rx-find "^[0-9]{1,15}$" x)) l) (map string->number l))))
 (def (rule-form rq u repo form)
   (let* ((of (cut form-value form <>)) (on (lambda (name) (yes? (of name)))) (name (of "rule_name")) (id (whole (of "rule_id"))) (by-id (and (> id 0) (row "SELECT * FROM protected_branch WHERE id = ? AND repo_id = ?" id (id-of repo)))) (same (rule-called (id-of repo) name))
          (push (of "enable_push")) (some? (string=? push "whitelist")) (approvals (whole (of "required_approvals"))) (checks? (on "enable_status_check"))
-         (patterns (filter (lambda (s) (not (string=? s ""))) (map string-trim (string-split (pregexp-replace* "\r" (of "status_check_contexts") "\n") #\newline)))) (ids (lambda (if? name) (and if? (ids-from (of name))))))
+         (patterns (filter (lambda (s) (not (string=? s ""))) (map string-trim (string-split (rx-replace* "\r" (of "status_check_contexts") "\n") #\newline)))) (ids (lambda (if? name) (and if? (ids-from (of name))))))
     (def (failed name . words) (flash! rq "error" (safe-text (apply tr words))) (redirect (settings-link repo "/branches/edit" (if name (string-append "?rule_name=" (query-escape name)) ""))))
     (cond
      ((string=? name "") (failed #f "repo.settings.protected_branch_required_rule_name"))

@@ -1,0 +1,62 @@
+;; MoonScript, from Chroma (MIT, Alec Thomas and others)
+(rules "m" #f
+ ("base"
+  ("--.*$" "c1")
+  ("(?i)(\\d*\\.\\d+|\\d+\\.\\d*)(e[+-]?\\d+)?" "mf")
+  ("(?i)\\d+e[+-]?\\d+" "mf")
+  ("(?i)0x[0-9a-f]*" "mh")
+  ("\\d+" "mi")
+  ("\\n" "w")
+  ("[^\\S\\n]+" "")
+  ("(?s)\\[(=*)\\[.*?\\]\\1\\]" "s")
+  ("(->|=>)" "nf")
+  (":[a-zA-Z_]\\w*" "nv")
+  ("(==|!=|~=|<=|>=|\\.\\.\\.|\\.\\.|[=+\\-*/%^<>#!.\\\\:])" "o")
+  ("[;,]" "p")
+  ("[\\[\\]{}()]" "kt")
+  ("[a-zA-Z_]\\w*:" "nv")
+  ("(class|extends|if|then|super|do|with|import|export|while|elseif|return|for|in|from|when|using|else|switch|break)\\b" "k")
+  ("(true|false|nil)\\b" "kc")
+  ("(and|or|not)\\b" "ow")
+  ("(self)\\b" "bp")
+  ("@@?([a-zA-Z_]\\w*)?" "vc")
+  ("[A-Z]\\w*" "nc")
+  ("(_G|_VERSION|assert|collectgarbage|dofile|error|getmetatable|ipairs|load|loadfile|next|pairs|pcall|print|rawequal|rawget|rawlen|rawset|select|setmetatable|tonumber|tostring|type|warn|xpcall|bit32\\.arshift|bit32\\.band|bit32\\.bnot|bit32\\.bor|bit32\\.btest|bit32\\.bxor|bit32\\.extract|bit32\\.lrotate|bit32\\.lshift|bit32\\.replace|bit32\\.rrotate|bit32\\.rshift|coroutine\\.close|coroutine\\.create|coroutine\\.isyieldable|coroutine\\.resume|coroutine\\.running|coroutine\\.status|coroutine\\.wrap|coroutine\\.yield|debug\\.debug|debug\\.gethook|debug\\.getinfo|debug\\.getlocal|debug\\.getmetatable|debug\\.getregistry|debug\\.getupvalue|debug\\.getuservalue|debug\\.sethook|debug\\.setlocal|debug\\.setmetatable|debug\\.setupvalue|debug\\.setuservalue|debug\\.traceback|debug\\.upvalueid|debug\\.upvaluejoin|io\\.close|io\\.flush|io\\.input|io\\.lines|io\\.open|io\\.output|io\\.popen|io\\.read|io\\.stderr|io\\.stdin|io\\.stdout|io\\.tmpfile|io\\.type|io\\.write|math\\.abs|math\\.acos|math\\.asin|math\\.atan|math\\.atan2|math\\.ceil|math\\.cos|math\\.cosh|math\\.deg|math\\.exp|math\\.floor|math\\.fmod|math\\.frexp|math\\.huge|math\\.ldexp|math\\.log|math\\.max|math\\.maxinteger|math\\.min|math\\.mininteger|math\\.modf|math\\.pi|math\\.pow|math\\.rad|math\\.random|math\\.randomseed|math\\.sin|math\\.sinh|math\\.sqrt|math\\.tan|math\\.tanh|math\\.tointeger|math\\.type|math\\.ult|package\\.config|package\\.cpath|package\\.loaded|package\\.loadlib|package\\.path|package\\.preload|package\\.searchers|package\\.searchpath|require|os\\.clock|os\\.date|os\\.difftime|os\\.execute|os\\.exit|os\\.getenv|os\\.remove|os\\.rename|os\\.setlocale|os\\.time|os\\.tmpname|string\\.byte|string\\.char|string\\.dump|string\\.find|string\\.format|string\\.gmatch|string\\.gsub|string\\.len|string\\.lower|string\\.match|string\\.pack|string\\.packsize|string\\.rep|string\\.reverse|string\\.sub|string\\.unpack|string\\.upper|table\\.concat|table\\.insert|table\\.move|table\\.pack|table\\.remove|table\\.sort|table\\.unpack|utf8\\.char|utf8\\.charpattern|utf8\\.codepoint|utf8\\.codes|utf8\\.len|utf8\\.offset)\\b" "nb")
+  ("[A-Za-z_]\\w*" "n")
+  ("'" "s1" (combined "stringescape" "sqs"))
+  ("\"" "s2" (combined "stringescape" "dqs")))
+ ("dqs"
+  ("\"" "s2" (pop 1))
+  ("[^\\\\\"]+" "s"))
+ ("funcname"
+  ("" #f (include "ws"))
+  ("[.:]" "p")
+  ("(?:[^\\W\\d]\\w*)(?=(?:(?:--\\[(?<level>=*)\\[[\\w\\W]*?\\](\\k<level>)\\])|(?:--.*$)|(?:\\s+))*[.:])" "nc")
+  ("(?:[^\\W\\d]\\w*)" "nf" (pop 1))
+  ("\\(" "p" (pop 1)))
+ ("goto"
+  ("" #f (include "ws"))
+  ("(?:[^\\W\\d]\\w*)" "nl" (pop 1)))
+ ("label"
+  ("" #f (include "ws"))
+  ("::" "p" (pop 1))
+  ("(?:[^\\W\\d]\\w*)" "nl"))
+ ("root"
+  ("#!(.*?)$" "cp")
+  ("" #f (push "base")))
+ ("sqs"
+  ("'" "s1" (pop 1))
+  ("[^\\\\']+" "s"))
+ ("stringescape"
+  ("\\\\([abfnrtv\\\\\"\\']|\\d{1,3})" "se"))
+ ("varname"
+  ("" #f (include "ws"))
+  ("\\.\\." "o" (pop 1))
+  ("[.:]" "p")
+  ("(?:[^\\W\\d]\\w*)(?=(?:(?:--\\[(?<level>=*)\\[[\\w\\W]*?\\](\\k<level>)\\])|(?:--.*$)|(?:\\s+))*[.:])" "py")
+  ("(?:[^\\W\\d]\\w*)(?=(?:(?:--\\[(?<level>=*)\\[[\\w\\W]*?\\](\\k<level>)\\])|(?:--.*$)|(?:\\s+))*\\()" "nf" (pop 1))
+  ("(?:[^\\W\\d]\\w*)" "py" (pop 1)))
+ ("ws"
+  ("(?:--\\[(?<level>=*)\\[[\\w\\W]*?\\](\\k<level>)\\])" "cm")
+  ("(?:--.*$)" "c1")
+  ("(?:\\s+)" "w")))

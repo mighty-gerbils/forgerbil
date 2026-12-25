@@ -1,12 +1,12 @@
 ;;; files.ss: files sent along with releases, issues and comments: where they lie and what they belong to (models/repo/attachment.go,
 ;;; services/attachment). They lie in <data>/attachments/a/b/ab…: the first letters of their names, which are uuids.
-(import :std/io :std/string/misc :std/text/pregexp :std/encoding/hex (only-in :std/crypto/random random-bytes)
+(import :std/io :std/string/misc "../text/patterns" :std/encoding/hex (only-in :std/crypto/random random-bytes)
         (only-in "model" text) "../template/value" "settings" "helpers" "db" "web")
 (export #t)
 
 (def (attachments-path) (setting "attachment.PATH" (string-append (data-path) "/attachments")))
 (def (attachments-on?) (setting-on? "attachment.ENABLED" #t))
-(def (uuid? s) (and (string? s) (pregexp-match "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" s) #t))
+(def (uuid? s) (and (string? s) (rx-find "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" s) #t))
 (def (new-uuid)
   (let (b (random-bytes 16))
     (u8vector-set! b 6 (bitwise-ior 64 (bitwise-and 15 (u8vector-ref b 6)))) (u8vector-set! b 8 (bitwise-ior 128 (bitwise-and 63 (u8vector-ref b 8))))
@@ -59,9 +59,9 @@
 (def (types-for-releases) (setting "repository.release.ALLOWED_TYPES" ""))
 (def (file-allowed? types name uuid) (allowed-bytes? types name (and uuid (lambda () (first-bytes-of uuid 1024))))) ; uuid: the kept file's, or #f: only the name counts
 (def (allowed-bytes? types name bytes)      ; bytes: how it begins, or who tells that, or #f
-  (let* ((l (filter (lambda (s) (not (string=? s ""))) (map (lambda (s) (string-downcase (string-trim s))) (string-split (pregexp-replace* "\\|" types ",") #\,)))) (name (let (i (string-rindex name #\/)) (if i (substring name (+ i 1) (string-length name)) name))) (dot (string-rindex name #\.)))
+  (let* ((l (filter (lambda (s) (not (string=? s ""))) (map (lambda (s) (string-downcase (string-trim s))) (string-split (rx-replace* "\\|" types ",") #\,)))) (name (let (i (string-rindex name #\/)) (if i (substring name (+ i 1) (string-length name)) name))) (dot (string-rindex name #\.)))
     (or (null? l) (and (member "*/*" l) #t) (and dot (member (string-downcase (substring name dot (string-length name))) l) #t)
-        (and bytes (let (kind (detected-type (if (procedure? bytes) (bytes) bytes))) (ormap (lambda (t) (or (string=? t kind) (and (pregexp-match "^[a-z]+/\\*$" t) (string-prefix? (substring t 0 (- (string-length t) 1)) kind)))) l))))))
+        (and bytes (let (kind (detected-type (if (procedure? bytes) (bytes) bytes))) (ormap (lambda (t) (or (string=? t kind) (and (rx-find "^[a-z]+/\\*$" t) (string-prefix? (substring t 0 (- (string-length t) 1)) kind)))) l))))))
 
 ;; Go's http.DetectContentType, without "; charset=…"
 (def tags '("<!DOCTYPE HTML" "<HTML" "<HEAD" "<SCRIPT" "<IFRAME" "<H1" "<DIV" "<FONT" "<TABLE" "<A" "<STYLE" "<TITLE" "<B" "<BODY" "<BR" "<P" "<!--"))

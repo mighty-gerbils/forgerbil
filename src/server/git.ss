@@ -27,10 +27,11 @@
     (apply u8vector-append (reverse parts))))
 
 ;; give: (lambda (stdin) …) writes what git reads, or #f; take: (lambda (stdout) …). => git's exit code and its errors.
-;; seconds: git is ended when it takes longer
-(def (run-git directory args give take env: (env []) seconds: (seconds #f))
+;; seconds: git is ended when it takes longer; until: (lambda () …), asked each second, ends it too
+(def (run-git directory args give take env: (env []) seconds: (seconds #f) until: (until #f))
   (using (p (start-process! git-program (cons "git" args) directory: directory environment: (environment env) gxexec: starter? helper: starter) : Process)
     (def over? #f)
+    (when until (spawn (lambda () (let loop () (thread-sleep! 1) (unless over? (if (with-catch false until) (with-catch void (lambda () (p.signal 9))) (loop)))))))
     (when seconds (spawn (lambda () (thread-sleep! seconds) (unless over? (with-catch void (lambda () (p.signal 9)))))))
     (unwind-protect
      (let ((errors (spawn (lambda () (with-catch (lambda (_) (u8vector)) (lambda () (all-of (p.stderr)))))))

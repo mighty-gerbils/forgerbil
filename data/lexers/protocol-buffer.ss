@@ -1,0 +1,33 @@
+;; Protocol Buffer, from Chroma (MIT, Alec Thomas and others)
+(rules "m" #f
+ ("message"
+  ("[a-zA-Z_]\\w*" "nc" (pop 1))
+  ("" #f (pop 1)))
+ ("package"
+  ("[a-zA-Z_]\\w*" "nn" (pop 1))
+  ("" #f (pop 1)))
+ ("root"
+  ("[ \\t]+" "")
+  ("[,;{}\\[\\]()<>]" "p")
+  ("/(\\\\\\n)?/(\\n|(.|\\n)*?[^\\\\]\\n)" "c1")
+  ("/(\\\\\\n)?\\*(.|\\n)*?\\*(\\\\\\n)?/" "cm")
+  ("\\b(extensions|required|repeated|optional|returns|default|option|packed|import|ctype|oneof|max|rpc|to)\\b" "k")
+  ("(sfixed32|sfixed64|fixed32|fixed64|sint32|sint64|double|string|uint32|uint64|int32|float|int64|bytes|bool)\\b" "kt")
+  ("(true|false)\\b" "kc")
+  ("(package)(\\s+)" (groups "kn" "") (push "package"))
+  ("(message|extend)(\\s+)" (groups "kd" "") (push "message"))
+  ("(enum|group|service)(\\s+)" (groups "kd" "") (push "type"))
+  ("\\\".*?\\\"" "s")
+  ("\\'.*?\\'" "s")
+  ("(\\d+\\.\\d*|\\.\\d+|\\d+)[eE][+-]?\\d+[LlUu]*" "mf")
+  ("(\\d+\\.\\d*|\\.\\d+|\\d+[fF])[fF]?" "mf")
+  ("(\\-?(inf|nan))\\b" "mf")
+  ("0x[0-9a-fA-F]+[LlUu]*" "mh")
+  ("0[0-7]+[LlUu]*" "mo")
+  ("\\d+[LlUu]*" "mi")
+  ("[+-=]" "o")
+  ("([a-zA-Z_][\\w.]*)([ \\t]*)(=)" (groups "n" "" "o"))
+  ("[a-zA-Z_][\\w.]*" "n"))
+ ("type"
+  ("[a-zA-Z_]\\w*" "n" (pop 1))
+  ("" #f (pop 1))))

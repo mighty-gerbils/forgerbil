@@ -85,11 +85,13 @@
         ((void? v) [])
         (else (error "slice of this value" v))))
 
+;; Go's named strings have methods: here an object with its text as 'Word
+(def (word-of v) (cond ((string? v) v) ((object? v) (hash-get (object-fields v) 'Word)) (else #f)))
 (def (go-equal? a b)
   (cond ((and (number? a) (number? b)) (= a b))
         ((safe? a) (go-equal? (safe-text a) b))
         ((safe? b) (go-equal? a (safe-text b)))
-        ((or (object? a) (object? b)) (eq? a b))
+        ((or (object? a) (object? b)) (or (eq? a b) (let ((x (word-of a)) (y (word-of b))) (and x y (string=? x y)))))
         (else (equal? a b))))
 (def (go-less? a b)
   (cond ((and (number? a) (number? b)) (< a b))

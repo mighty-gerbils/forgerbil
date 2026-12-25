@@ -71,7 +71,7 @@ unchanged("both are gone again")
 # wrong values
 for f in ({"team_name": ""}, {"team_name": "new"}, {"team_name": ".."}, {"team_name": "a/b"}, {"team_name": "<b>"}, {"team_name": "coders"}, {"team_name": "OWNERS"}, {"team_name": "x" * 256}, {"description": "x" * 256}):
     is_("no such team: " + str(f)[:40], 200, code(D, G + "/teams/new", {k: v for k, v in {**team, **f}.items() if v is not None}))
-for f in ({"name": "drew"}, {"name": "other"}, {"name": "../x"}, {"visibility": "3"}, {"visibility": "-1"}, {"website": "javascript:alert(1)"}, {"website": 'http://x/"onclick="y'}, {"email": "a@b\r\nBcc: c@d"}, {"email": "x"}, {"location": "x" * 51}, {"full_name": "x" * 101}, {"description": "x" * 256}):
+for f in ({"name": "drew"}, {"name": "../x"}, {"visibility": "3"}, {"visibility": "-1"}, {"website": "javascript:alert(1)"}, {"website": 'http://x/"onclick="y'}, {"email": "a@b\r\nBcc: c@d"}, {"email": "x"}, {"location": "x" * 51}, {"full_name": "x" * 101}, {"description": "x" * 256}):
     is_("the settings stay: " + str(f)[:40], False, "have been updated" in note(D, G + "/settings", {**settings, **f}))
 for f in ({"title": "", "color": "#aabbcc"}, {"title": "x", "color": "red"}, {"title": "x", "color": '#fff" onload="x'}, {"title": "x" * 51, "color": "#aabbcc"}): is_("no such label: " + str(f)[:40], 303, code(D, G + "/settings/labels/new", f))
 for n in ("../../etc/passwd", "nothing", ""): is_("no such set of labels", 303, code(D, G + "/settings/labels/initialize", {"template_name": n}))

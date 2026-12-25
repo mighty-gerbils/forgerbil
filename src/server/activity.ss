@@ -1,5 +1,5 @@
 ;;; activity.ss: what happened, as the dashboard shows it, one's own or an organisation's (models/activities): the feed and the heatmap.
-(import :std/string/misc :std/encoding/json :std/text/pregexp "../template/value" "settings" "locale" "helpers" "db" "model" "page" "web" "repo")
+(import :std/string/misc :std/encoding/json "../text/patterns" "../template/value" "settings" "locale" "helpers" "db" "model" (only-in "signatures" check verification-object) "page" "web" "repo")
 (export dashboard feed-by show-heatmap! show-feed! day-start infos pushed kind)
 
 (def kinds
@@ -15,7 +15,7 @@
    ((member kind '("comment_issue" "comment_pull")) "comment-discussion") ((member kind '("mirror_sync_push" "mirror_sync_create" "mirror_sync_delete")) "mirror") ((equal? kind "approve_pull_request") "check")
    ((equal? kind "reject_pull_request") "file-diff") ((member kind '("publish_release" "push_tag" "delete_tag")) "tag") ((equal? kind "pull_review_dismissed") "x") (else "question")))
 (define-helper! "ActionIcon" (lambda (o) (icon-of (field o 'String []))))
-(define-helper! "ActionContent2Commits" (lambda (ctx a) (pushed (field a 'Content []))))
+(define-helper! "ActionContent2Commits" (lambda (ctx a) (pushed (field a 'Content []) (field a 'RepoRow []))))
 
 (def (starts? s p) (string-prefix? p s))
 (def (after s p) (if (starts? s p) (substring s (string-length p) (string-length s)) s))
@@ -25,20 +25,21 @@
 (def (parsed content) (with-catch (lambda (_) #f) (lambda () (string->json content (JSONReadOptions object-as-hash: #t)))))
 (def (infos content)
   (or (and (starts? content "[") (string-suffix? "]" content) (let (l (parsed content)) (and (list? l) (andmap string? l) l)))
-      (let (m (pregexp-match "^([^|]*)(?:\\|([^|]*)(?:\\|(.*))?)?$" content)) (if m (map (lambda (s) (or s "")) (cdr m)) [content "" ""]))))
+      (let (m (rx-find "^([^|]*)(?:\\|([^|]*)(?:\\|(.*))?)?$" content)) (if m (map (lambda (s) (or s "")) (cdr m)) [content "" ""]))))
 
 (def (get t k default) (let (v (and (hash-table? t) (or (hash-get t k) (hash-get t (symbol->string k))))) (if (or (not v) (void? v)) default v)))
-(def (pushed content)
+(def (pushed content (repo #f))
   (let* ((p (or (parsed content) (make-hash-table))) (commits (get p 'Commits [])) (head (get p 'HeadCommit #f)))
-    (new-object 'PushCommits 'Commits (map push-commit commits) 'Len (get p 'Len 0) 'CompareURL (get p 'CompareURL "")
-      'AvatarLink (lambda (ctx email) (let (u (row "SELECT u.* FROM user u JOIN email_address e ON e.uid = u.id WHERE e.lower_email = ?" (string-downcase email))) (if u (avatar-link u 56) "/assets/img/avatar_default.png"))))))
-(def (push-commit c)
-  (new-object 'PushCommit 'Sha1 (get c 'Sha1 "") 'Message (get c 'Message "") 'AuthorEmail (get c 'AuthorEmail "") 'AuthorName (get c 'AuthorName "") 'Signature (void) 'Verification (void)))
+    (new-object 'PushCommits 'Commits (map (cut push-commit <> repo) commits) 'Len (get p 'Len 0) 'CompareURL (get p 'CompareURL "")
+      'AvatarLink (lambda (ctx email) (let (u (owner-of-address email)) (if u (avatar-link u 56) "/assets/img/avatar_default.png"))))))
+(def (push-commit c repo)                   ; repo: its row, or #f
+  (let* ((s (get c 'Signature #f)) (parts (if (hash-table? s) (cons (get s 'Signature "") (string->utf8 (get s 'Payload ""))) 'none)))
+  (new-object 'PushCommit 'Sha1 (get c 'Sha1 "") 'Message (get c 'Message "") 'AuthorEmail (get c 'AuthorEmail "") 'AuthorName (get c 'AuthorName "") 'Signature (if (eq? parts 'none) (void) #t) 'Verification (if repo (verification-object (check parts (get c 'CommitterName "") (get c 'CommitterEmail "") #f) repo) (void)))))
 
 (def (action-object a doer)
   (let* ((of (cut hash-ref a <>)) (u (or (user-by-id (of 'act_user_id)) (hash (id -1) (name "Ghost") (lower_name "ghost") (full_name "") (avatar "") (type 0) (visibility 0) (is_admin 0) (is_active 1) (theme "") (email "") (num_repos 0) (allow_create_organization 0) (enable_repo_unit_hints 0) (keep_email_private 1))))
          (repo (row "SELECT * FROM repository WHERE id = ?" (of 'repo_id))) (link (repo-link repo)) (ref (text (of 'ref_name))) (content (text (of 'content))) (issue-title (lambda _ (or (value "SELECT name FROM issue WHERE repo_id = ? AND \"index\" = ?" (of 'repo_id) (or (string->number (car (infos content))) 0)) "<Issue not found>"))))
-    (new-object 'Action 'ID (of 'id) 'ActUser (user-object u) 'Content content 'GetContent content 'GetActUserName (lambda _ (hash-ref u 'name)) 'ShortActUserName (lambda _ (ellipsis (hash-ref u 'name) 20))
+    (new-object 'Action 'RepoRow repo 'ID (of 'id) 'ActUser (user-object u) 'Content content 'GetContent content 'GetActUserName (lambda _ (hash-ref u 'name)) 'ShortActUserName (lambda _ (ellipsis (hash-ref u 'name) 20))
       'GetActDisplayName (lambda _ (ellipsis (display-name u) 20)) 'GetActDisplayNameTitle (lambda _ (text (hash-ref u 'full_name)))
       'GetOpType (let (k (kind (of 'op_type))) (new-object 'ActionType 'String k 'InActions (lambda names (and (member k names) #t))))
       'GetRepoLink (lambda _ link) 'ShortRepoPath (lambda _ (string-append (ellipsis (hash-ref repo 'owner_name) 20) "/" (ellipsis (hash-ref repo 'name) 33))) 'GetRefLink (lambda _ (ref-link link ref))
@@ -70,7 +71,7 @@
 (def (dashboard rq (org #f) (team #f) (team-object #f))
   (let* ((in-team (if team (string-append " AND action.repo_id IN (SELECT repo_id FROM team_repo WHERE team_id = " (number->string (hash-ref team 'id)) ")") "")) (u (rq-user rq)) (id (hash-ref u 'id)) (me (hash-ref (rq-data rq) 'SignedUser)) (number (max 1 (or (string->number (query rq "page")) 1))) (number (if (exact-integer? number) number 1)) (date (query rq "date")) (day (day-start date)) (size (string->number (setting "ui.FEED_PAGING_NUM" "20")))
          (orgs (map user-object (rows "SELECT * FROM user WHERE type = 1 AND id IN (SELECT org_id FROM org_user WHERE uid = ?) ORDER BY lower_name" id))))
-    (put! rq 'ContextUser (if org (hash-ref (rq-data rq) 'Org) me) 'Orgs (map (lambda (o) (hash-put! (object-fields o) 'OrganisationLink (string-append "/org/" (path-escape (field o 'Name [])))) (hash-put! (object-fields o) 'UploadedAvatarLink (lambda (size) (let (a (field o 'AvatarLinkWithSize [(void) size])) (if (pregexp-match "^/avatars/[0-9a-f]{64}" a) a "")))) o) orgs)
+    (put! rq 'ContextUser (if org (hash-ref (rq-data rq) 'Org) me) 'Orgs (map (lambda (o) (hash-put! (object-fields o) 'OrganisationLink (string-append "/org/" (path-escape (field o 'Name [])))) (hash-put! (object-fields o) 'UploadedAvatarLink (lambda (size) (let (a (field o 'AvatarLinkWithSize [(void) size])) (if (rx-find "^/avatars/[0-9a-f]{64}" a) a "")))) o) orgs)
       'UserOrgsCount (if org 0 (length orgs)) 'Title (string-append (field (if org (hash-ref (rq-data rq) 'Org) me) 'DisplayName []) " - " (tr-text "dashboard")) 'PageIsDashboard #t 'PageIsNews #t 'MirrorsEnabled (setting-on? "mirror.ENABLED" #t) 'UsersPageIsDisabled (setting-on? "service.explore.DISABLE_USERS_PAGE" #f)
       'OrganizationsPageIsDisabled (setting-on? "service.explore.DISABLE_ORGANIZATIONS_PAGE" #f) 'Date date)
     (hash-put! (rq-page-data rq) 'dashboardRepoList (go-map 'searchLimit (string->number (setting "ui.user.REPO_PAGING_NUM" "15")) 'uid (if org (hash-ref org 'id) id)))

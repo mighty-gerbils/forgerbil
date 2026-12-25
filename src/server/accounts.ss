@@ -1,7 +1,7 @@
 ;;; accounts.ss: what somebody can change about their own account, as rows: SSH keys, access tokens, the password, e-mail addresses,
 ;;; preferences (models/asymkey, models/auth/access_token.go, services/user). Callers know who asks and hold the transaction.
 ;;; What can't be done is raised as a `refusal`; its words are HTML, ready to be shown.
-(import :std/error :std/io :std/os/process :std/string/misc :std/text/pregexp :std/encoding/hex :std/encoding/base64 (only-in :std/net/uri uri-encode uri-decode) (only-in :std/crypto/random random-bytes) (only-in :std/crypto/digest sha256 sha1)
+(import :std/error :std/io :std/os/process :std/string/misc "../text/patterns" :std/encoding/hex :std/encoding/base64 (only-in :std/net/uri uri-encode uri-decode) (only-in :std/crypto/random random-bytes) (only-in :std/crypto/digest sha256 sha1)
         "../template/value" "settings" "locale" "helpers" "db" "git" "model" "password" "outside" "mail" (only-in "web" good-key log-line cookie set-cookie! new-session! session-cookie) (only-in "orgs" draw-picture! refusal refusal? refusal-words make-refusal) (only-in "issue-write" insert! id-of))
 (export #t)
 
@@ -41,7 +41,7 @@
 (def (bits-needed kind) (or (string->number (setting (string-append "ssh.minimum_key_sizes." kind) (setting (string-append "ssh.minimum_key_sizes." (string-upcase kind)) ""))) (cdr (assoc kind least-bits))))
 
 (def (key-data s)                           ; base64 => bytes, or #f
-  (and (pregexp-match "^[A-Za-z0-9+/]{16,12000}={0,2}$" s) (zero? (modulo (string-length s) 4)) (with-catch (lambda (_) #f) (lambda () (base64-decode s)))))
+  (and (<= 16 (string-length s) 12002) (rx-find "^[A-Za-z0-9+/]+={0,2}$" s) (zero? (modulo (string-length s) 4)) (with-catch (lambda (_) #f) (lambda () (base64-decode s)))))
 ;; what somebody pasted => "type data comment", one line, or a refusal (CheckPublicKeyString)
 (def (key-line-of pasted)
   (let* ((s (string-trim pasted)) (wrong (lambda (why) (deny! "form.invalid_ssh_key" why))))
@@ -61,7 +61,7 @@
 (def (ssh2-data lines)                      ; without the first and the last line, and what is said about the key
   (let loop ((l lines) (goes-on? #f) (out ""))
     (cond ((null? l) out) ((or goes-on? (string-index (car l) #\:) (string-index (car l) #\-)) (loop (cdr l) (string-suffix? "\\" (car l)) out)) (else (loop (cdr l) #f (string-append out (string-trim (car l))))))))
-(def (fingerprint-of data) (string-append "SHA256:" (pregexp-replace "=+$" (base64-encode (sha256 (base64-decode data))) "")))
+(def (fingerprint-of data) (string-append "SHA256:" (rx-replace "=+$" (base64-encode (sha256 (base64-decode data))) "")))
 
 (def (keys-of u) (rows "SELECT * FROM public_key WHERE owner_id = ? AND type <> 3 ORDER BY id" (id-of u)))
 (def (add-key! u title pasted)              ; => its row
@@ -151,11 +151,11 @@
 (def (stolen? s)
   (let* ((hash (string-upcase (hex-encode (sha1 (string->utf8 s))))) (rest (substring hash 5 40)) (a (ask-outside (string-append pwned (substring hash 0 5)) headers: '(("User-Agent" . "Forgerbil") ("Add-Padding" . "true")))))
     (unless (eqv? (car a) 200) (error "not an answer to go by" (car a)))
-    (ormap (lambda (line) (let (m (pregexp-match "^([0-9A-Fa-f]{35}):([0-9]+)\\s*$" line)) (and m (string=? (string-upcase (cadr m)) rest) (not (zero? (string->number (caddr m))))))) (string-split (cdr a) #\newline))))
+    (ormap (lambda (line) (let (m (rx-find "^([0-9A-Fa-f]{35}):([0-9]+)\\s*$" line)) (and m (string=? (string-upcase (cadr m)) rest) (not (zero? (string->number (caddr m))))))) (string-split (cdr a) #\newline))))
 ;; the algorithm of app.ini when it is a pbkdf2, else Forgejo's usual one: it is kept with each password, so Forgejo reads it either way
 (def (new-algorithm)
   (let (s (setting "security.PASSWORD_HASH_ALGO" "pbkdf2_hi"))
-    (cond ((member s '("pbkdf2" "pbkdf2_v2")) "pbkdf2$50000$50") ((and (pregexp-match "^pbkdf2\\$[0-9]{5,8}\\$[0-9]{2,3}$" s) (>= (string->number (cadr (string-split s #\$))) 50000)) s) (else "pbkdf2$320000$50"))))
+    (cond ((member s '("pbkdf2" "pbkdf2_v2")) "pbkdf2$50000$50") ((and (rx-find "^pbkdf2\\$[0-9]{5,8}\\$[0-9]{2,3}$" s) (>= (string->number (cadr (string-split s #\$))) 50000)) s) (else "pbkdf2$320000$50"))))
 (def (set-password! u s)                    ; "remember me" ends everywhere
   (let* ((salt (hex-encode (random-bytes 16))) (algorithm (new-algorithm)) (hash (password-hash s algorithm salt)))
     (run! "DELETE FROM forgejo_auth_token WHERE uid = ?" (id-of u))
@@ -167,11 +167,11 @@
 (def (own-email u id) (row "SELECT * FROM email_address WHERE id = ? AND uid = ?" id (id-of u)))
 (def (glob->regexp g) (string-append "^" (apply string-append (map (lambda (c) (case c ((#\*) ".*") ((#\?) ".") (else (if (or (char-alphabetic? c) (char-numeric? c) (char=? c #\-)) (string c) (string #\\ c))))) (string->list g))) "$"))
 (def (address? s)                           ; plainer than what mail allows: no quotes, comments or names
-  (let (m (pregexp-match "^([a-zA-Z0-9!#$%&'*+/=?^_`{|}~][a-zA-Z0-9!#$%&'*+/=?^_`{|}~-]*(?:\\.[a-zA-Z0-9!#$%&'*+/=?^_`{|}~-]+)*)@([a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?)$" s))
+  (let (m (rx-find "^([a-zA-Z0-9!#$%&'*+/=?^_`{|}~][a-zA-Z0-9!#$%&'*+/=?^_`{|}~-]*(?:\\.[a-zA-Z0-9!#$%&'*+/=?^_`{|}~-]+)*)@([a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?)$" s))
     (and m (not (text-at (caddr m) "..")) (caddr m))))
 (def (allowed-domain? domain)
   (let* ((among (lambda (names) (filter (lambda (g) (not (string=? g ""))) (apply append (map (cut listed <> "") names))))) (yes (among '("service.EMAIL_DOMAIN_ALLOWLIST" "service.EMAIL_DOMAIN_WHITELIST"))) (no (among '("service.EMAIL_DOMAIN_BLOCKLIST"))) (domain (string-downcase domain))
-         (in? (lambda (l) (ormap (lambda (g) (and (pregexp-match (glob->regexp g) domain) #t)) l))))
+         (in? (lambda (l) (ormap (lambda (g) (and (rx-find (glob->regexp g) domain) #t)) l))))
     (if (pair? yes) (in? yes) (not (in? no)))))
 (def (add-email! u s)
   (let (domain (address? s))
@@ -202,8 +202,8 @@
       (apply run! (string-append "UPDATE user SET " (joined (map (cut string-append <> " = ?") (reverse names)) ", ") ", updated_unix = ? WHERE id = ?") (append (reverse values*) [(current-seconds) (id-of u)])))))
 (def (site-schemes) (filter (lambda (s) (not (string=? s ""))) (listed "service.VALID_SITE_URL_SCHEMES" "http,https")))
 (def (site? s)                              ; an address a profile may link to
-  (let (m (pregexp-match "^([A-Za-z][A-Za-z0-9+.-]*)://([^\\s/?#\"<>\\\\]+)([^\\s\"<>\\\\]*)$" s))
-    (and m (member (string-downcase (cadr m)) (site-schemes)) (pregexp-match "^[^:]*(?::[0-9]*)?$|^\\[[0-9a-fA-F:.]+\\](?::[0-9]*)?$" (pregexp-replace "^.*@" (caddr m) "")) #t)))
+  (let (m (rx-find "^([A-Za-z][A-Za-z0-9+.-]*)://([^\\s/?#\"<>\\\\]+)([^\\s\"<>\\\\]*)$" s))
+    (and m (member (string-downcase (cadr m)) (site-schemes)) (rx-find "^[^:]*(?::[0-9]*)?$|^\\[[0-9a-fA-F:.]+\\](?::[0-9]*)?$" (rx-replace "^.*@" (caddr m) "")) #t)))
 (def (visibilities)                         ; those app.ini lets people choose: 0 public, 1 limited, 2 private
   (let* ((l (listed "service.ALLOWED_USER_VISIBILITY_MODES" "public,limited,private")) (found (filter (lambda (n) (member (list-ref '("public" "limited" "private") n) l)) '(0 1 2)))) (if (null? found) '(0 1 2) found)))
 
@@ -212,14 +212,14 @@
     (insert! "user_setting" 'user_id (id-of u) 'setting_key key 'setting_value s)))
 ;; the kinds of remarks in an issue's history that somebody doesn't want to see, by the names of the form
 (def remark-groups '(("reference" 3 4 5 6) ("label" 7) ("milestone" 8) ("assignee" 9) ("title" 10) ("branch" 11 25) ("time_tracking" 12 13 14 15 26) ("deadline" 16 17 18) ("dependency" 19 20) ("lock" 23 24) ("review_request" 27) ("pull_request_push" 29) ("project" 30 31) ("issue_ref" 33)))
-(def (hidden-remarks u) (let (s (value "SELECT setting_value FROM user_setting WHERE user_id = ? AND setting_key = 'issue.hidden_comment_types'" (id-of u))) (or (and s (pregexp-match "^[0-9]{1,30}$" s) (string->number s)) 0)))
+(def (hidden-remarks u) (let (s (value "SELECT setting_value FROM user_setting WHERE user_id = ? AND setting_key = 'issue.hidden_comment_types'" (id-of u))) (or (and s (rx-find "^[0-9]{1,30}$" s) (string->number s)) 0)))
 
 ;;; A new account
 
 ;; not for anybody: addresses of this server begin with them (models/user/user.go)
 (def reserved-names '("." ".." "-" ".well-known" "api" "metrics" "v2" "assets" "attachments" "avatar" "avatars" "repo-avatars" "captcha" "login" "org" "repo" "user" "admin" "explore" "issues" "pulls" "milestones" "notifications" "report_abuse"
                       "favicon.ico" "manifest.json" "robots.txt" "sitemap.xml" "ssh_info" "swagger.v1.json" "ghost" "gitea-actions" "forgejo-actions" "actor"))
-(def (good-name? s) (and (pregexp-match (if (setting-on? "service.ALLOW_DOTS_IN_USERNAMES" #t) "^[0-9a-zA-Z][-._0-9a-zA-Z]*$" "^[0-9a-zA-Z][-_0-9a-zA-Z]*$") s) (not (pregexp-match "[-._][-._]|[-._]$" s))))
+(def (good-name? s) (and (rx-find (if (setting-on? "service.ALLOW_DOTS_IN_USERNAMES" #t) "^[0-9a-zA-Z][-._0-9a-zA-Z]*$" "^[0-9a-zA-Z][-_0-9a-zA-Z]*$") s) (not (rx-find "[-._][-._]|[-._]$" s))))
 (def (whole-name name) (let (prefix (setting "service.USERNAME_PREFIX" "")) (if (string-prefix? prefix name) name (string-append prefix name))))
 ;; why somebody can't have this name and address, as [words mark-of-the-field], or #f
 (def (sign-up-fault name email any-domain?: (any-domain? #f)) ; any-domain?: an administrator makes it
@@ -253,7 +253,7 @@
     (insert! "forgejo_auth_token" 'uid (id-of u) 'lookup_key lookup 'hashed_validator (hex-encode (sha256 validator)) 'purpose purpose 'expiry (+ (current-seconds) seconds))
     (string-append lookup ":" (hex-encode validator))))
 (def (code-row code purpose)                ; => its row, or #f: unknown, too old, or for something else
-  (let* ((m (pregexp-match "^([0-9a-f]{64}):([0-9a-f]{64})$" code)) (t (and m (row "SELECT * FROM forgejo_auth_token WHERE lookup_key = ? AND purpose = ?" (cadr m) purpose))))
+  (let* ((m (rx-find "^([0-9a-f]{64}):([0-9a-f]{64})$" code)) (t (and m (row "SELECT * FROM forgejo_auth_token WHERE lookup_key = ? AND purpose = ?" (cadr m) purpose))))
     (cond ((not t) #f) ((<= (hash-ref t 'expiry) (current-seconds)) (run! "DELETE FROM forgejo_auth_token WHERE id = ?" (id-of t)) #f)
           ((same? (hash-ref t 'hashed_validator) (hex-encode (sha256 (hex-decode (caddr m))))) t) (else #f))))
 (def (forget-code! t) (run! "DELETE FROM forgejo_auth_token WHERE id = ?" (id-of t)))

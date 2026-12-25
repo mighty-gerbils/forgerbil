@@ -1,6 +1,6 @@
 ;;; api-code.ss: what the API changes of a repository's code: files, branches, tags (routers/api/v1/repo/file.go, branch.go,
 ;;; tag.go). The changes are code-write's; who may is asked here, of call-mode.
-(import :std/string/misc :std/text/pregexp :std/encoding/base64
+(import :std/string/misc "../text/patterns" :std/encoding/base64
         "../template/value" "settings" "locale" "helpers" "db" "git" "model" "protection" "web" "repo" "issues" "issue-write" "pulls" "merges" "code-write" "releases" "api" "api-objects"
         (only-in "api-read" code ok named-commit directory-of empty? home-of) (only-in "api-write" nothing refuse))
 (export #t)
@@ -19,7 +19,7 @@
 (def person '(one ("name" text) ("email" text)))
 (def file-options `(("message" text) ("branch" text) ("new_branch" text) ("author" ,person) ("committer" ,person) ("dates" (one ("author" time) ("committer" time))) ("signoff" yes) ("force_overwrite_new_branch" yes)))
 (def (content-of s)
-  (let* ((s (pregexp-replace* "[\r\n]" s "")) (n (string-length s)))
+  (let* ((s (rx-replace* "[\r\n]" s "")) (n (string-length s)))
     (unless (and (zero? (remainder n 4)) (base64? s n)) (stop 422 "This is not base64."))
     (if (zero? n) (u8vector) (base64-decode s))))
 (def (base64? (s : :string) (n : :fixnum))
@@ -31,7 +31,7 @@
    (apply string-append
      (map (lambda (p) (let (l (filter (lambda (c) (string=? (file-change-operation c) (car p))) changes)) (if (null? l) "" (string-append (cadr p) " " (joined (map file-change-path l) ", ") "\n"))))
           '(("create" "Add") ("update" "Update") ("delete" "Delete"))))))
-(def (string-trim-eol s) (pregexp-replace "\n+$" s ""))
+(def (string-trim-eol s) (rx-replace "\n+$" s ""))
 ;; who has written a commit and who made it, and when: => (values author committer author-at committer-at)
 (def (named-times u given)
   (let* ((who (lambda (name) (let (p (given name)) (and p (named-identity u (cons (p "name" "") (p "email" ""))))))) (committer (who "committer")) (author (or (who "author") committer (identity u))) (dates (given "dates"))
@@ -47,8 +47,8 @@
       (unless id (stop (cond ((assq (car made) statuses) => cdr) (else (cdr (assq (car made) file-statuses)))) (cadr made)))
       (let* ((directory (repo-path repo)) (name (cond ((not (string=? new-branch "")) new-branch) ((not (string=? branch "")) branch) (else (home-of c)))) (r (raw-commit directory id)))
         (values (map (lambda (path) (let (e (entry-at directory id (string-split path #\/))) (if e (contents-json repo directory id name "branch" path e id #t) null))) made)
-                (written-json repo id r) (verification-json r))))))
-(def file-statuses '((gone . 404) (branch-there . 422) (path . 422) (missing . 404) (there . 422) (sha . 409) (no-sha . 422) (protected . 403) (lfs . 501) (moved . 409)))
+                (written-json repo id r) (verification-json r (repo-path repo)))))))
+(def file-statuses '((gone . 404) (branch-there . 422) (path . 422) (missing . 404) (there . 422) (sha . 409) (no-sha . 422) (protected . 403) (locked . 403) (moved . 409)))
 (def (zone-text east) (let (n (quotient (abs east) 60)) (string-append (if (< east 0) "-" "+") (two (quotient n 60)) (two (remainder n 60)))))
 (def (two n) (string-append (if (< n 10) "0" "") (number->string n)))
 (def (written-json repo id r)               ; a commit just made

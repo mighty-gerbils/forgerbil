@@ -1,10 +1,10 @@
 ;;; people-pages.ss: people's own pages, /<name> with its tabs, <name>.rss, .atom, .keys, .gpg and .png, following and blocking there, and
 ;;; what everybody may look through: /explore/repos, users, organizations and topics (routers/web/user/profile.go, routers/web/explore,
 ;;; routers/web/feed/profile.go). Whom somebody may see is asked of sees-owner?, a hidden one is a 404 like one that isn't there.
-(import :std/net/http/server :std/string/misc :std/text/pregexp
-        (only-in "issues" data) "../template/value" "settings" "locale" "helpers" "db" "model" "web" "page" "sanitize" "markup" "repo" "activity" "org-pages" "orgs"
+(import :std/net/http/server :std/string/misc "../text/patterns"
+        (only-in "issues" data) "../template/value" "settings" "locale" "helpers" "db" "model" (only-in "gpg-keys" exported-keys) "web" "page" "sanitize" "markup" "repo" "activity" "org-pages" "orgs"
         (only-in "issues" set-field! like ghost-row) (only-in "issue-write" id-of) (only-in "issue-forms" sign-in-first json-answer yes?) (only-in "accounts" keys-of) (only-in "release-pages" feed-answer))
-(export name-page name-form explore-page avatar-by-name avatar-by-hash whole-sitemap person-object feed-item feeds? from-follow)
+(export name-page name-form explore-page avatar-by-name avatar-by-hash whole-sitemap person-object feed-item feeds? from-follow with-person counts! assign-card!)
 
 (def (admin? u) (and u (on? (hash-ref u 'is_admin))))
 (def (same? a b) (and a b (eqv? (id-of a) (id-of b))))
@@ -20,7 +20,7 @@
     (cond ((and u (sees-owner? me u)) (body u))
           (u (not-found rq))
           ((value "SELECT redirect_user_id FROM user_redirect WHERE lower_name = ?" (string-downcase name))
-           => (lambda (id) (let (now (user-by-id id)) (if (and now (sees-owner? me now)) (redirect (string-append "/" (path-escape (hash-ref now 'name)) rest)) (not-found rq)))))
+           => (lambda (id) (let (now (user-by-id id)) (if (and now (sees-owner? me now)) (make-answer 307 (list (cons "Location" (string-append "/" (path-escape (hash-ref now 'name)) rest)) '("X-Frame-Options" . "SAMEORIGIN")) (u8vector)) (not-found rq)))))
           (else (not-found rq)))))
 
 (def endings '(".png" ".keys" ".gpg" ".rss" ".atom"))
@@ -40,20 +40,16 @@
 (def (feeds?) (setting-on? "other.ENABLE_FEED" #t))
 ;; /avatar/<md5 of an address>, which pages with federated pictures name
 (def (avatar-by-hash rq hash)
-  (let* ((email (value "SELECT email FROM email_hash WHERE hash = ?" (string-downcase hash))) (u (and email (row "SELECT u.* FROM user u JOIN email_address e ON e.uid = u.id WHERE e.lower_email = ? AND e.is_activated = 1" (string-downcase email)))))
-    (redirect (if (and u (sees-owner? (rq-user rq) u)) (avatar-link u (let (s (query rq "size")) (if (pregexp-match "^[0-9]{1,4}$" s) (min 2048 (string->number s)) 0))) "/assets/img/avatar_default.png"))))
-(def (avatar-by-name rq name size) (with-person rq name "" (lambda (u) (redirect (avatar-link u (min 2048 (or (and (pregexp-match "^[0-9]{1,5}$" size) (string->number size)) 0)))))))
+  (let* ((email (value "SELECT email FROM email_hash WHERE hash = ?" (string-downcase hash))) (u (and email (owner-of-address email))))
+    (redirect (if (and u (sees-owner? (rq-user rq) u)) (avatar-link u (let (s (query rq "size")) (if (rx-find "^[0-9]{1,4}$" s) (min 2048 (string->number s)) 0))) "/assets/img/avatar_default.png"))))
+(def (avatar-by-name rq name size) (with-person rq name "" (lambda (u) (redirect (avatar-link u (min 2048 (or (and (rx-find "^[0-9]{1,5}$" size) (string->number size)) 0)))))))
 
 ;;; Keys, as other machines ask for them
 
 (def (keys-page u)                          ; without what is written behind them: often an e-mail address
-  (let (l (filter-map (lambda (k) (let (m (pregexp-match "^\\s*(\\S+ \\S+)" (text (hash-ref k 'content)))) (and m (cadr m)))) (keys-of u)))
+  (let (l (filter-map (lambda (k) (let (m (rx-find "^\\s*(\\S+ \\S+)" (text (hash-ref k 'content)))) (and m (cadr m)))) (keys-of u)))
     (plain 200 (if (null? l) "# Note: This user hasn't uploaded any SSH keys.\n" (joined (append l [""]) "\n")))))
-(def (gpg-page u)
-  (let (ids (map (cut hash-ref <> 'key_id) (rows "SELECT key_id FROM gpg_key WHERE owner_id = ? AND primary_key_id = '' ORDER BY id" (id-of u))))
-    (plain 200 (string-append "-----BEGIN PGP PUBLIC KEY BLOCK-----\nNote: "
-                              (if (null? ids) "This user hasn't uploaded any GPG keys." (string-append "The keys with the following IDs couldn't be exported and need to be reuploaded " (joined ids ", ")))
-                              "\n\n\n=twTO\n-----END PGP PUBLIC KEY BLOCK-----"))))
+(def (gpg-page u) (plain 200 (exported-keys (id-of u))))
 
 ;;; The card with their picture
 
@@ -66,6 +62,10 @@
   (let (seen (visible-to viewer))
     (cons* (string-append " FROM user JOIN follow ON user.id = follow." (if followers? "user_id WHERE follow.follow_id" "follow_id WHERE follow.user_id") " = ? AND user.type " (if followers? "= 0" "IN (0, 1)") " AND " (car seen)) (id-of u) (cdr seen))))
 (def (count-of-follow q) (apply value (string-append "SELECT count(*)" (car q)) (cdr q)))
+(def (counts! rq u me)                      ; how much somebody has, for the head of their pages
+  (let (id (id-of u))
+    (put! rq 'RepoCount (let-values (((seen values*) (readable-condition me))) (apply value (string-append "SELECT count(*) FROM repository WHERE owner_id = ? AND (" seen ")") id values*))
+      'ProjectCount (value "SELECT count(*) FROM project WHERE owner_id = ? AND type = 1 AND is_closed = 0" id) 'PackageCount (value "SELECT count(*) FROM package WHERE owner_id = ? AND is_internal = 0 AND id IN (SELECT package_id FROM package_version WHERE is_internal = 0)" id))))
 (def (assign-card! rq u)
   (let* ((me (rq-user rq)) (all? (and me (or (admin? me) (same? me u)))) (x (person-object u))
          (orgs (rows (string-append "SELECT * FROM user WHERE type = 1 AND id IN (SELECT org_id FROM org_user WHERE uid = ?" (if all? "" " AND is_public = 1") ")" (cond (all? "") (me " AND visibility IN (0, 1)") (else " AND visibility = 0")) " ORDER BY lower_name") (id-of u))) (about (text (hash-ref u 'description))) (map-url (setting "service.USER_LOCATION_MAP_URL" "https://www.openstreetmap.org/search?query=")))
@@ -100,15 +100,14 @@
                      ((string=? tab "watching") (listed! [["id IN (SELECT repo_id FROM watch WHERE user_id = ? AND (watch_selection_issues OR watch_selection_pull_requests OR watch_selection_releases))" id]]))
                      ((string=? tab "overview") 0)
                      (else (listed! [["owner_id = ?" id]])))))
+        (counts! rq u me)
         (put! rq 'Title (field x 'DisplayName []) 'PageIsUserProfile #t 'OpenGraphTitle (field x 'DisplayName []) 'OpenGraphType "profile" 'OpenGraphImageURL (field x 'AvatarLink [(void)]) 'OpenGraphURL (field x 'HTMLURL []) 'OpenGraphDescription (text (hash-ref u 'description))
           'TabName tab 'HasProfileReadme (and (hash-get (rq-data rq) 'ProfileReadme) #t) 'Total total
-          'RepoCount (let-values (((seen values*) (readable-condition me))) (apply value (string-append "SELECT count(*) FROM repository WHERE owner_id = ? AND (" seen ")") id values*))
-          'ProjectCount (value "SELECT count(*) FROM project WHERE owner_id = ? AND type = 1 AND is_closed = 0" id) 'PackageCount (value "SELECT count(*) FROM package WHERE owner_id = ? AND is_internal = 0 AND id IN (SELECT package_id FROM package_version WHERE is_internal = 0)" id)
           'Page (pagination total (if (string=? tab "activity") feed-size size) at 5
                   (list-params sort q (append [(string-append "tab=" (query-escape tab))] (cond ((member tab '("followers" "following" "projects")) []) ((string=? tab "activity") [(string-append "date=" (query-escape date))]) (else [(string-append "language=" (query-escape language))]))) set)))
         (page rq 200 "user/profile")))))
 (def (activity! rq u me date size at)
-  (let* ((all? (and me (or (admin? me) (same? me u)))) (day (and (pregexp-match "^\\d{4}-\\d{2}-\\d{2}$" date) (day-start date))))
+  (let* ((all? (and me (or (admin? me) (same? me u)))) (day (and (rx-find "^\\d{4}-\\d{2}-\\d{2}$" date) (day-start date))))
     (put! rq 'Date date)
     (when (setting-on? "service.ENABLE_USER_HEATMAP" #t)
       (if (or all? (not (on? (hash-ref u 'keep_activity_private)))) (let-values (((from given) (feed-by u me " AND action.created_unix >= ?" (- (current-seconds) 32054400)))) (show-heatmap! rq from given)) (put! rq 'HeatmapData [] 'HeatmapTotalContributions 0)))
@@ -136,10 +135,10 @@
 ;;; What they did, for a feed reader
 
 (def (without-tags s)                       ; html as plain text, links as their words
-  (let (s (pregexp-replace* "<[^>]*>" s ""))
-    (string-trim (pregexp-replace* "\\s+" (foldl (lambda (p s) (string-subst s (car p) (cdr p))) s '(("&lt;" . "<") ("&gt;" . ">") ("&#34;" . "\"") ("&quot;" . "\"") ("&#39;" . "'") ("&amp;" . "&"))) " "))))
+  (let (s (rx-replace* "<[^>]*>" s ""))
+    (string-trim (rx-replace* "\\s+" (foldl (lambda (p s) (string-subst s (car p) (cdr p))) s '(("&lt;" . "<") ("&gt;" . ">") ("&#34;" . "\"") ("&quot;" . "\"") ("&#39;" . "'") ("&amp;" . "&"))) " "))))
 (def (person-feed rq u atom?)
-  (let* ((me (rq-user rq)) (all? (and me (or (admin? me) (same? me u)))) (date (query rq "date")) (day (and (pregexp-match "^\\d{4}-\\d{2}-\\d{2}$" date) (day-start date))) (about (text (hash-ref u 'description))))
+  (let* ((me (rq-user rq)) (all? (and me (or (admin? me) (same? me u)))) (date (query rq "date")) (day (and (rx-find "^\\d{4}-\\d{2}-\\d{2}$" date) (day-start date))) (about (text (hash-ref u 'description))))
     (let-values (((from given) (apply feed-by u me (string-append (if all? "" " AND action.is_private = 0") (if day " AND action.created_unix >= ? AND action.created_unix <= ?" "")) (if day [day (+ day 86399)] []))))
       (feed-answer note?: #t (tr-text "home.feed_of" (let (full (string-trim (text (hash-ref u 'full_name)))) (if (string=? full "") (hash-ref u 'name) full))) (string-append (app-url) (path-escape (hash-ref u 'name))) (if (string=? about "") "" (go-text (marked-text about)))
         (filter-map (cut feed-item <> me) (apply rows (string-append "SELECT action.*" from " ORDER BY action.created_unix DESC LIMIT ?") (append given [30]))) atom?))))
@@ -150,7 +149,7 @@
          (issue (string-append base "/issues/" (path-escape (nth 0)))) (pull (string-append base "/pulls/" (path-escape (nth 0)))) (comment (and (on? (of 'comment_id)) (row "SELECT c.*, i.\"index\" AS number, i.is_pull AS pull FROM comment c JOIN issue i ON i.id = c.issue_id WHERE c.id = ?" (of 'comment_id))))
          (at-comment (and comment (string-append base (if (on? (hash-ref comment 'pull)) "/pulls/" "/issues/") (number->string (hash-ref comment 'number)) "#issuecomment-" (number->string (id-of comment)))))
          (words (lambda (key . args) (go-text (apply tr key args)))) (name-of (lambda _ (text (value "SELECT name FROM issue WHERE repo_id = ? AND \"index\" = ?" (id-of repo) (or (string->number (nth 0)) 0)))))
-         (rendered (lambda (s) (go-text (let (h (markdown->html s (make-links (repo-link repo) "" "" #f) (reference-names repo me (repo-path repo)))) (or h (html-text s)))))))
+         (rendered (lambda (s) (go-text (let (h (markdown->html s (make-links (repo-link repo) "" "" #f) (reference-names repo me (repo-path repo)) comment?: #t)) (or h (html-text s)))))))
     (def (item link extra desc (html #f) (id #f))
       (vector (without-tags (string-append (html-text (display-name u)) "  " extra)) link desc (string-append (number->string (of 'id)) ": " link) (of 'created_unix) (display-name u) (cdr (mail-name u)) (if (and html (not (string=? html ""))) html (sanitize desc))))
     (def (about-issue key link desc) (item (or at-comment link) (words key link (nth 0) short) desc))
@@ -215,7 +214,7 @@
           'Users (map person-object (apply rows (string-append "SELECT user.*" from " ORDER BY " (cdr order) (if (string-suffix? "DESC" (cdr order)) ", user.id DESC" ", user.id") " LIMIT ? OFFSET ?") (append given [size (* size (- at 1))]))) 'Page (pagination total size at 5 (list-params sort q [] [])))
         (page rq 200 "explore/users")))))
 (def (topics-found rq)                      ; what the box for topics offers
-  (let* ((l (like (string-downcase (query rq "q")))) (n (string->number (let (s (query rq "limit")) (if (pregexp-match "^[0-9]{1,4}$" s) s "0")))) (most (or (string->number (setting "api.MAX_RESPONSE_ITEMS" "50")) 50)) (size (if (zero? n) (min most (or (string->number (setting "api.DEFAULT_PAGING_NUM" "30")) 30)) (min n most))))
+  (let* ((l (like (string-downcase (query rq "q")))) (n (string->number (let (s (query rq "limit")) (if (rx-find "^[0-9]{1,4}$" s) s "0")))) (most (or (string->number (setting "api.MAX_RESPONSE_ITEMS" "50")) 50)) (size (if (zero? n) (min most (or (string->number (setting "api.DEFAULT_PAGING_NUM" "30")) 30)) (min n most))))
     (json-answer 200 (go-map 'topics (map (lambda (t) (vector "id" (id-of t) "topic_name" (hash-ref t 'name) "repo_count" (or (hash-ref t 'repo_count) 0) "created" (rfc3339 (hash-ref t 'created_unix)) "updated" (rfc3339 (hash-ref t 'updated_unix))))
                                           (rows "SELECT * FROM topic WHERE name LIKE ? ESCAPE '\\' ORDER BY repo_count DESC, id LIMIT ? OFFSET ?" l size (* size (- (page-number rq) 1))))))))
 ;; sitemap-<n>.xml: for search engines, what a visitor sees
@@ -228,7 +227,7 @@
                           (joined (append (if (off? "DISABLE_USERS_PAGE") [] (parts "users" (apply value (string-append "SELECT count(*) FROM user WHERE " (car who)) (cdr who)))) (parts "repos" (apply value (string-append "SELECT count(*) FROM repository WHERE " seen) given))) "")
                           "</sitemapindex>\n")))))))
 (def (sitemap rq s people?)
-  (let (m (pregexp-match "^sitemap-([0-9]{1,6})\\.xml$" s))
+  (let (m (rx-find "^sitemap-([0-9]{1,6})\\.xml$" s))
     (if (not (and m (setting-on? "other.ENABLE_SITEMAP" #t))) (not-found rq)
       (let ((size (size-of "ui.SITEMAP_PAGING_NUM" "20")) (at (max 1 (string->number (cadr m)))))
         (let-values (((seen given) (readable-condition (rq-user rq))))

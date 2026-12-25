@@ -1,18 +1,18 @@
 ;;; postgres.ss: Forgejo's database when it is a PostgreSQL. The queries of this program are written once, as SQLite takes them;
 ;;; here is what they are for PostgreSQL, and how values go there and come back. db.ss does the rest.
-(import :std/error :std/actor :std/db/interface :std/db/postgresql :std/net/address/types (only-in :std/string/misc string-prefix?) :std/text/pregexp :std/encoding/hex (only-in :std/db/postgresql-driver start-postgresql-driver!))
+(import :std/error :std/actor :std/db/interface :std/db/postgresql :std/net/address/types (only-in :std/string/misc string-prefix?) "../text/patterns" :std/encoding/hex (only-in :std/db/postgresql-driver start-postgresql-driver!))
 (export postgres-open postgres-ended? postgres-sql postgres-arguments)
 
 ;; host: "name", "name:port", "[::1]:port" or the folder of a socket, as Forgejo's HOST. ssl-mode: PostgreSQL's words
 (def (postgres-open host name user password ssl-mode)
-  (let* ((m (or (pregexp-match "^\\[([^]]*)\\](?::([0-9]+))?$" host) (pregexp-match "^([^:]*)(?::([0-9]+))?$" host) [host host #f])) (server (if (string=? (cadr m) "") "127.0.0.1" (cadr m))) (port (or (and (caddr m) (string->number (caddr m))) 5432))
+  (let* ((m (or (rx-find "^\\[([^]]*)\\](?::([0-9]+))?$" host) (rx-find "^([^:]*)(?::([0-9]+))?$" host) [host host #f])) (server (if (string=? (cadr m) "") "127.0.0.1" (cadr m))) (port (or (and (caddr m) (string->number (caddr m))) 5432))
          (socket? (string-prefix? "/" host)) (mode (string-downcase ssl-mode)))
     ;; the driver's TLS doesn't work: it refuses every context and fails without one. "allow" and "prefer" do without
     (unless (or socket? (member mode '("disable" "allow" "prefer"))) (error "Forgerbil can't speak TLS to PostgreSQL yet; SSL_MODE in app.ini says" ssl-mode))
     (Driver (postgresql-connection
              (start-postgresql-driver! (if socket? (UnixAddress (if (text-in? "/.s.PGSQL." host) host (string-append host "/.s.PGSQL.5432"))) (DNSAddress server port)) user password name)
              server port user name))))
-(def (text-in? part s) (and (pregexp-match (pregexp-quote part) s) #t))
+(def (text-in? part s) (and (rx-find (rx-quote part) s) #t))
 ;; after an error: has the connection gone, or did PostgreSQL only say no? The driver's thread ends with the connection
 (def (postgres-ended? driver)
   (let (d (postgresql-connection-driver (interface-instance-object driver)))
@@ -30,6 +30,9 @@
       (let loop ((i (+ i 1)) (depth 0))
         (and (< i end)
              (case (string-ref sql i) ((#\() (loop (+ i 1) (+ depth 1))) ((#\)) (and (> depth 0) (loop (+ i 1) (- depth 1)))) ((#\,) (or (= depth 0) (loop (+ i 1) depth))) (else (loop (+ i 1) depth))))))
+    (def (after-boolean to)                 ; is_closed = 0 => is_closed = false; => where to go on
+      (let* ((s (substring sql to (min end (+ to 12)))) (m (rx-positions "^\\s*(=|<>|!=)\\s*([01])(?:[^0-9.]|$)" s)) (part (lambda (p) (substring s (car p) (cdr p)))))
+        (if m (begin (display (string-append " " (part (cadr m)) (if (string=? (part (caddr m)) "1") " true" " false")) out) (+ to (cdr (caddr m)))) to)))
     (def (after-word word to)               ; => where to go on
       (let* ((key (string-downcase word)) (next (skip to char-whitespace?)) (call? (and (< next end) (char=? (string-ref sql next) #\())))
         (cond
@@ -38,16 +41,14 @@
          ((and call? (string=? key "instr")) (display "strpos" out) to)
          ((and call? (member key '("max" "min")) (two-arguments? next)) (display (if (string=? key "max") "greatest" "least") out) to)
          ((and (string=? key "immediate")) to)
-         ((hash-get booleans key)           ; is_closed = 0 => is_closed = false
-          (display word out)
-          (let* ((m (pregexp-match "^\\s*(=|<>|!=)\\s*([01])(?![0-9.])" (substring sql to (min end (+ to 12))))))
-            (if m (begin (display (string-append " " (cadr m) (if (string=? (caddr m) "1") " true" " false")) out) (+ to (string-length (car m)))) to)))
+         ((hash-get booleans key) (display word out) (after-boolean to))
          (else (display word out) to))))
     (let loop ((i 0) (n 1))
       (if (>= i end) (get-output-string out)
         (let (c (string-ref sql i))
           (cond
-           ((memv c '(#\' #\")) (let (to (min end (+ 1 (skip (+ i 1) (lambda (x) (not (char=? x c))))))) (say i to) (loop to n)))
+           ((memv c '(#\' #\")) (let (to (min end (+ 1 (skip (+ i 1) (lambda (x) (not (char=? x c))))))) (say i to)
+                                (loop (if (and (char=? c #\") (< (+ i 1) to) (hash-get booleans (substring sql (+ i 1) (- to 1)))) (after-boolean to) to) n))) ; "default" = 1 too
            ((char=? c #\?) (display "$" out) (display n out) (loop (+ i 1) (+ n 1)))
            ((word? c) (loop (after-word (substring sql i (skip i word?)) (skip i word?)) n))
            (else (write-char c out) (loop (+ i 1) n))))))))
@@ -57,6 +58,8 @@
 ;; 0 and 1 come back for booleans, bytes for bytea, as from SQLite; json, uuid … are text
 (defcatalog-default
   ((16) (lambda (x) (if (member x '(#t 1)) "t" "f")) (lambda (s) (if (string=? s "t") 1 0)))
+  ((1042) identity (lambda (s) (let loop ((n (string-length s))) (if (and (> n 0) (char=? (string-ref s (- n 1)) #\space)) (loop (- n 1)) (substring s 0 n))))) ; CHAR(16) comes filled up with spaces
+  ((1114) identity identity)               ; a DATETIME stays the text it is in SQLite
   ((17) identity (lambda (s) (hex-decode (substring s 2 (string-length s))))))  ; bytes: "\\x" and two letters for each
 
 (def ranges '((21 . 32767) (23 . 2147483647) (20 . 9223372036854775807)))
@@ -75,6 +78,6 @@
              => (lambda (p)
                   (let ((most (cdr p)) (n (if (string? x) (string->number x) x)))
                     (cond ((and (exact-integer? n) (<= (- -1 most) n most)) (number->string n)) ((not reads?) (error "this number doesn't fit" x)) ((and (real? n) (> n 0)) (number->string most)) (else (number->string (- -1 most)))))))
-            ((and (= type 2950) (string? x)) (cond ((pregexp-match "^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$" x) x) (reads? no-uuid) (else (error "this isn't a uuid" x))))
+            ((and (= type 2950) (string? x)) (cond ((rx-find "^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$" x) x) (reads? no-uuid) (else (error "this isn't a uuid" x))))
             ((string? x) x) ((number? x) (number->string x)) (else (error "a value that isn't for a database" x))))
          types args)))

@@ -1,6 +1,6 @@
 ;;; archives.ss: a commit's files as one .zip, .tar.gz or .bundle (services/repository/archiver). Forgejo makes each once, in the background, and
 ;;; keeps it a day; here git writes it into the answer each time, and nothing is kept.
-(import :std/error :std/io :std/net/http/server :std/string/misc :std/text/pregexp :std/encoding/hex (only-in :std/crypto/random random-bytes)
+(import :std/error :std/io :std/net/http/server :std/string/misc "../text/patterns" :std/encoding/hex (only-in :std/crypto/random random-bytes)
         "settings" "helpers" "db" "git" "model" "web" "repo" "issues" "issue-write" "code-write" "releases" (only-in "pulls" ref-name?))
 (export unknown-reference archive-named archive-answer archives?)
 
@@ -14,7 +14,7 @@
         (values ref (object-of directory ref) kind)))))
 (def (object-of directory name)             ; as git reads a name: a tag before a branch, main~2 the second before main; a tag with words is an object of its own
   (let (found (lambda (s) (let (s (git-text directory "rev-parse" "--verify" "--quiet" "--end-of-options" s)) (and s (object-id? (string-trim s)) (string-trim s)))))
-    (and (ref-name? (pregexp-replace "([~^][0-9]*)+$" name "")) (or (found (string-append "refs/tags/" name)) (found (string-append "refs/heads/" name)) (found name)))))
+    (and (ref-name? (rx-replace "([~^][0-9]*)+$" name "")) (or (found (string-append "refs/tags/" name)) (found (string-append "refs/heads/" name)) (found name)))))
 
 ;; type: what the answer says it is. In the API the link names the same kind, on the pages always a .tar.gz: Nix reads it
 ;; count?: Forgejo counts what is loaded from the pages, a HEAD too, not what the API gives

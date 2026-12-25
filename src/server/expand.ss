@@ -1,6 +1,6 @@
 ;;; expand.ss: what a repository made from a template puts in place of $REPO_NAME, ${REPO_OWNER_UPPER} … (services/repository/generate.go;
 ;;; the ways to write a name are github.com/huandu/xstrings's and golang.org/x/text/cases').
-(import :std/string/misc :std/text/pregexp)
+(import :std/string/misc "../text/patterns")
 (export expand name-forms snake-case kebab-case camel-case pascal-case title-case file-name-safe)
 
 (def (connector? c) (memv c '(#\- #\_ #\space #\tab #\newline #\return)))
@@ -89,7 +89,7 @@
 ;; what a system may not take in a file's name becomes _, and so does "..": a text filled in never leads to another folder
 (def (file-name-safe s)
   (string-trim
-   (if (pregexp-match "^(?i:con|prn|aux|nul|com[0-9]|lpt[0-9])$" s) "_"
+   (if (rx-find "^(?i:con|prn|aux|nul|com[0-9]|lpt[0-9])$" s) "_"
      (let loop ((l (string->list s)) (out []))
        (cond ((null? l) (list->string (reverse out)))
              ((and (char=? (car l) #\.) (pair? (cdr l)) (char=? (cadr l) #\.)) (loop (cddr l) (cons #\_ out)))

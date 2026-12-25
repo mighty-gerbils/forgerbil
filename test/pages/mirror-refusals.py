@@ -1,0 +1,35 @@
+#!/usr/bin/env python3
+"""mirror-refusals.py [modules | image]: bringing repositories here and mirrors: addresses inside, files, options for git, redirects, who may not, passwords
+that must not be told. Alone: it starts the port (3018)."""
+import http.server, os, sys, threading
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); from tries import *
+start(); st = State("repository mirror push_mirror task"); P = "hunter2-Secret"
+INSIDE = ["http://localhost:3000/drew/sample.git", "http://127.0.0.1:3000/x.git", "http://127.1/x", "http://2130706433/x", "http://0x7f.1/x", "http://[::1]:3000/x.git", "http://[::ffff:127.0.0.1]/x", "http://0.0.0.0/x", "http://10.0.0.1/x.git", "http://192.168.1.1/x", "http://169.254.169.254/latest/meta-data", "http://172.16.0.1/x", "http://[fe80::1]/x", "http://[fd00::1]/x", "http://100.64.0.1/x", "http://user:pw@127.0.0.1/x", "http://localhost./x", "git://127.0.0.1/x"]
+ODD = ["file:///etc", "/var/lib/gitea/git/repositories/drew/secret.git", "/etc", "../../x", "ext::sh -c id", "ext::sh%20-c%20id", "--upload-pack=id", "-x", "ssh://-oProxyCommand=id/x", "fd::17", "http://", "http:///x", "http://example.test\n/x", "http://exa mple/x", "javascript:x", "http://example.test/x?a=\0", "https://a@b@127.0.0.1/x", "http://%31%32%37.0.0.1/x", "http://ⓛocalhost/x", "http://127。0。0。1/x"]
+for x in INSIDE + ODD:
+    is_(f"not from {x[:50]!r}", True, api("all", "POST", "repos/migrate", {"clone_addr": x, "repo_name": "bad"}) in (400, 401, 403, 422)); is_(f"nor as a mirror {x[:50]!r}", True, api("robin-all", "POST", "repos/migrate", {"clone_addr": x, "repo_name": "bad", "mirror": True}) in (400, 401, 403, 422))
+    is_(f"nor by the page {x[:50]!r}", True, page("robin", "/repo/migrate", {"service": "1", "uid": "2", "clone_addr": x, "repo_name": "bad"})[0] in (200, 400))
+    is_(f"nor to it {x[:50]!r}", True, api("all", "POST", "repos/drew/sample/push_mirrors", {"remote_address": x, "interval": "8h"}) in (400, 401, 403, 422)); is_("nor by the settings", True, page("drew", "/drew/sample/settings", {"action": "push-mirror-add", "push_mirror_address": x, "push_mirror_interval": "8h"})[0] in (200, 400))
+st.unchanged("addresses that lead inside, or are none")
+for t in (None, "read-repo", "misc", "read-issue", "one-repo", "one-write", "public-write"):
+    is_(f"{t} brings nothing", True, api(t, "POST", "repos/migrate", {"clone_addr": "https://example.test/x", "repo_name": "bad"}) in (401, 403, 422))
+for who in (None, "robin-all", "kim-all", "read-repo", "one-repo"):
+    is_(f"{who} sees and makes no mirrors", True, {api(who, m, "repos/drew/sample/" + p, b) for m, p, b in (("GET", "push_mirrors", None), ("POST", "push_mirrors", {"remote_address": "https://example.test/x", "interval": "8h"}), ("DELETE", "push_mirrors/x", None), ("POST", "push_mirrors-sync", None), ("POST", "convert", None), ("GET", "push_mirrors/x", None), ("POST", "mirror-sync", None)) if (who, m) != ("read-repo", "GET")} <= {400, 401, 403, 404})
+for who in (None, "robin", "kim"): is_(f"{who} by the pages", True, {page(who, "/drew/sample/settings", {"action": a, "push_mirror_address": "https://example.test/x", "push_mirror_interval": "8h", "push_mirror_id": "1", "repo_name": "sample"})[0] for a in ("push-mirror-add", "push-mirror-remove", "push-mirror-sync", "mirror", "mirror-sync", "convert")} <= {303, 403, 404})
+is_("not from another site", {403}, {page("drew", x, f_, **other_site)[0] for x, f_ in (("/repo/migrate", {"service": "1", "uid": "1", "clone_addr": "https://example.test/x", "repo_name": "bad"}), ("/drew/sample/settings", {"action": "push-mirror-add", "push_mirror_address": "https://example.test/x", "push_mirror_interval": "8h"}))}); st.unchanged("who may not")
+# allowed inside from here on: passwords, redirects
+start("[migrations]\nALLOW_LOCALNETWORKS = true\nALLOW_UNENCRYPTED = true\n[mirror]\nMIN_INTERVAL = 5m\n"); IN = "http://localhost:" + ("3000" if mode == "image" else "3018")
+is_("with a password", 201, api("all", "POST", "repos/migrate", {"clone_addr": IN + "/drew/secret.git", "auth_username": "drew", "auth_password": w.PASS, "repo_name": "took", "mirror": True, "mirror_interval": "1h"}))
+is_("one in the address", True, api("all", "POST", "repos/migrate", {"clone_addr": IN.replace("://", f"://drew:{P}@") + "/drew/secret.git", "repo_name": "bad"}) in (201, 400, 422))
+is_("given to another", 200, api("all", "POST", "repos/drew/sample/push_mirrors", {"remote_address": IN + "/drew/hollow.git", "remote_username": "drew", "remote_password": w.PASS, "interval": "8h"}))
+for x in (("drew", "/drew/took"), ("drew", "/drew/took/settings"), ("drew", "/drew/sample/settings")): is_(f"no password at {x}", False, w.PASS in page(*x)[1])
+is_("nor by the API", False, any(w.PASS in api("all", "GET", "repos/drew/" + x, None, False)[1] for x in ("took", "sample/push_mirrors")))
+is_("nor in the tables or git's settings, but where git pushes to, as Forgejo needs it", "", sh(f"grep -rl {w.PASS} --include=config . | grep -v drew/sample.git/config") + db(f"SELECT remote_address FROM push_mirror WHERE instr(remote_address, '{w.PASS}') > 0") + db(f"SELECT original_url FROM repository WHERE instr(original_url, '{w.PASS}') > 0"))
+is_("nor in the log", False, w.PASS in subprocess.run(["podman", "logs", "forgerbil-dev"], capture_output=True, text=True).stdout)
+is_("a new address asks for the password again", False, page("drew", "/drew/took/settings", {"action": "mirror", "interval": "1h", "mirror_address": "https://example.test/x.git", "mirror_username": "drew", "mirror_password": ""})[0] == 303)
+is_("nobody but its owner converts it", True, api("robin-all", "POST", "repos/drew/took/convert") in (403, 404)); is_("a mirror takes no pushes", False, (git("clone", "-q", url("drew/took", "drew"), "took"), git("-C", "took", "commit", "-q", "--allow-empty", "-m", "x"), git("-C", "took", "push", "-q", "origin", "HEAD:main"))[2])
+is_("another's task isn't told", True, page("robin", "/user/task/1")[0] == 404)
+is_("a hidden one brought by its owner stays hidden from others", True, api("robin-all", "POST", "repos/migrate", {"clone_addr": IN + "/drew/secret.git", "repo_name": "stolen"}) in (400, 422)); is_("nothing is left of it", "0", db("SELECT count(*) FROM repository WHERE lower_name IN ('stolen', 'bad')"))
+is_("deleted while it is a mirror", 204, api("all", "DELETE", "repos/drew/took")); is_("its rows too", "0", db("SELECT count(*) FROM mirror WHERE repo_id NOT IN (SELECT id FROM repository)"))
+start("[repository]\nDISABLE_MIGRATIONS = true\n[mirror]\nENABLED = false\n"); is_("switched off", True, (api("all", "POST", "repos/migrate", {"clone_addr": "https://example.test/x", "repo_name": "bad"}), page("drew", "/repo/migrate")[0], api("all", "GET", "repos/drew/sample/push_mirrors")) in ((403, 403, 400), (403, 403, 404), (403, 403, 403)))
+done()

@@ -1,13 +1,13 @@
 ;;; api-git.ss: the API's addresses about git's own objects, what other programs say of commits, comparing, a fork brought up to
 ;;; date, and what the server knows by itself (routers/api/v1/repo/{git_ref,tree,blob,tag,notes,status,compare,sync_fork,patch}.go, misc/).
-(import :std/string/misc :std/text/pregexp :std/encoding/base64 :std/encoding/hex (only-in :std/crypto/digest sha1)
-        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "protection" "web" "markup" "issues" "issue-write" "pulls" "commits" "merges" "code-write" (only-in "repo" fork-state editorconfig-in) (only-in "editorconfig" editorconfig-for)
+(import :std/string/misc "../text/patterns" :std/encoding/base64 :std/encoding/hex (only-in :std/crypto/digest sha1)
+        "../template/value" "settings" "locale" "helpers" "db" "git" "model" (only-in "signatures" check-tag) "protection" "web" "markup" "issues" "issue-write" "pulls" "commits" "merges" "code-write" "templates" (only-in "repo" fork-state editorconfig-in reference-names anywhere) (only-in "editorconfig" editorconfig-for)
         "api" "api-objects" (only-in "issue-sets" label-sets label-set) (only-in "repositories" option-names option-text licenses)
         (only-in "api-read" code ok listed! directory-of empty? home-of row-id) (rename-in (only-in "api-read" named-commit) (named-commit commit-named))
         (only-in "api-write" nothing refuse) (only-in "api-code" code-writer! person file-options branch-asked named-times written-json text-or-none file-statuses))
 (export #t)
 
-(def (sha-asked s) (if (pregexp-match "^[^\\s:?*\\[\\\\]+$" s) s (stop 422 (string-append "no valid ref or sha: " s))))
+(def (sha-asked s) (if (rx-find "^[^\\s:?*\\[\\\\]+$" s) s (stop 422 (string-append "no valid ref or sha: " s))))
 (def (git-url repo kind id) (string-append (repo-api-url repo) "/git/" kind "/" id))
 (def (type-of directory id) (string-trim (or (git-text directory "cat-file" "-t" id) "")))
 
@@ -26,7 +26,7 @@
   (lambda (c sha)
     (let* ((directory (directory-of c)) (repo (call-repo c)) (id (or (and (object-id? sha) (member (type-of directory sha) '("tree" "commit")) sha) (let (found (commit-named directory sha)) (and found (car found))) (stop 400 (string-append "sha not found [" sha "]"))))
            (most (or (string->number (setting "api.DEFAULT_GIT_TREES_PER_PAGE" "1000")) 1000)) (size (let (n (asked-number c "per_page")) (if (< 0 n most) n most))) (page (max 1 (asked-number c "page")))
-           (entries (filter-map (lambda (s) (let (m (pregexp-match-positions "^([0-9]{6}) ([a-z]+) ([0-9a-f]+) +([0-9-]+)\t" s)) (and m (append (map (lambda (p) (substring s (car p) (cdr p))) (cdr m)) [(substring s (cdar m) (string-length s))])))) (pieces (or (apply git-text directory (append ["ls-tree" "-l" "-z"] (if (asked? c "recursive" #f) ["-r" "-t"] []) [id])) ""))))
+           (entries (filter-map (lambda (s) (let (m (rx-positions "^([0-9]{6}) ([a-z]+) ([0-9a-f]+) +([0-9-]+)\t" s)) (and m (append (map (lambda (p) (substring s (car p) (cdr p))) (cdr m)) [(substring s (cdar m) (string-length s))])))) (pieces (or (apply git-text directory (append ["ls-tree" "-l" "-z"] (if (asked? c "recursive" #f) ["-r" "-t"] []) [id])) ""))))
            (total (length entries)) (part (let loop ((l entries) (i 0) (out [])) (cond ((or (null? l) (= i (* page size))) (reverse out)) ((< i (* (- page 1) size)) (loop (cdr l) (+ i 1) out)) (else (loop (cdr l) (+ i 1) (cons (car l) out)))))))
       (header! c "X-Total-Count" (number->string total)) (header! c "Access-Control-Expose-Headers" "X-Total-Count")
       (ok (vector "sha" id "url" (git-url repo "trees" id)
@@ -59,7 +59,7 @@
              (taken (lambda (type) (or (and release (value "SELECT count FROM repo_archive_download_count WHERE repo_id = ? AND release_id = ? AND type = ?" (row-id repo) release type)) 0))))
         (ok (vector "tag" name "sha" id "url" (git-url repo "tags" id) "message" message "tagger" (vector "name" (car person) "email" (cadr person) "date" (rfc3339 (make-moment (caddr person) (cadddr person))))
                     "object" (vector "type" "commit" "url" (git-url repo "commits" commit) "sha" commit)
-                    "verification" (if signature (vector "verified" #f "reason" "This server does not check signatures yet." "signature" signature "signer" null "payload" (string-append (substring s 0 end) "\n\n" message)) (verification-json (raw-commit directory commit)))
+                    "verification" (if signature (verdict-json (check-tag directory id (car person) (cadr person)) (string-trim signature) (string-append (substring s 0 end) "\n\n" message)) (verification-json (raw-commit directory commit) directory))
                     "archive_download_count" (vector "zip" (taken 1) "tar_gz" (taken 2))))))))
 
 ;;; Notes: refs/notes/commits
@@ -90,8 +90,9 @@
       "created_at" (time-of (of 'created_unix)) "updated_at" (time-of (of 'created_unix)))))
 (def (commit-meant c name)                  ; a branch or a tag first, unlike elsewhere; what isn't there has no statuses
   (let* ((directory (directory-of c)) (found (or (branch-commit directory name) (and (ref-name? name) (commit-id directory (string-append "refs/tags/" name)))))) (or found (let (found (commit-named directory name)) (and found (car found))) name)))
-(def (link-allowed? s) (or (string=? s "") (and (pregexp-match "^(?i:https?://[^/]|[^:/?#]*(?:[/?#]|$))" s) (not (pregexp-match "[[:cntrl:][:space:]\\\\]" s)) (not (string-prefix? "//" s)))))
-(def (say-status! u repo id state url words context)
+(def (link-allowed? s) (or (string=? s "") (and (rx-find "^(?i:https?://[^/]|[^:/?#]*(?:[/?#]|$))" s) (not (rx-find "[[:cntrl:][:space:]\\\\]" s)) (not (string-prefix? "//" s)))))
+(def (say-status! u repo id . more) (let (r (apply status-said! u repo id more)) (look-at-plans! repo id) r))
+(def (status-said! u repo id state url words context)
   (in-transaction
    (lambda ()
      (run! "INSERT INTO commit_status_index (repo_id, sha, max_index) VALUES (?, ?, 1) ON CONFLICT (repo_id, sha) DO UPDATE SET max_index = commit_status_index.max_index + 1" (row-id repo) id)
@@ -149,12 +150,27 @@
               (ok (vector "total_commits" (length ids) "commits" (map (cut commit-json c from <> stat?: #t files?: files?) ids)
                           "files" (if files? (append-map* (lambda (id) (map (lambda (f) (vector "filename" (car f) "status" (cdr f))) (affected directory id))) ids) []))))))))))
 
+;;; What a repository gives as a start for issues (templates.ss), and what is pinned
+
+(define-repo-api! "issue_templates" code 1 (lambda (c) (let-values (((l bad) (templates-of (call-repo c)))) (ok (if (null? l) null (map template-json l))))))
+(define-repo-api! "issue_config" code 1
+  (lambda (c) (let (x (car (template-config (call-repo c)))) (ok (vector "blank_issues_enabled" (field x 'BlankIssuesEnabled []) "contact_links" (map (lambda (l) (vector "name" (field l 'Name []) "url" (field l 'URL []) "about" (field l 'About []))) (field x 'ContactLinks [])))))))
+(define-repo-api! "issue_config/validate" code 1 (lambda (c) (let (why (cdr (template-config (call-repo c)))) (ok (vector "valid" (not why) "message" (or why ""))))))
+(def (pinned-rows c pull?) (rows "SELECT * FROM issue WHERE repo_id = ? AND is_pull = ? AND pin_order > 0 ORDER BY pin_order" (row-id (call-repo c)) (if pull? 1 0)))
+(def (may-read! c unit) (unless (and (has-unit? c unit) (reads? c unit)) (missing)))
+(define-api-before! "GET" "repos/:/:/issues/pinned" ["issue"] (lambda (c owner name) (enter-repo! c owner name) (may-read! c 2) (ok (map (cut issue-json c <> (call-repo c)) (pinned-rows c #f)))))
+(define-api-before! "GET" "repos/:/:/pulls/pinned" ["repository"] (lambda (c owner name) (enter-repo! c owner name) (may-read! c 3) (ok (map (lambda (i) (pull-json c (row "SELECT * FROM pull_request WHERE issue_id = ?" (row-id i)) i (call-repo c))) (pinned-rows c #t)))))
+(define-repo-api! "new_pin_allowed" code #f
+  (lambda (c) (let (room? (lambda (pull?) (< (length (pinned-rows c pull?)) (or (string->number (setting "repository.issue.MAX_PINNED" "3")) 3)))) (ok (vector "issues" (room? #f) "pull_requests" (room? #t))))))
+
 ;;; A fork's branch brought up to date with the same one it came from; the page's button asks forks.ss too
 
 (def (sync-info c branch)
   (let (info (fork-state (call-repo c) branch (lambda (repo) (can? (mode-by c (user-by-id (hash-ref repo 'owner_id)) repo) repo 1 1))))
     (unless info (missing-as (string-append "branch does not exist [repo_id: " (number->string (row-id (call-repo c))) " name: " branch "]"))) info))
-(def (sync-answer c branch) (with ([allowed? mine theirs behind] (sync-info c branch)) (ok (vector "allowed" allowed? "fork_commit" (or mine "") "base_commit" (or theirs "") "commits_behind" behind))))
+(def (sync-answer c branch)
+  (unless (on? (hash-ref (call-repo c) 'is_fork)) (stop 400 "The Repo must be a fork"))
+  (with ([allowed? mine theirs behind] (sync-info c branch)) (ok (vector "allowed" allowed? "fork_commit" (or mine "") "base_commit" (or theirs "") "commits_behind" behind))))
 (def (sync! c branch)
   (code-writer! c)
   (unless (on? (hash-ref (call-repo c) 'is_fork)) (stop 400 "The Repo must be a fork"))
@@ -174,7 +190,7 @@
       (let*-values (((author committer author-at committer-at) (named-times u given))
                     ((id why) (apply-patch! u repo (given "content") branch new-branch (if (string=? message "") "apply-patch" message) author committer author-at committer-at (given "signoff") (given "force_overwrite_new_branch"))))
         (unless id (stop (cond ((eq? (car why) 'patch) 422) (else (cdr (assq (car why) file-statuses)))) (cadr why)))
-        (let (r (raw-commit (directory-of c) id)) (json 201 (vector "content" null "commit" (written-json repo id r) "verification" (verification-json r))))))))
+        (let (r (raw-commit (directory-of c) id)) (json 201 (vector "content" null "commit" (written-json repo id r) "verification" (verification-json r (directory-of c)))))))))
 
 ;;; What the server knows by itself
 
@@ -188,7 +204,7 @@
   (lambda (c name) (let (body (option-asked "license" name)) (ok (vector "key" name "name" name "url" (license-url name) "implementation" "Create a text file (typically named LICENSE or LICENSE.txt) in the root of your source code and copy the text of the license into the file" "body" body)))))
 (define-api! "GET" "label/templates" misc (lambda (c) (ok label-sets)))
 (define-api! "GET" "label/templates/:" misc
-  (lambda (c name) (unless (member name label-sets) (missing)) (ok (map (lambda (l) (with ([name colour words exclusive?] l) (vector "name" name "exclusive" exclusive? "color" (pregexp-replace "^#+" colour "") "description" words))) (label-set name)))))
+  (lambda (c name) (unless (member name label-sets) (missing)) (ok (map (lambda (l) (with ([name colour words exclusive?] l) (vector "name" name "exclusive" exclusive? "color" (rx-replace "^#+" colour "") "description" words))) (label-set name)))))
 (define-api! "GET" "nodeinfo" misc
   (lambda (c)
     (unless (setting-on? "federation.ENABLED" #f) (missing))
@@ -204,18 +220,21 @@
 
 ;;; Markdown
 
-(def (html-reply s) (make-answer 200 '(("Content-Type" . "text/html; charset=utf-8") ("X-Content-Type-Options" . "nosniff") ("Content-Security-Policy" . "default-src 'none'; sandbox")) (string->utf8 s)))
-(def (marked-up s context) ; links lead from where the text belongs, by default the server's address
-  (let (base (cond ((pregexp-match "^(?i:https?://)" context) context) (else (string-append (app-url) (pregexp-replace "^/+" context "")))))
-    (html-reply (or (markdown->html s (make-links (pregexp-replace "/+$" base "") "" "" #f)) (stop 422 "This text can't be read as Markdown.")))))
-(def markup-fields '(("text" text) ("mode" text) ("context" text) ("wiki" yes) ("file_path" text) ("branch_path" text)))
+(def (html-reply s) (make-answer 200 '(("Content-Type" . "text/html; charset=utf-8") ("X-Content-Type-Options" . "nosniff") ("Content-Security-Policy" . "default-src 'none'; sandbox")) (string->utf8 (go-text s))))
+(def (base-of context) (rx-replace "/+$" (if (rx-find "^(?i:https?://)" context) context (string-append (app-url) (rx-replace "^/+" context ""))) ""))
+;; mode: "markdown" is only that, its links lead from the context as it was sent; "gfm" names people, "comment" issues and commits too
+(def (marked-up c s mode context (wiki? #f) (branch ""))
+  (let* ((repo (call-repo c)) (raw? (string=? mode "markdown")) (known (if repo (reference-names repo (call-user c) (repo-path repo)) anywhere)) (whole? (string=? mode "comment"))
+         (names (if raw? #f (make-names (app-url) (and whole? (base-of (if repo (repo-link repo) ""))) (names-user? known) (if (and whole? repo) (names-commit? known) false)))))
+    (html-reply (or (markdown->html s (make-links (if raw? (rx-replace "/+$" context "") (base-of context)) (if (and wiki? (not raw?)) 'wiki branch) "" #f) names comment?: whole?) (stop 422 "This text can't be read as Markdown.")))))
+(def markup-fields '(("text" text) ("mode" text) ("context" text) ("wiki" yes) ("filepath" text) ("branchpath" text)))
 (def (markup-api c)
   (signed! c)
   (let* ((given (body c markup-fields)) (mode (given "mode" "")) (s (given "text" "")))
-    (cond ((string=? s "") (html-reply "")) ((or (member mode '("markdown" "comment" "gfm")) (and (string=? mode "file") (string=? (markup-type (given "file_path" "")) "markdown"))) (marked-up s (given "context" "")))
-          ((string=? mode "file") (stop 422 (string-append "Unsupported render extension: " (pregexp-replace "^.*?([.][^./]*)?$" (given "file_path" "") "\\1")))) (else (stop 422 (string-append "Unknown mode: " mode))))))
-(def (markdown-api c) (signed! c) (let (given (body c markup-fields)) (marked-up (given "text" "") (given "context" ""))))
-(def (raw-markdown c) (signed! c) (marked-up (with-catch (lambda (_) (stop 422 "The text has to be UTF-8.")) (lambda () (utf8->string (read-body (call-rq c) 4194304)))) ""))
+    (cond ((string=? s "") (html-reply "")) ((or (member mode '("markdown" "comment" "gfm")) (and (string=? mode "file") (string=? (markup-type (given "filepath" "")) "markdown"))) (marked-up c s mode (given "context" "") (given "wiki" #f) (if (string=? mode "file") (given "branchpath" "") "")))
+          ((string=? mode "file") (stop 422 (string-append "Unsupported render extension: " (rx-replace "^.*?([.][^./]*)?$" (given "filepath" "") "\\1")))) (else (stop 422 (string-append "Unknown mode: " mode))))))
+(def (markdown-api c) (signed! c) (let* ((given (body c markup-fields)) (mode (given "mode" ""))) (marked-up c (given "text" "") (if (member mode '("comment" "gfm")) mode "markdown") (given "context" "") (given "wiki" #f))))
+(def (raw-markdown c) (signed! c) (marked-up c (with-catch (lambda (_) (stop 422 "The text has to be UTF-8.")) (lambda () (utf8->string (read-body (call-rq c) 4194304)))) "markdown" ""))
 (for-each (lambda (p) (define-api! "POST" (car p) misc (cdr p)) (define-api! "POST" (string-append "repos/:/:/" (car p)) code (lambda (c owner name) (enter-repo! c owner name) ((cdr p) c))))
           (list (cons "markup" markup-api) (cons "markdown" markdown-api) (cons "markdown/raw" raw-markdown)))
 

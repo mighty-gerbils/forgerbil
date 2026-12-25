@@ -1,0 +1,22 @@
+;; Io, from Chroma (MIT, Alec Thomas and others)
+(rules "m" #f
+ ("nestedcomment"
+  ("[^+/]+" "cm")
+  ("/\\+" "cm" (push))
+  ("\\+/" "cm" (pop 1))
+  ("[+/]" "cm"))
+ ("root"
+  ("\\n" "")
+  ("\\s+" "")
+  ("//(.*?)\\n" "c1")
+  ("#(.*?)\\n" "c1")
+  ("/(\\\\\\n)?[*](.|\\n)*?[*](\\\\\\n)?/" "cm")
+  ("/\\+" "cm" (push "nestedcomment"))
+  ("\"(\\\\\\\\|\\\\\"|[^\"])*\"" "s")
+  ("::=|:=|=|\\(|\\)|;|,|\\*|-|\\+|>|<|@|!|/|\\||\\^|\\.|%|&|\\[|\\]|\\{|\\}" "o")
+  ("(clone|do|doFile|doString|method|for|if|else|elseif|then)\\b" "k")
+  ("(nil|false|true)\\b" "no")
+  ("(Object|list|List|Map|args|Sequence|Coroutine|File)\\b" "nb")
+  ("[a-zA-Z_]\\w*" "n")
+  ("(\\d+\\.?\\d*|\\d*\\.\\d+)([eE][+-]?[0-9]+)?" "mf")
+  ("\\d+" "mi")))

@@ -1,0 +1,46 @@
+;; SPARQL, from Chroma (MIT, Alec Thomas and others)
+(rules "m" #f
+ ("end-of-string"
+  ("(@)([a-zA-Z]+(?:-[a-zA-Z0-9]+)*)" (groups "o" "nf") (pop 2))
+  ("\\^\\^" "o" (pop 2))
+  ("" #f (pop 2)))
+ ("root"
+  ("\\s+" "")
+  ("((?i)select|construct|describe|ask|where|filter|group\\s+by|minus|distinct|reduced|from\\s+named|from|order\\s+by|desc|asc|limit|offset|bindings|load|clear|drop|create|add|move|copy|insert\\s+data|delete\\s+data|delete\\s+where|delete|insert|using\\s+named|using|graph|default|named|all|optional|service|silent|bind|union|not\\s+in|in|as|having|to|prefix|base)\\b" "k")
+  ("(a)\\b" "k")
+  ("(<(?:[^<>\"{}|^`\\\\\\x00-\\x20])*>)" "nl")
+  ("(_:[_\\p{L}\\p{N}](?:[-_.\\p{L}\\p{N}]*[-_\\p{L}\\p{N}])?)" "nl")
+  ("[?$][_\\p{L}\\p{N}]+" "nv")
+  ("([\\p{L}][-_.\\p{L}\\p{N}]*)?(\\:)((?:[_:\\p{L}\\p{N}]|(?:%[0-9A-Fa-f][0-9A-Fa-f])|(?:\\\\[ _~.\\-!$&\"()*+,;=/?#@%]))(?:(?:[-_:.\\p{L}\\p{N}]|(?:%[0-9A-Fa-f][0-9A-Fa-f])|(?:\\\\[ _~.\\-!$&\"()*+,;=/?#@%]))*(?:[-_:\\p{L}\\p{N}]|(?:%[0-9A-Fa-f][0-9A-Fa-f])|(?:\\\\[ _~.\\-!$&\"()*+,;=/?#@%])))?)?" (groups "nn" "p" "nt"))
+  ("((?i)str|lang|langmatches|datatype|bound|iri|uri|bnode|rand|abs|ceil|floor|round|concat|strlen|ucase|lcase|encode_for_uri|contains|strstarts|strends|strbefore|strafter|year|month|day|hours|minutes|seconds|timezone|tz|now|md5|sha1|sha256|sha384|sha512|coalesce|if|strlang|strdt|sameterm|isiri|isuri|isblank|isliteral|isnumeric|regex|substr|replace|exists|not\\s+exists|count|sum|min|max|avg|sample|group_concat|separator)\\b" "nf")
+  ("(true|false)" "kc")
+  ("[+\\-]?(\\d+\\.\\d*[eE][+-]?\\d+|\\.?\\d+[eE][+-]?\\d+)" "mf")
+  ("[+\\-]?(\\d+\\.\\d*|\\.\\d+)" "mf")
+  ("[+\\-]?\\d+" "mi")
+  ("(\\|\\||&&|=|\\*|\\-|\\+|/|!=|<=|>=|!|<|>)" "o")
+  ("[(){}.;,:^\\[\\]]" "p")
+  ("#[^\\n]*" "c")
+  ("\"\"\"" "s" (push "triple-double-quoted-string"))
+  ("\"" "s" (push "single-double-quoted-string"))
+  ("'''" "s" (push "triple-single-quoted-string"))
+  ("'" "s" (push "single-single-quoted-string")))
+ ("single-double-quoted-string"
+  ("\"" "s" (push "end-of-string"))
+  ("[^\"\\\\\\n]+" "s")
+  ("\\\\" "s" (push "string-escape")))
+ ("single-single-quoted-string"
+  ("'" "s" (push "end-of-string"))
+  ("[^'\\\\\\n]+" "s")
+  ("\\\\" "s" (push "string-escape")))
+ ("string-escape"
+  ("u[0-9A-Fa-f]{4}" "se" (pop 1))
+  ("U[0-9A-Fa-f]{8}" "se" (pop 1))
+  ("." "se" (pop 1)))
+ ("triple-double-quoted-string"
+  ("\"\"\"" "s" (push "end-of-string"))
+  ("[^\\\\]+" "s")
+  ("\\\\" "s" (push "string-escape")))
+ ("triple-single-quoted-string"
+  ("'''" "s" (push "end-of-string"))
+  ("[^\\\\]+" "s")
+  ("\\\\" "se" (push "string-escape"))))

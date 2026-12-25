@@ -2,7 +2,7 @@
 ;;; made here from app.ini, with Forgejo's own host keys. It knows no accounts, passwords or key files: tools/forgerbil-ssh asks this
 ;;; server whose a key is, and what a session may do, at /api/internal/ssh/…, with a secret made at each start (cmd/serv.go,
 ;;; routers/private/serv.go). The script then runs the one git command it is told, and says when a push is over.
-(import :std/error :std/io :std/os/process :std/string/misc :std/text/pregexp :std/encoding/hex :std/encoding/base64 (only-in :std/crypto/random random-bytes) (only-in :std/crypto/digest sha256)
+(import (only-in "lfs" lfs-on? lfs-token) :std/error :std/io :std/os/process :std/string/misc "../text/patterns" :std/encoding/hex :std/encoding/base64 (only-in :std/crypto/random random-bytes) (only-in :std/crypto/digest sha256)
         "../template/value" "settings" "helpers" "db" "git" "model" "web" "repo" "protection" "pushes" (only-in "password" same?))
 (export start-ssh! ssh-call)
 
@@ -24,10 +24,10 @@
     (let (i (and (> n 1) (string-index s #\newline))) (if i (loop (substring s (+ i 1) (string-length s)) (- n 1) (cons (substring s 0 i) out)) (reverse (cons (if (string-suffix? "\n" s) (substring s 0 (- (string-length s) 1)) s) out))))))
 
 ;; "type\nbase64" => a line of authorized_keys, or nothing. The fingerprint finds it, the whole key has to be the same.
-(def (fingerprint data) (string-append "SHA256:" (pregexp-replace "=+$" (base64-encode (sha256 (with-catch (lambda (_) (u8vector)) (lambda () (base64-decode data))))) "")))
+(def (fingerprint data) (string-append "SHA256:" (rx-replace "=+$" (base64-encode (sha256 (with-catch (lambda (_) (u8vector)) (lambda () (base64-decode data))))) "")))
 (def (key-line rest)
   (let* ((l (first-lines rest 2)) (type (car l)) (data (if (pair? (cdr l)) (cadr l) "")))
-    (if (not (and (pregexp-match "^[a-z0-9@.-]{1,80}$" type) (pregexp-match "^[A-Za-z0-9+/]{1,20000}=*$" data))) ""
+    (if (not (and (rx-find "^[a-z0-9@.-]{1,80}$" type) (<= (string-length data) 20000) (rx-find "^[A-Za-z0-9+/]+=*$" data))) ""
       (let (found (find (lambda (r) (let (w (string-split (string-trim (text (hash-ref r 'content))) #\space)) (and (>= (length w) 2) (string=? (car w) type) (string=? (cadr w) data))))
                         (rows "SELECT id, content FROM public_key WHERE type IN (1, 2) AND fingerprint = ?" (fingerprint data))))
         (if found (string-append "restrict,environment=\"FORGERBIL_KEY=" (number->string (hash-ref found 'id)) "\" " type " " data "\n") "")))))
@@ -40,31 +40,38 @@
     (with-catch (lambda (e) (if (refusal? e) (begin (log-line "ssh: key " (or id "?") ": " (refusal-words e)) (say 1 (refusal-words e))) (raise e)))
                 (lambda () (serve-command (or (and (exact-integer? id) (row "SELECT * FROM public_key WHERE id = ?" id)) (no! "Cannot find key: " (car l))) command)))))
 
-(def verbs '(("git-upload-pack" . 1) ("git-upload-archive" . 1) ("git-receive-pack" . 2)))
+(def verbs '(("git-lfs-authenticate" . 0) ("git-upload-pack" . 1) ("git-upload-archive" . 1) ("git-receive-pack" . 2)))
 (def (serve-command key command)
   (let ((deploy? (eqv? (hash-ref key 'type) 2)) (words (shell-words command)))
     (cond
      ((string=? command "") (let (u (and (not deploy?) (key-user key))) (say 0 (greeting key u))))
      ((not words) (no! "Error parsing arguments"))
      ((< (length words) 2) (no! "Too few arguments"))
-     ((not (assoc (car words) verbs)) (no! (if (string=? (car words) "git-lfs-authenticate") "LFS isn't served here yet." "Unknown git command")))
+     ((not (assoc (car words) verbs)) (no! "Unknown git command"))
+     ((and (string=? (car words) "git-lfs-authenticate") (not (lfs-on?))) (no! "LFS authentication request over SSH denied, LFS support is disabled"))
+     ((and (string=? (car words) "git-lfs-authenticate") (not (and (= (length words) 3) (member (caddr words) '("upload" "download"))))) (no! "Unknown LFS verb"))
      (else
-      (let* ((need (cdr (assoc (car words) verbs))) (path (let (p (cadr words)) (if (string-prefix? "/" p) (substring p 1 (string-length p)) p))) (i (or (string-index path #\/) (no! "Invalid repository path")))
-             (owner-name (substring path 0 i)) (name (without-git (substring path (+ i 1) (string-length path)))) (u (and (not deploy?) (key-user key))))
-        (when (or (not (pregexp-match "^[0-9A-Za-z_.-]+$" name)) (not (pregexp-match "^[0-9A-Za-z_.-]+$" owner-name))) (no! "Invalid repo name"))
-        (let* ((full (string-append owner-name "/" name)) (gone (lambda () (no! "Cannot find repository: " full))) (owner (or (user-by-name owner-name) (gone))) (repo (or (repo-by-name owner name) (gone)))
+      (let* ((large? (string=? (car words) "git-lfs-authenticate")) (need (if large? (if (string=? (caddr words) "upload") 2 1) (cdr (assoc (car words) verbs)))) (path (let (p (cadr words)) (if (string-prefix? "/" p) (substring p 1 (string-length p)) p))) (i (or (string-index path #\/) (no! "Invalid repository path")))
+             (owner-name (substring path 0 i)) (asked (without-git (substring path (+ i 1) (string-length path)))) (wiki (wiki-name asked)) (name (or wiki asked)) (unit (if wiki 5 1)) (u (and (not deploy?) (key-user key))))
+        (when (or (not (rx-find "^[0-9A-Za-z_.-]+$" name)) (not (rx-find "^[0-9A-Za-z_.-]+$" owner-name))) (no! "Invalid repo name"))
+        (let* ((full (string-append owner-name "/" asked)) (gone (lambda () (no! "Cannot find repository: " full))) (owner (or (user-by-name owner-name) (gone))) (repo (let (r (or (repo-by-name owner name) (gone))) (if wiki (as-wiki r) r)))
                (deploy (and deploy? (or (row "SELECT * FROM deploy_key WHERE key_id = ? AND repo_id = ?" (hash-ref key 'id) (hash-ref repo 'id)) (gone))))
-               (allowed (if deploy? (if (memv 1 (repo-units repo)) (min 2 (or (hash-ref deploy 'mode) 0)) 0) (let (mode (access-mode u owner repo)) (cond ((can? mode repo 1 2) 2) ((can? mode repo 1 1) 1) (else 0))))))
+               (allowed (if deploy? (if (memv unit (repo-units repo)) (min 2 (or (hash-ref deploy 'mode) 0)) 0) (let (mode (access-mode u owner repo)) (cond ((can? mode repo unit 2) 2) ((can? mode repo unit 1) 1) (else 0))))))
           (when (or (= allowed 0) (and (eqv? (hash-ref owner 'type) 0) (not (on? (hash-ref owner 'is_active))))) (gone)) ; the same as for one that isn't there: Forgejo tells the difference
           (when (positive? (or (hash-ref repo 'status) 0)) (no! "Repository is being created or is in a broken state."))
           (when (> need 1)
             (when (< allowed 2) (no! (if deploy? "Deploy Key: " "Key: ") (number->string (hash-ref key 'id)) ":" (if deploy? (text (hash-ref deploy 'name)) (text (hash-ref key 'name))) " is not authorized to write to " full "."))
             (when (on? (hash-ref repo 'is_mirror)) (no! "Mirror Repository " full " is read-only"))
             (when (on? (hash-ref repo 'is_archived)) (no! "Repo: " full " is archived."))
-            (unless (pushes-checked?) (no! "This server can't check pushes: its hook can't be run.")))
+            (unless (or large? (pushes-checked?)) (no! "This server can't check pushes: its hook can't be run.")))
+          (when (and large? wiki) (no! "Wikis have no LFS"))
+          (when wiki (init-wiki! repo))
           (run! "UPDATE public_key SET updated_unix = ? WHERE id = ?" (current-seconds) (hash-ref key 'id))
           (when deploy (run! "UPDATE deploy_key SET updated_unix = ? WHERE id = ?" (current-seconds) (hash-ref deploy 'id)))
-          (string-append "run\n" (if (> need 1) (push-begins! (or u owner) repo deploy?) "-") "\n" (substring (car words) 4 (string-length (car words))) "\n" (repo-path repo) "\n")))))))
+          (if large?                     ; who asks gets a token for this repository only (a deploy key's: its owner's name), good for a day
+            (say 0 (go-json (go-map 'header (go-map 'Authorization (string-append "Bearer " (lfs-token (hash-ref repo 'id) (hash-ref (or u owner) 'id) (caddr words) (seconds-of (setting "server.LFS_HTTP_AUTH_EXPIRY" "24h") 86400))))
+                                    'href (string-append (app-url) (path-escape (hash-ref repo 'owner_name)) "/" (path-escape (hash-ref repo 'name)) ".git/info/lfs"))))
+          (string-append "run\n" (if (> need 1) (push-begins! (or u owner) repo deploy?) "-") "\n" (substring (car words) 4 (string-length (car words))) "\n" (repo-path repo) "\n"))))))))
 
 (def (key-user key)
   (let (u (or (user-by-id (hash-ref key 'owner_id)) (no! "Cannot find the owner of key: " (number->string (hash-ref key 'id)))))
@@ -94,7 +101,7 @@
 (def (done-line rest)
   (let (p (push-ended! (car (first-lines rest 2)))) (if p (finish! p) "")))
 (def (finish! p)
-  (let ((u (push-user p)) (repo (repo-by-id (hash-ref (push-repo p) 'id))) (before (push-before p))) ; as it is now: it may have another name or owner, or be gone
+  (let ((u (push-user p)) (repo (and (not (wiki? (push-repo p))) (repo-by-id (hash-ref (push-repo p) 'id)))) (before (push-before p))) ; as it is now: it may have another name or owner, or be gone
     (if (not (and repo (push-moved? p))) ""
       (begin
         (after-push repo u) ((follower) u repo before)
@@ -150,7 +157,7 @@
     (cond
      ((or (setting-on? "server.DISABLE_SSH" #f) (not (setting-on? "server.START_SSH_SERVER" #f))) (no "app.ini doesn't ask for it (START_SSH_SERVER)"))
      ((not (and (file-exists? daemon) (file-exists? script))) (no "there is no " (if (file-exists? daemon) script daemon) " here"))
-     ((not (and (pregexp-match "^[A-Za-z_][A-Za-z0-9_.-]*$" user) (pregexp-match "^[0-9]{1,5}$" port))) (no "BUILTIN_SSH_SERVER_USER or SSH_LISTEN_PORT isn't one"))
+     ((not (and (rx-find "^[A-Za-z_][A-Za-z0-9_.-]*$" user) (rx-find "^[0-9]{1,5}$" port))) (no "BUILTIN_SSH_SERVER_USER or SSH_LISTEN_PORT isn't one"))
      ((setting-on? "server.SSH_SERVER_USE_PROXY_PROTOCOL" #f) (no "SSH_SERVER_USE_PROXY_PROTOCOL can't be done"))
      (else
       (unless (file-exists? folder) (create-directory [path: folder permissions: #o700]))

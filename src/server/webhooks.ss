@@ -113,7 +113,7 @@
 ;;; What it says (modules/structs/hook.go). It leaves the server: see `outward` in api-objects.ss
 
 (def (payload-of u repo kind more)
-  (let* ((owner (user-by-id (hash-ref repo 'owner_id))) (c (make-call #f u #f 'all 'password owner repo (access-mode u owner repo) [])) (in (lambda (mode) (repo-json c repo mode))) (sender (plain-user u)))
+  (let* ((owner (user-by-id (hash-ref repo 'owner_id))) (c (make-call #f u #f 'all 'password owner repo (if (eqv? (id-of repo) -1) 0 (access-mode u owner repo)) [])) (in (lambda (mode) (repo-json c repo mode))) (sender (plain-user u)))
     (parameterize ((outward owner))
       (case kind
         ((issue) (apply issue-payload c more))
@@ -127,6 +127,8 @@
         ((fork) (let (to (car more)) (vector "forkee" (in (call-mode* c)) "repository" (repo-json c to (access-mode u (user-by-id (hash-ref to 'owner_id)) to)) "sender" sender)))
         ((repository) (vector "action" (car more) "repository" (in 4) "organization" (plain-user owner) "sender" sender))
         ((release) (vector "action" (cadr more) "release" (release-json c (car more) #f) "repository" (in (call-mode* c)) "sender" sender))
+        ((package) (vector "action" (car more) "repository" (void) "package" (package-json c (cadr more) (caddr more)) "organization" (void) "sender" sender))
+        ((wiki) (vector "action" (car more) "repository" (in 4) "sender" sender "page" (cadr more) "comment" (caddr more)))
         (else (error "no payload for this" kind))))))
 (def (call-mode* c) (call-mode c))
 (def (pull-of i) (and (on? (hash-ref i 'is_pull)) (row "SELECT * FROM pull_request WHERE issue_id = ?" (id-of i))))

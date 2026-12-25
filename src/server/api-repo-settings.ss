@@ -1,7 +1,7 @@
 ;;; api-repo-settings.ss: the API's addresses for a repository's settings: changing, deleting, giving away, collaborators, teams, deploy
 ;;; keys, topics, who watches and stars it (routers/api/v1/repo, routers/api/v1/user/{star,watch}.go). What happens is in repo-changes.ss,
 ;;; as for the pages. As in Forgejo an archived repository's settings can be changed, or it could never be brought back.
-(import :std/net/http/server :std/string/misc :std/text/pregexp
+(import :std/net/http/server :std/string/misc "../text/patterns"
         "../template/value" "settings" "helpers" "db" "model" "web" "api" "api-objects" (except-in "api-read" words) "api-orgs" (only-in "api-write" admin! nothing) (only-in "api-repos" size! name! may-be!)
         (only-in "issue-view" unit-config config-on?) (only-in "pulls" text-of-config styles) (only-in "issue-write" blocked?) (only-in "accounts" key-line-of site?) "orgs" "repositories" "repo-changes"
         (only-in "repo-settings" outside-url? tracker-format?) (only-in "protection-pages" begin-at!))
@@ -43,6 +43,8 @@
 (def nowhere '(nowhere))
 (def (sent? given name) (not (eq? (given name nowhere) nowhere)))
 
+;; api-mirrors.ss puts here what looks at the times of a mirror: => a procedure that sets them
+(def mirror-times (vector (lambda _ void)))
 (define-admin! "PATCH" ""
   (lambda (c repo)
     (let* ((given (body c settings-fields)) (sent (cut sent? given <>)) (u (call-user c)) (branch (given "default_branch" "")) (wiki-branch (given "wiki_branch" "")) (mirror? (on? (hash-ref repo 'is_mirror))) (directory (repo-path repo))
@@ -53,8 +55,8 @@
       (when (and none? (not (string=? branch ""))) (size! "DefaultBranch" branch 100) (unless (branch-name? branch) (stop 422 "[DefaultBranch]: GitRefName")))
       (when (sent "wiki_branch") (size! "WikiBranch" wiki-branch 100) (unless (branch-name? wiki-branch) (stop 422 "[WikiBranch]: GitRefName")))
       (when (and mirror? (sent "archived")) (stop 422 "repo is a mirror, cannot archive/un-archive"))
-      (when (and mirror? (or (sent "mirror_interval") (sent "enable_prune"))) (stop 501 "Mirrors can't be changed on this server yet."))
-      (let-values (((on off) (units-sent repo given sent)))
+      (let-values (((on off) (units-sent repo given sent)) ((set-times!) (if mirror? ((vector-ref mirror-times 0) c repo given sent) void)))
+        (set-times!)
         (or-say (lambda () (change-repo! u repo (filter-map (lambda (p) (and (sent (cdr p)) (cons (car p) (given (cdr p))))) '((name . "name") (description . "description") (website . "website") (template . "template") (private . "private"))))))
         (let (now-is (lambda () (or (repo-by-id (row-id repo)) (missing))))
           (when (and (not (string=? branch "")) (not (string=? branch (text (hash-ref repo 'default_branch))))) (begin-at! (now-is) branch u)) ; one that isn't there is passed over, as in Forgejo
@@ -125,7 +127,6 @@
         (answer c repo)))))
 (define-answer! "accept" (lambda (c repo) (or-say (lambda () (let (new (accept-transfer! (call-user c) repo)) (json 202 (repo-json c new (mode-by c (user-by-id (hash-ref new 'owner_id)) new))))))))
 (define-answer! "reject" (lambda (c repo) (in-transaction (lambda () (drop-transfer! repo))) (ok (repo-json c (repo-by-id (row-id repo))))))
-(define-admin! "POST" "convert" (lambda (c repo) (owner-only! c) (if (on? (hash-ref repo 'is_mirror)) (stop 501 "Mirrors can't be changed on this server yet.") (stop 422 "Repository is not a mirror"))))
 
 ;;; Who works on it
 
@@ -191,7 +192,7 @@
   (lambda (c repo)
     (let* ((given (body c '(("title" text #t) ("key" text #t) ("read_only" yes)))) (title (given "title")))
       (when (setting-on? "server.DISABLE_SSH" #f) (stop 422 "SSH is disabled")) (when (> (string-length title) 50) (stop 422 "[title]: MaxSize"))
-      (let (line (with-catch (lambda (e) (if (refusal? e) (stop 422 (string-append "Invalid key content: " (let (w (refusal-words e)) (if (string? w) (pregexp-replace* "<[^>]*>" w "") "not a key")))) (raise e))) (lambda () (key-line-of (given "key")))))
+      (let (line (with-catch (lambda (e) (if (refusal? e) (stop 422 (string-append "Invalid key content: " (let (w (refusal-words e)) (if (string? w) (rx-replace* "<[^>]*>" w "") "not a key")))) (raise e))) (lambda () (key-line-of (given "key")))))
         (or-say (lambda () (let (k (in-transaction (lambda () (add-deploy-key! repo title line (not (given "read_only" #f)))))) (json 201 (deploy-key-json c repo k new?: #t)))))))))
 (define-admin! "DELETE" "keys/:" (lambda (c repo id) (let (k (or (deploy-key repo (id-of id)) (missing))) (in-transaction (lambda () (drop-deploy-key! k))) (nothing 204))))
 
@@ -219,7 +220,7 @@
       (in-transaction (lambda () (let (had (topics-of repo)) (unless (member n had) (missing)) (set-topics! repo (filter (lambda (t) (not (string=? t n))) had))))) (nothing 204))))
 (define-api! "GET" "topics/search" code
   (lambda (c)
-    (let (like (string-append "%" (pregexp-replace* "[%_\\\\]" (string-downcase (asked c "q")) "\\\\\\0") "%"))
+    (let (like (string-append "%" (rx-replace* "[%_\\\\]" (string-downcase (asked c "q")) "\\\\\\0") "%"))
       (let-values (((l total) (found-page c "topic" "topic.name LIKE ? ESCAPE '\\'" [like] "topic.repo_count DESC, topic.id")))
         (paged! c total #f)
         (ok (vector "topics" (map (lambda (t) (vector "id" (row-id t) "topic_name" (hash-ref t 'name) "repo_count" (hash-ref t 'repo_count) "created" (time-of (hash-ref t 'created_unix)) "updated" (time-of (hash-ref t 'updated_unix)))) l)))))))

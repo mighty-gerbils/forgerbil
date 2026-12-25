@@ -1,6 +1,6 @@
 ;;; api-keys.ss: the API's addresses for one's own SSH keys (routers/api/v1/user/key.go). A key opens more than a token may: only who
 ;;; sends their password can add one.
-(import :std/string/misc :std/text/pregexp "../template/value" "settings" "helpers" "db" "model" "web" "api" "api-objects" "accounts" (only-in "api-read" ok id-of row-id listed! user-named) (only-in "orgs" refusal? refusal-words))
+(import :std/string/misc "../text/patterns" "../template/value" "settings" "helpers" "db" "model" "web" "api" "api-objects" "accounts" (only-in "api-read" ok id-of row-id listed! user-named) (only-in "orgs" refusal? refusal-words))
 (export #t)
 
 (def (key-json c k)
@@ -23,7 +23,7 @@
     (when (> (string-length title) 50) (stop 422 "[title]: MaxSize"))
     (let (r (with-catch (lambda (e) (if (refusal? e) e (raise e))) (lambda () (in-transaction (lambda () (add-key! u title (given "key")))))))
       (if (not (refusal? r)) (json 201 (key-json c r))
-        (stop 422 (case (refusal-words r) ((used) "Key content has been used as non-deploy key") ((named) "Key title has been used") (else (string-append "Invalid key content: " (pregexp-replace* "<[^>]*>" (refusal-words r) "")))))))))
+        (stop 422 (case (refusal-words r) ((used) "Key content has been used as non-deploy key") ((named) "Key title has been used") (else (string-append "Invalid key content: " (rx-replace* "<[^>]*>" (refusal-words r) "")))))))))
 (define-api! "POST" "user/keys" ["user"]
   (lambda (c) (signed! c) (unless (eq? (call-how c) 'password) (stop 401 "auth required")) (may-change! c) (key-added c (call-user c))))
 (define-api! "DELETE" "user/keys/:" ["user"]

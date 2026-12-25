@@ -1,7 +1,7 @@
 ;;; orgs.ss: organisations, their members and teams, as rows (models/organization, models/org.go, models/org_team.go, services/org).
 ;;; Who may ask for a change is looked at by the callers, who also hold the transaction. What can't be done is raised as `refusal`.
 ;;; Rights follow at once: `access` is counted anew for each repository, and who can't read one any more stops watching it.
-(import (only-in :std/crypto/random random-bytes) :std/encoding/hex :std/encoding/json :std/string/misc :std/text/pregexp
+(import (only-in "projects" delete-projects-of!) (only-in :std/crypto/random random-bytes) :std/encoding/hex :std/encoding/json :std/string/misc "../text/patterns"
         (only-in :std/crypto/digest md5) "identicon" "../template/value" "settings" "helpers" "db" "model" (only-in "issues" unique append-map*) (only-in "issue-write" insert! id-of assignable?))
 (export #t)
 
@@ -15,7 +15,7 @@
                 "favicon.ico" "manifest.json" "robots.txt" "sitemap.xml" "ssh_info" "swagger.v1.json" "ghost" "gitea-actions" "forgejo-actions" "actor"))
 (def (usable-name! name)                    ; for an account: IsUsableUsername
   (let (low (string-downcase name))
-    (unless (and (pregexp-match (if (setting-on? "service.ALLOW_DOTS_IN_USERNAMES" #t) "^[0-9a-zA-Z][0-9a-zA-Z_.-]*$" "^[0-9a-zA-Z][0-9a-zA-Z_-]*$") name) (not (pregexp-match "[._-][._-]|[._-]$" name)))
+    (unless (and (rx-find (if (setting-on? "service.ALLOW_DOTS_IN_USERNAMES" #t) "^[0-9a-zA-Z][0-9a-zA-Z_.-]*$" "^[0-9a-zA-Z][0-9a-zA-Z_-]*$") name) (not (rx-find "[._-][._-]|[._-]$" name)))
       (refuse! "This name has characters or an order of them that isn't allowed: " name))
     (when (or (member low reserved) (ormap (cut string-suffix? <> low) '(".keys" ".gpg" ".rss" ".atom" ".png"))) (refuse! "This name is reserved: " name))
     (when (user-by-name name) (refuse! "There is already an account by this name: " name))))
@@ -192,13 +192,13 @@
   (let (id (id-of org))
     (when (value "SELECT id FROM repository WHERE owner_id = ? LIMIT 1" id) (refuse! "This organization still has repositories."))
     (when (value "SELECT id FROM package WHERE owner_id = ? LIMIT 1" id) (refuse! "This organization still has packages."))
-    (run! "UPDATE user SET num_following = num_following - 1 WHERE id IN (SELECT user_id FROM follow WHERE follow_id = ?)" id)
+    (run! "UPDATE user SET num_following = num_following - 1 WHERE id IN (SELECT user_id FROM follow WHERE follow_id = ?)" id) (delete-projects-of! id)
     (for-each (lambda (t) (run! (string-append "DELETE FROM " t " = ?") id))
               '("team WHERE org_id" "org_user WHERE org_id" "team_user WHERE org_id" "team_unit WHERE org_id" "team_invite WHERE org_id" "secret WHERE owner_id" "action_runner WHERE owner_id" "action_runner_token WHERE owner_id" "forgejo_blocked_user WHERE user_id" "follow WHERE follow_id" "user WHERE id"))))
 (def (forget-files! org)                    ; after the rows are gone: its folder, only if there is nothing in it, and its picture, if nobody else has it
   (let ((folder (string-append (repositories) "/" (hash-ref org 'lower_name))) (picture (text (hash-ref org 'avatar))))
     (with-catch void (lambda () (when (and (file-exists? folder) (null? (directory-files folder))) (delete-directory folder))))
-    (with-catch void (lambda () (when (and (pregexp-match "^[0-9a-f]{32,64}$" picture) (not (value "SELECT id FROM user WHERE avatar = ? LIMIT 1" picture))) (delete-file (string-append (data-path) "/avatars/" picture)))))))
+    (with-catch void (lambda () (when (and (rx-find "^[0-9a-f]{32,64}$" picture) (not (value "SELECT id FROM user WHERE avatar = ? LIMIT 1" picture))) (delete-file (string-append (data-path) "/avatars/" picture)))))))
 
 ;;; Following and blocking
 

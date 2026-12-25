@@ -1,11 +1,11 @@
 ;;; repo-settings.ss: a repository's settings (/<owner>/<name>/settings: options, units, collaboration, keys; branches and tags are in
 ;;; protection-pages.ss), the buttons in its head (/action/watch, star, accept_transfer …), topics, who stars and who watches it
 ;;; (routers/web/repo/setting, routers/web/repo/repo.go, topic.go, view.go). Who may is decided here, what happens is in repo-changes.ss.
-;;; Not here yet, so left out of the pages or said so: mirrors, LFS, Actions, pictures, federation.
-(import :std/net/http/server :std/string/misc :std/text/pregexp
-        "../template/value" "settings" "locale" "helpers" "db" "events" "model" "web" "page" "repo" (only-in "issues" set-field!) (only-in "issue-write" id-of blocked?) (only-in "issue-view" unit-config config-on?)
+;;; Not here yet, so left out of the pages or said so: Actions, pictures, federation.
+(import (only-in "lfs" lfs-on?) (only-in "lfs-pages" lfs-page lfs-form) (only-in "mirrors" convert-mirror!) :std/net/http/server :std/string/misc "../text/patterns"
+        "pictures" "../template/value" "settings" "locale" "helpers" "db" "events" "model" "web" "page" "repo" (only-in "issues" set-field!) (only-in "issue-write" id-of blocked?) (only-in "issue-view" unit-config config-on?)
         (only-in "pulls" text-of-config styles) "issue-forms" (only-in "settings-pages" told sent-on wrong! try-to) (only-in "accounts" words site? site-schemes key-line-of) "orgs" "repositories" "repo-changes"
-        "protection-pages" "hook-pages" (only-in "create-pages" say-why! limit-words) (only-in "org-pages" org-object team-object units-shown) (only-in "api" make-call) (only-in "api-objects" user-for))
+        "protection-pages" "hook-pages" "migrate-pages" (only-in "create-pages" say-why! limit-words) (only-in "org-pages" org-object team-object units-shown) (only-in "api" make-call) (only-in "api-objects" user-for))
 (export candidates outside-url? tracker-format? unit-changes)
 
 (def (whole-name repo) (string-append (hash-ref repo 'owner_name) "/" (hash-ref repo 'name)))
@@ -15,14 +15,15 @@
 ;;; Pages
 
 (def (settings-page rq repo o mode directory refs home rest)
-  (when (at-least? mode 3) (put! rq 'PageIsRepoSettings #t))
+  (when (at-least? mode 3) (put! rq 'PageIsRepoSettings #t 'LFSStartServer (lfs-on?)))
   (cond
-   ((not (at-least? mode 3)) (if (or (null? rest) (member (car rest) '("units" "collaboration" "keys" "branches" "tags" "hooks"))) (not-found rq) (no-such-page rq)))
+   ((not (at-least? mode 3)) (if (or (null? rest) (member (car rest) '("units" "collaboration" "keys" "branches" "tags" "hooks" "lfs"))) (not-found rq) (no-such-page rq)))
    ((null? rest) (options-page rq repo o mode))
    ((equal? rest '("units")) (units-page rq repo o))
    ((equal? rest '("collaboration")) (collaboration-page rq repo))
    ((equal? rest '("keys")) (put! rq 'Title (string-append (tr-text "repo.settings.deploy_keys") " / " (tr-text "secrets.secrets"))) (keys-page rq repo))
    ((member (car rest) '("branches" "tags")) (rules-page rq repo o mode home rest))
+   ((string=? (car rest) "lfs") (lfs-page rq repo o (cdr rest)))
    ((string=? (car rest) "hooks") (hooks-page rq (hooks-here rq repo) (cdr rest) #f))
    (else (hash-remove! (rq-data rq) 'PageIsRepoSettings) (no-such-page rq))))
 (define-repo-page! "settings" settings-page)
@@ -32,14 +33,13 @@
 (def (options-page rq repo o mode)
   (let* ((u (rq-user rq)) (owner (user-by-id (hash-ref repo 'owner_id))) (indexed (row "SELECT commit_sha FROM repo_indexer_status WHERE repo_id = ? AND indexer_type = 1" (id-of repo))))
     (for-each (lambda (p) (set-field! o (car p) (cdr p)))
-              (list (cons 'TrustModel (new-object 'TrustModel 'String (vector-ref '#("default" "committer" "collaborator" "collaboratorcommitter") (max 0 (min 3 (or (hash-ref repo 'trust_model) 0)))))) (cons 'IsFsckEnabled (on? (hash-ref repo 'is_fsck_enabled)))
-                    (cons 'IsMirror #f)))   ; what the page says of mirrors can't be done here yet
+              (list (cons 'TrustModel (new-object 'TrustModel 'String (vector-ref '#("default" "committer" "collaborator" "collaboratorcommitter") (max 0 (min 3 (or (hash-ref repo 'trust_model) 0)))))) (cons 'IsFsckEnabled (on? (hash-ref repo 'is_fsck_enabled)))))
+    (put-mirrors! rq repo)
     (set-field! (field o 'Owner []) 'CanCreateRepo (room-for-repo? owner))
-    (put! rq 'Title (tr-text "repo.settings.options") 'PageIsSettingsOptions #t 'ForcePrivate (always-private?) 'MirrorsEnabled #f 'DisableNewPullMirrors #t 'DisableNewPushMirrors #t 'MinimumMirrorInterval "10m0s" 'DefaultMirrorInterval "8h0m0s" 'PushMirrors [] 'IsAdmin (admin? u)
+    (put! rq 'Title (tr-text "repo.settings.options") 'PageIsSettingsOptions #t 'ForcePrivate (always-private?) 'IsAdmin (admin? u)
       'MaxAvatarFileSize (number "picture.AVATAR_MAX_FILE_SIZE" "1048576") 'MaxAvatarWidth (number "picture.AVATAR_MAX_WIDTH" "4096") 'MaxAvatarHeight (number "picture.AVATAR_MAX_HEIGHT" "4096")
-      'SigningKeyAvailable #f 'SigningSettings (new-object 'Signing 'SigningKey "" 'SigningName "" 'SigningEmail "") 'CodeIndexerEnabled #f 'CanUseSSHMirroring #f 'DefaultWikiBranchName (usual-branch) 'ValidSiteURLSchemes (site-schemes) 'ValidSiteURLPattern (string-append "(" (joined (site-schemes) "|") ")://.+"))
+      'SigningKeyAvailable #f 'SigningSettings (new-object 'Signing 'SigningKey "" 'SigningName "" 'SigningEmail "") 'CodeIndexerEnabled #f 'DefaultWikiBranchName (usual-branch) 'ValidSiteURLSchemes (site-schemes) 'ValidSiteURLPattern (string-append "(" (joined (site-schemes) "|") ")://.+"))
     (when (admin? u) (put! rq 'StatsIndexerStatus (new-object 'RepoIndexerStatus 'CommitSha (if indexed (text (hash-ref indexed 'commit_sha)) ""))))
-    (when (on? (hash-ref repo 'is_mirror)) (put! rq 'Flash (or (hash-get (rq-data rq) 'Flash) (flash 'WarningMsg "This repository is a mirror. Mirrors are neither kept up to date nor changed by this server yet."))))
     (page rq 200 "repo/settings/options")))
 
 (def (units-page rq repo o)
@@ -88,14 +88,14 @@
   (lambda (rq u repo o mode directory rest form)
     (def of (cut form-value form <>)) (def here (settings-link repo)) (def people (settings-link repo "/collaboration"))
     (def (may-change-teams?) (or (at-least? mode 4) (on? (hash-ref (user-by-id (hash-ref repo 'owner_id)) 'repo_admin_change_team_access))))
-    (put! rq 'PageIsRepoSettings #t)
+    (put! rq 'PageIsRepoSettings #t 'LFSStartServer (lfs-on?))
     (match (if (at-least? mode 3) rest '("nothing" "for" "you"))
       ([] (change! rq u repo o mode form (of "action") here))
       (["units"]
        (let-values (((on off why) (unit-changes of)))
          (if why (told rq (settings-link repo "/units") "error" why)
            (begin (set-units! repo on off (yes? (of "enable_close_issues_via_commit_in_any_branch"))) (told rq (settings-link repo "/units") "success" (words "repo.settings.update_settings_success"))))))
-      (["avatar"] (told rq here "error" no-pictures)) (["avatar" "delete"] (sent-on rq here "error" no-pictures))
+      (["avatar"] (let (why (picture-form! 'repository repo of)) (if why (told rq here "error" why) (told rq here "success" (words "repo.settings.update_avatar_success"))))) (["avatar" "delete"] (drop-picture! 'repository repo) (go-to here))
       (["collaboration"] (new-collaborator! rq repo (string-trim (of "collaborator")) people))
       (["collaboration" "access_mode"]
        (let ((uid (whole (of "uid"))) (mode (whole (of "mode")))) (when (and (<= 1 mode 3) (collaborator repo uid)) (in-transaction (lambda () (set-collaborator! repo uid mode)))) (make-answer 200 [] (u8vector))))
@@ -115,10 +115,11 @@
       (["keys" "delete"]
        (let ((key (deploy-key repo (whole (of "id")))) (back (settings-link repo "/keys")))
          (cond (key (in-transaction (lambda () (drop-deploy-key! key))) (sent-on rq back "success" (words "repo.settings.deploy_key_deletion_success"))) (else (sent-on rq back "error" "This repository has no such key.")))))
+      (["migrate" . rest] (migrate-form rq repo rest))
+      (["lfs" . rest] (lfs-form rq u repo rest form))
       (["hooks" . rest] (hooks-page rq (hooks-here rq repo) rest form))
       ([(or "branches" "tags") . _] (rules-form rq u repo o mode directory rest form))
       (else (not-found rq)))))
-(def no-pictures "Changing the picture isn't possible on this server yet.")
 
 ;; the general settings: many forms at one address, told apart by `action`
 (def (change! rq u repo o mode form action here)
@@ -167,7 +168,8 @@
     ((or "archive" "unarchive")
      (let (away? (string=? action "archive"))
        (cond ((not owner?) (forbidden)) ((and away? (on? (hash-ref repo 'is_mirror))) (told rq here "error" (words "repo.settings.archive.error_ismirror"))) (else (set-archived! repo away?) (done here (string-append "repo.settings." action ".success"))))))
-    ((or "mirror" "mirror-sync" "push-mirror-add" "push-mirror-remove" "push-mirror-sync" "push-mirror-update" "convert") (if (or owner? (not (string=? action "convert"))) (told rq here "error" "Mirrors can't be changed on this server yet.") (not-found rq)))
+    ((or "mirror" "mirror-sync" "push-mirror-add" "push-mirror-remove" "push-mirror-sync" "push-mirror-update") (mirror-form rq u repo action of here (lambda () (options-page rq repo o mode))))
+    ("convert" (sure (lambda () (if (on? (hash-ref repo 'is_mirror)) (begin (convert-mirror! repo) (done (repo-link repo) "repo.settings.convert_succeed")) (not-found rq)))))
     (else (not-found rq))))
 
 ;; the form of the units => what is on, what is off, and why it can't be, or #f. What is off for the whole server stays as it is
@@ -193,13 +195,13 @@
              ((null? l) (words "repo.settings.update_settings_no_unit")) (else #f)))))
 ;; where a wiki or tracker elsewhere may be: an address of the web, but neither this machine nor this server's API (validation.IsValidExternalURL)
 (def (outside-url? s)
-  (let* ((m (pregexp-match "^(?i:https?)://([^/?#[:space:][:cntrl:]\"<>\\\\]+)([^[:space:][:cntrl:]]*)$" s)) (place (and m (string-downcase (pregexp-replace "^.*@" (cadr m) "")))) (host (and place (pregexp-match "^(\\[[0-9a-f:.]+\\]|[^:]*)(?::([0-9]*))?$" place))))
-    (and host (not (string=? (cadr host) "")) (not (member (cadr host) '("localhost" "[::1]" "[0:0:0:0:0:0:0:1]"))) (not (pregexp-match "^(?:\\[::ffff:)?127\\.[0-9.]+\\]?$" (cadr host)))
+  (let* ((m (rx-find "^(?i:https?)://([^/?#[:space:][:cntrl:]\"<>\\\\]+)([^[:space:][:cntrl:]]*)$" s)) (place (and m (string-downcase (rx-replace "^.*@" (cadr m) "")))) (host (and place (rx-find "^(\\[[0-9a-f:.]+\\]|[^:]*)(?::([0-9]*))?$" place))))
+    (and host (not (string=? (cadr host) "")) (not (member (cadr host) '("localhost" "[::1]" "[0:0:0:0:0:0:0:1]"))) (not (rx-find "^(?:\\[::ffff:)?127\\.[0-9.]+\\]?$" (cadr host)))
          (not (string-prefix? (string-append (string-downcase (app-url)) "api") (string-downcase s))) #t)))
 (def (tracker-format? s)                    ; {user}, {repo} and {index} with both braces or none
   (and (outside-url? s)
        (let loop ((s s))
-         (let (m (pregexp-match "^(.*?)(\\{?)(?:user|repo|index)+?(\\}?)(.*)$" s)) (or (not m) (and (eq? (string=? (list-ref m 2) "") (string=? (list-ref m 3) "")) (loop (list-ref m 4))))))))
+         (let (m (rx-find "^(.*?)(\\{?)(?:user|repo|index)+?(\\}?)(.*)$" s)) (or (not m) (and (eq? (string=? (list-ref m 2) "") (string=? (list-ref m 3) "")) (loop (list-ref m 4))))))))
 
 (def (new-collaborator! rq repo name back)
   (let* ((owner (user-by-id (hash-ref repo 'owner_id))) (u (user-by-name name)) (no (lambda (key) (told rq back "error" (words key)))))
@@ -274,7 +276,7 @@
 
 ;; /user/search_candidates: whom the box for a collaborator or a member of a team offers
 (def (candidates rq)
-  (let* ((u (rq-user rq)) (q (string-downcase (string-trim (query rq "q")))) (like (string-append "%" (pregexp-replace* "[%_\\\\]" q "\\\\\\0") "%")))
+  (let* ((u (rq-user rq)) (q (string-downcase (string-trim (query rq "q")))) (like (string-append "%" (rx-replace* "[%_\\\\]" q "\\\\\\0") "%")))
     (if (not u) (sign-in-first rq)
       (json-answer 200 (go-map 'data (map (cut user-for (make-call rq u #f 'all #f #f #f 0 []) <>)
                                           (filter (lambda (r) (sees-owner? u r)) (rows "SELECT * FROM user WHERE type = 0 AND is_active = 1 AND (lower_name LIKE ? ESCAPE '\\' OR lower(full_name) LIKE ? ESCAPE '\\') ORDER BY lower_name LIMIT ?" like like (number "ui.MEMBERS_PAGING_NUM" "20")))))))))

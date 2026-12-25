@@ -1,9 +1,9 @@
 ;;; commits.ss: a branch's history and a commit's page (routers/web/repo/commit.go and compare.go).
-(import :std/error :std/io :std/net/http/server :std/string/misc :std/text/pregexp
-        "../template/value" "settings" "locale" "helpers" "db" "model" "git" "web" "page" "repo" "diff" "sanitize")
-(export listed raw-diff git-answer set-view! show-outdated! assign-diff! totals verification-of first-of note! number-of flag-of author named? define-commits-page!)
+(import :std/error :std/io :std/net/http/server :std/string/misc "../text/patterns"
+        "../template/value" "settings" "locale" "helpers" "db" "model" (only-in "signatures" check-commits verdict-reason verification-object verification-of-row) "git" "web" "page" "repo" "diff" "sanitize")
+(export commit-page listed raw-diff git-answer set-view! show-outdated! assign-diff! totals first-of note! number-of flag-of author named? define-commits-page!)
 
-(def (number-of rq name (otherwise 0)) (let (m (pregexp-match "^[0-9]{1,9}$" (query rq name))) (if m (string->number (car m)) otherwise)))
+(def (number-of rq name (otherwise 0)) (let (m (rx-find "^[0-9]{1,9}$" (query rq name))) (if m (string->number (car m)) otherwise)))
 (def (flag-of rq name) (and (member (query rq name) '("1" "t" "T" "true" "TRUE" "True")) #t))
 (def (all-of-query rq name) (filter-map (lambda (p) (and (equal? (car p) name) (or (cdr p) ""))) (rq-query rq)))
 (def (filter-map f l) (filter identity (map f l)))
@@ -11,18 +11,17 @@
 ;;; Lists of commits
 
 (def (commit-ids directory . args) (filter object-id? (string-split (or (apply git-text directory args) "") #\newline)))
-(def (user-with-email email) (row "SELECT u.* FROM user u JOIN email_address e ON e.uid = u.id WHERE e.lower_email = ? AND e.is_activated = 1" (string-downcase email)))
-(def not-signed (new-object 'Verification 'Verified #f 'Warning #f 'Reason "gpg.error.not_signed_commit"))
+(def (user-with-email email) (owner-of-address email))
 
 (def (listed directory repo-id ids)          ; repo-id: whose statuses they are shown with
   (load-commits! directory ids)
-  (let ((known (make-hash-table-string)) (said (statuses-said repo-id ids)))
-    (map (lambda (id)
+  (let ((known (make-hash-table-string)) (said (statuses-said repo-id ids)) (repo (repo-by-id repo-id)))
+    (map (lambda (id v)
            (let* ((c (read-commit directory id)) (o (known-commit id c)) (email (commit-author-email c)) (u (hash-ref known email none)))
              (when (eq? u none) (set! u (or (author c) (void))) (hash-put! known email u))
-             (let-values (((worst all) (said id))) (for-each (lambda (k v) (hash-put! (object-fields o) k v)) '(User Verification Status Statuses) [u not-signed worst all]))
+             (let-values (((worst all) (said id))) (for-each (lambda (k v) (hash-put! (object-fields o) k v)) '(User Verification Signature Status Statuses) [u (verification-object v repo) (if (string=? (verdict-reason v) "gpg.error.not_signed_commit") (void) #t) worst all]))
              o))
-         ids)))
+         ids (check-commits directory (map (cut read-commit directory <>) ids)))))
 (def (tags-of repo ids)                     ; a commit's id => its tags and releases
   (let (table (make-hash-table))
     (when (pair? ids)
@@ -77,7 +76,7 @@
                          (if (null? after) [] [(string-append "--after=" (last after))]) (if (null? before) [] [(string-append "--before=" (last before))]))))
     (if (string=? q "") (redirect (string-append (hash-ref (rq-data rq) 'RepoLink) "/commits/" (hash-ref (rq-data rq) 'BranchNameSubURL)))
       (let* ((found (apply commit-ids directory (append ["log" "-100" "--format=%H" "--fixed-strings"] (map (cut string-append "--grep=" <>) plain) common (if all? ["--all"] []) [id])))
-             (named (filter-map (lambda (w) (and (pregexp-match "^[0-9a-f]{4,64}$" w) (let (c (commit-id directory w)) (and c (let (l (apply commit-ids directory (append ["log" "-1" "--format=%H"] common [c]))) (and (pair? l) (car l))))))) plain))
+             (named (filter-map (lambda (w) (and (rx-find "^[0-9a-f]{4,64}$" w) (let (c (commit-id directory w)) (and c (let (l (apply commit-ids directory (append ["log" "-1" "--format=%H"] common [c]))) (and (pair? l) (car l))))))) plain))
              (ids (let loop ((l named) (out found)) (if (null? l) out (loop (cdr l) (if (member (car l) out) out (append out [(car l)])))))))
         (put! rq 'Keyword q)
         (when all? (put! rq 'All #t))
@@ -87,7 +86,7 @@
 
 (define-repo-page! "commit"
   (lambda (rq repo o mode directory refs home rest)
-    (let* ((m (and (pair? rest) (pregexp-match "^([0-9a-f]{4,64})(?:\\.(diff|patch))?$" (car rest)))) (id (and m (commit-id directory (cadr m)))) (c (and id (read-commit directory id))))
+    (let* ((m (and (pair? rest) (rx-find "^([0-9a-f]{4,64})(?:\\.(diff|patch))?$" (car rest)))) (id (and m (commit-id directory (cadr m)))) (c (and id (read-commit directory id))))
       (cond
        ((not m) (no-such-page rq))
        ((not c) (not-found rq))
@@ -152,15 +151,12 @@
       'GetBlobByPathForCommit (car pictures) 'GetSniffedTypeForBlob (cadr pictures) 'IsSniffedTypeAnImage (make-func (lambda (t) (string-prefix? "image/" (field t 'GetMimeType [])))) 'IsCsvFile (make-func (lambda (_) #f)))
     (when parent (put! rq 'BeforeSourcePath (source "src" parent) 'BeforeRawPath (source "raw" parent)))
     objects))
-(def (verification-of c)
-  (let (committer (user-with-email (commit-committer-email c)))
-    (new-object 'Verification 'Verified #f 'Warning #f 'Reason "gpg.error.not_signed_commit" 'CommittingUser (if committer (user-object committer) (new-object 'User 'ID 0)))))
 (def (commit-page rq repo o mode directory refs home id c)
   (assign-ref! rq repo o mode directory refs 'branch (field o 'DefaultBranch []) home [])
   (set-view! rq)
   (let* ((parents (commit-parents c)) (parent (and (pair? parents) (car parents))) (message (commit-message c)) (title (string-append (first-line message) " · " (substring id 0 10))) (rest (string-index message #\newline)))
     (assign-diff! rq repo directory parent id)
-    (put! rq 'PageIsDiff #t 'CommitID id 'Commit (known-commit id c) 'Parents parents 'Author (or (author c) (void)) 'Title title 'Verification (verification-of c)
+    (put! rq 'PageIsDiff #t 'CommitID id 'Commit (known-commit id c repo) 'Parents parents 'Author (or (author c) (void)) 'Title title 'Verification (verification-of-row repo c)
       'OpenGraphTitle title 'OpenGraphURL (string-append (field o 'HTMLURL []) "/commit/" id) 'OpenGraphDescription (if rest (substring message (+ rest 1) (string-length message)) ""))
     (put-statuses! rq id 'CommitStatus 'CommitStatuses)
     (note! rq directory id)
@@ -171,12 +167,12 @@
 (def (blob-at directory commit path) (let (e (and (not (string=? path "")) (entry-at directory commit (string-split path #\/)))) (and e (equal? (entry-type e) "blob") e)))
 
 (def (totals directory arguments)
-  (let* ((s (or (apply git-text directory "--literal-pathspecs" "diff" "--no-ext-diff" "--shortstat" arguments) "")) (of (lambda (word) (let (m (pregexp-match (string-append "([0-9]+) " word) s)) (if m (string->number (cadr m)) 0))))) (cons (of "insertion") (of "deletion"))))
+  (let* ((s (or (apply git-text directory "--literal-pathspecs" "diff" "--no-ext-diff" "--shortstat" arguments) "")) (of (lambda (word) (let (m (rx-find (string-append "([0-9]+) " word) s)) (if m (string->number (cadr m)) 0))))) (cons (of "insertion") (of "deletion"))))
 
 ;; which files are someone else's or made by a program: .gitattributes says, else the name (go-enry's rules, data/vendored-names.tsv)
 (def name-rules
-  (delay (map (lambda (l) (cons (string-ref l 0) (pregexp (substring l 2 (string-length l))))) (filter (lambda (l) (> (string-length l) 2)) (string-split (read-text (string-append (assets) "/data/vendored-names.tsv")) #\newline)))))
-(def (named? kind name) (remembered ['named kind name] (lambda () (if (ormap (lambda (r) (and (char=? (car r) kind) (pregexp-match (cdr r) name) #t)) (force name-rules)) 'yes 'no))))
+  (delay (map (lambda (l) (cons (string-ref l 0) (rx-compile (substring l 2 (string-length l))))) (filter (lambda (l) (> (string-length l) 2)) (string-split (read-text (string-append (assets) "/data/vendored-names.tsv")) #\newline)))))
+(def (named? kind name) (remembered ['named kind name] (lambda () (if (ormap (lambda (r) (and (char=? (car r) kind) (rx-find (cdr r) name) #t)) (force name-rules)) 'yes 'no))))
 (def (file-marks directory commit names)
   (let (told (make-hash-table))
     (when (pair? names)
@@ -210,7 +206,7 @@
 
 (define-repo-page! "blob_excerpt"
   (lambda (rq repo o mode directory refs home rest)
-    (let* ((id (and (pair? rest) (null? (cdr rest)) (pregexp-match "^[0-9a-f]{4,64}$" (car rest)) (commit-id directory (car rest)))) (path (query rq "path")) (e (and id (blob-at directory id path))))
+    (let* ((wiki? (flag-of rq "wiki")) (directory (if wiki? (repo-path (as-wiki repo)) directory)) (id (and (or (not wiki?) (and (can? mode repo 5 1) (file-exists? directory))) (pair? rest) (null? (cdr rest)) (rx-find "^[0-9a-f]{4,64}$" (car rest)) (commit-id directory (car rest)))) (path (query rq "path")) (e (and id (blob-at directory id path))))
       (if (not e) (not-found rq)
         (let* ((last-left (number-of rq "last_left")) (last-right (number-of rq "last_right")) (left (number-of rq "left")) (right (number-of rq "right")) (left-size (number-of rq "left_hunk_size")) (right-size (number-of rq "right_hunk_size")) (way (query rq "direction")) (bytes (blob directory e)) (far? (> (- left last-left) 20)))
           (def (lines after-left after-right count)

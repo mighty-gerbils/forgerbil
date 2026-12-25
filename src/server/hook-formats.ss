@@ -1,7 +1,7 @@
 ;;; hook-formats.ss: what has happened, as chat services want to be told (services/webhook/slack.go, discord.go, dingtalk.go, telegram.go,
 ;;; msteams.go, feishu.go, matrix.go, wechatwork.go, packagist.go, general.go). Made of the payload kept in hook_task, when it is sent.
 ;;; Not here: sourcehut builds, and events this server doesn't have yet (wiki, packages, Actions).
-(import :std/string/misc :std/text/pregexp :std/encoding/json (only-in :std/encoding/json JSONReadOptions) "../template/value" "settings" (only-in "helpers" path-escape path-escape-segments) (only-in "db" text) (only-in "sanitize" sanitize))
+(import :std/string/misc "../text/patterns" :std/encoding/json (only-in :std/encoding/json JSONReadOptions) "../template/value" "settings" (only-in "helpers" path-escape path-escape-segments) (only-in "db" text) (only-in "sanitize" sanitize))
 (export message-for parsed-payload short-ref)
 
 (def (parsed-payload s) (string->json s (JSONReadOptions key-as-symbol: #t object-as-hash: #t)))
@@ -16,11 +16,11 @@
 (def (replace-each rx s f)                  ; f gets the match: the whole and its groups
   (call-with-output-string
    (lambda (out)
-     (let loop ((from 0))
-       (let (m (and (<= from (string-length s)) (pregexp-match-positions rx s from)))
+     (let loop ((from 0) (sub (rx-text s)))
+       (let (m (and (<= from (string-length s)) (rx-positions rx sub from)))
          (cond ((not m) (write-string (substring s (min from (string-length s)) (string-length s)) out))
                ((= (caar m) (cdar m)) (write-string (substring s from (string-length s)) out))
-               (else (write-string (substring s from (caar m)) out) (write-string (f (map (lambda (p) (if p (substring s (car p) (cdr p)) "")) m)) out) (loop (cdar m)))))))))
+               (else (write-string (substring s from (caar m)) out) (write-string (f (map (lambda (p) (if p (substring s (car p) (cdr p)) "")) m)) out) (loop (cdar m) sub))))))))
 (def (escaped s) (call-with-output-string (lambda (out) (string-for-each (lambda (c) (case c ((#\<) (write-string "&lt;" out)) ((#\>) (write-string "&gt;" out)) ((#\&) (write-string "&amp;" out)) ((#\") (write-string "&#34;" out)) ((#\') (write-string "&#39;" out)) (else (write-char c out)))) s))))
 (def (short-ref ref) (let (start (find (cut string-prefix? <> ref) '("refs/heads/" "refs/tags/" "refs/pull/" "refs/for/"))) (if start (substring ref (string-length start) (string-length ref)) ref)))
 
@@ -62,6 +62,15 @@
   (let (link ((style-link st) (++ (str p 'repository 'html_url) "/releases/tag/" (path-escape-segments (str p 'release 'tag_name))) (str p 'release 'tag_name)))
     (let-values (((s colour) (case (string->symbol (str p 'action)) ((published) (values "Release created: " green)) ((updated) (values "Release updated: " yellow)) (else (values "Release deleted: " red)))))
       (values (framed st p (++ s link)) colour))))
+(def (wiki-info st p said?)                 ; => text, its colour; said?: with what the change was called
+  (let* ((page (str p 'page)) (link ((style-link st) (++ (str p 'repository 'html_url) "/wiki/" (path-escape page)) page)) (comment (if (and said? (not (string=? (str p 'action) "deleted")) (not (string=? (str p 'comment) ""))) (++ " (" (str p 'comment) ")") "")))
+    (let-values (((s colour) (case (string->symbol (str p 'action)) ((created) (values (++ "New wiki page \"" link "\"") green)) ((edited) (values (++ "Wiki page \"" link "\" edited") yellow)) (else (values (++ "Wiki page \"" link "\" deleted") red)))))
+      (values (framed st p (++ s comment)) colour))))
+(def (wiki-text st p) (let-values (((s _) (wiki-info st p #t))) s))
+(def (package-info st p)
+  (let ((link ((style-link st) (str p 'package 'html_url) (++ (str p 'package 'name) ":" (str p 'package 'version)))) (by (if (style-sender? st) (++ " by " ((style-name st) (str p 'sender 'login))) "")))
+    (if (string=? (str p 'action) "created") (values (++ "Package created: " link by) green) (values (++ "Package deleted: " link by) red))))
+(def (package-text st p) (let-values (((s _) (package-info st p))) s))
 (def (review-word kind) (case kind ((pull_request_review_approved) "approved") ((pull_request_review_rejected) "requested changes") (else "comment")))
 (def (review-title p kind before) (++ "[" (str p 'repository 'full_name) "] Pull request review " (review-word kind) before "#" (str p 'number) " " (str p 'pull_request 'title)))
 (def (ref-title p what) (++ "[" (str p 'repository 'full_name) "] " (str p 'ref_type) " " (short-ref (str p 'ref)) " " what))
@@ -77,7 +86,7 @@
 
 (def (group kind)
   (case kind
-    ((create delete fork push repository release) kind) ((issues issue_assign issue_label issue_milestone) 'issue) ((issue_comment pull_request_comment) 'comment)
+    ((create delete fork push repository release wiki) kind) ((issues issue_assign issue_label issue_milestone) 'issue) ((issue_comment pull_request_comment) 'comment)
     ((pull_request pull_request_assign pull_request_label pull_request_milestone pull_request_sync pull_request_review_request) 'pull)
     ((pull_request_review_approved pull_request_review_rejected pull_request_review_comment) 'review) (else (error "unsupported webhook event" kind))))
 
@@ -100,7 +109,8 @@
     ((issue) (let-values (((s title more colour) (issue-info slack-style p))) (if (string=? more "") (say s) (say s (attached (hex colour) (slack-text title) (str p 'issue 'html_url) (slack-text more))))))
     ((pull) (let-values (((s title more colour) (pull-info slack-style p))) (if (string=? more "") (say s) (say s (attached (hex colour) (slack-text title) (str p 'pull_request 'html_url) (slack-text more))))))
     ((comment) (let-values (((s title colour) (comment-info slack-style p))) (say s (attached (hex colour) title (str p 'comment 'html_url) (slack-text (str p 'comment 'body))))))
-    ((release) (let-values (((s _) (release-info slack-style p))) (say s)))
+    ((release) (let-values (((s _) (release-info slack-style p))) (say s))) ((package) (say (package-text slack-style p)))
+    ((wiki) (say (wiki-text slack-style p)))
     ((review) (say (++ "[" (str p 'repository 'full_name) "] Pull request review " (review-word kind) ": " (slack-link (++ (str p 'repository 'html_url) "/pulls/" (str p 'number)) (++ "#" (str p 'number) " " (str p 'pull_request 'title))) by)))
     ((repository) (say (++ "[" repo-link "] Repository " (if (made? p) "created" "deleted") by)))
     ((push)
@@ -132,6 +142,8 @@
     ((issue) (let-values (((s _ more colour) (issue-info discord-style p))) (say s more (str p 'issue 'html_url) colour)))
     ((pull) (let-values (((s _ more colour) (pull-info discord-style p))) (say s more (str p 'pull_request 'html_url) colour)))
     ((comment) (let-values (((s _ colour) (comment-info discord-style p))) (say s (str p 'comment 'body) (str p 'comment 'html_url) colour)))
+    ((package) (let-values (((s colour) (package-info discord-style p))) (say s "" (str p 'package 'html_url) colour)))
+    ((wiki) (let-values (((s colour) (wiki-info discord-style p #t))) (say s (if (string=? (str p 'action) "deleted") "" (str p 'comment)) (++ (str p 'repository 'html_url) "/wiki/" (path-escape (str p 'page))) colour)))
     ((release) (let-values (((s colour) (release-info discord-style p))) (say s (str p 'release 'body) (str p 'release 'html_url) colour)))
     ((review) (say (review-title p kind ": ") (str p 'review 'content) (str p 'pull_request 'html_url) (case kind ((pull_request_review_approved) green) ((pull_request_review_rejected) red) (else grey))))
     ((repository) (let (made? (made? p)) (say (++ "[" (str p 'repository 'full_name) "] Repository " (if made? "created" "deleted")) "" (if made? home "") (if made? green red))))
@@ -151,6 +163,8 @@
     ((issue) (let-values (((s title more _) (issue-info plain-style p))) (say title (++ s "\r\n\r\n" more) "view issue" (str p 'issue 'html_url))))
     ((pull) (let-values (((s title more _) (pull-info plain-style p))) (say title (++ s "\r\n\r\n" more) "view pull request" (str p 'pull_request 'html_url))))
     ((comment) (let-values (((s title _) (comment-info plain-style p))) (say title (++ s "\r\n\r\n" (str p 'comment 'body)) "view issue comment" (str p 'comment 'html_url))))
+    ((package) (let (s (package-text plain-style p)) (say s s "view package" (str p 'package 'html_url))))
+    ((wiki) (let (s (wiki-text plain-style p)) (say s s "view wiki" (++ (str p 'repository 'html_url) "/wiki/" (path-escape (str p 'page))))))
     ((release) (let-values (((s _) (release-info plain-style p))) (say s s "view release" (str p 'release 'html_url))))
     ((review) (let (t (review-title p kind " : ")) (say t (++ t "\r\n\r\n" (str p 'review 'content)) "view pull request" (str p 'pull_request 'html_url))))
     ((repository) (let (t (++ "[" (str p 'repository 'full_name) "] Repository ")) (if (made? p) (let (t (++ t "created")) (say t t "view repository" home)) (card (++ t "deleted") "" "" "" "" ""))))
@@ -167,7 +181,8 @@
   (case (group kind)
     ((create) (ref-said "created")) ((delete) (ref-said "deleted")) ((fork) (say (++ (str p 'forkee 'full_name) " is forked to <a href=\"" home "\">" full "</a>")))
     ((issue) (let-values (((s _ more __) (issue-info telegram-style p))) (say (++ s "\n\n" more)))) ((pull) (let-values (((s _ more __) (pull-info telegram-style p))) (say (++ s "\n" more))))
-    ((comment) (let-values (((s _ __) (comment-info telegram-style p))) (say (++ s "\n" (str p 'comment 'body))))) ((release) (let-values (((s _) (release-info telegram-style p))) (say s)))
+    ((comment) (let-values (((s _ __) (comment-info telegram-style p))) (say (++ s "\n" (str p 'comment 'body))))) ((release) (let-values (((s _) (release-info telegram-style p))) (say s))) ((package) (say (package-text telegram-style p)))
+    ((wiki) (say (wiki-text telegram-style p)))
     ((review) (say (++ (review-title p kind ": ") "\n" (str p 'review 'content)))) ((repository) (say (if (made? p) (++ "[<a href=\"" home "\">" full "</a>] Repository created") (++ "[" full "] Repository deleted"))))
     ((push) (say (++ "[" (where p) "] " (new-commits p) "\n" (commits-text p "\n" (lambda (c) (++ "[<a href=\"" (str c 'url) "\">" (id7 c) "</a>] " (trimmed-end (str c 'message)) " - " (str c 'author 'name)))))))))
 
@@ -184,6 +199,8 @@
   (case (group kind)
     ((create) (say (ref-title p "created"))) ((delete) (say (ref-title p "deleted"))) ((fork) (say (forked p))) ((issue) (about (at p 'issue) "Issue-" "Issue by ")) ((pull) (about (at p 'pull_request) "PullRequest-" "PullRequest by "))
     ((comment) (let (i (at p 'issue)) (say (++ "[Comment-" (str p 'repository 'full_name) " #" (str i 'number) "]: " (str p 'action) "\n" (str i 'title) "\n" (str i 'html_url) "\n" (if (at p 'is_pull) "PullRequest" "Issue") " by " (str i 'user 'login) "\nOperator: " (str p 'sender 'login) "\n\n" (str p 'comment 'body)))))
+    ((package) (say (package-text plain-style p)))
+    ((wiki) (say (wiki-text plain-style p)))
     ((release) (let-values (((s _) (release-info plain-style p))) (say s))) ((review) (say (++ (review-title p kind " : ") "\r\n\r\n" (str p 'review 'content)))) ((repository) (say (++ full "Repository " (if (made? p) "created" "deleted"))))
     ((push) (say (++ "[" (where p) "] \r\n" (commits-text p "\r\n" plain-commit))))))
 
@@ -196,6 +213,8 @@
     ((create) (say (ref-title p "created"))) ((delete) (say (ref-title p "deleted"))) ((fork) (say (forked p)))
     ((issue) (let-values (((s title more _) (issue-info plain-style p))) (about s more title " " (str p 'issue 'html_url)))) ((comment) (let-values (((s title _) (comment-info plain-style p))) (about s (str p 'comment 'body) title "" (str p 'comment 'html_url))))
     ((pull) (let-values (((s title more _) (pull-info plain-style p))) (say (++ "> <font color=\"info\"> " s " </font> \r\n > <font color=\"comment\">" title " </font> \r\n > <font color=\"comment\">" more " </font> \r\n"))))
+    ((package) (say (package-text plain-style p)))
+    ((wiki) (say (wiki-text plain-style p)))
     ((release) (let-values (((s _) (release-info plain-style p))) (say s))) ((review) (say (++ "# " (review-title p kind " : ") "\r\n\r\n >" (str p 'review 'content)))) ((repository) (say (++ "[" (str p 'repository 'full_name) "] Repository " (if (made? p) "created" "deleted"))))
     ((push) (say (++ "# " (where p) " <font color=\"warning\">    </font>\r\n\r\n"
                      (commits-text p "\n" (lambda (c) (++ " > [" (id7 c) "](" (str c 'url) ") \r\n ><font color=\"info\">" (string-subst (str c 'message) "\n\n" "\r\n") "</font> \n ><font color=\"warning\">Author: " (str c 'author 'name) "</font>"))))))))
@@ -211,6 +230,8 @@
     ((create) (say (++ "[" full ":" (ref-link html-link p) "] " (str p 'ref_type) " created" by))) ((delete) (say (++ "[" (html-link home full) ":" (short-ref (str p 'ref)) "] " (str p 'ref_type) " deleted" by)))
     ((fork) (say (++ (html-link (str p 'forkee 'html_url) (str p 'forkee 'full_name)) " is forked to " (html-link home full))))
     ((issue) (let-values (((s . _) (issue-info telegram-style p))) (say s))) ((pull) (let-values (((s . _) (pull-info telegram-style p))) (say s))) ((comment) (let-values (((s . _) (comment-info telegram-style p))) (say s))) ((release) (let-values (((s . _) (release-info telegram-style p))) (say s)))
+    ((package) (say (++ "[" (html-link (str p 'package 'html_url) (str p 'package 'name)) "] Package " (if (string=? (str p 'action) "created") "published" "deleted") " by " (escaped (str p 'sender 'login)))))
+    ((wiki) (say (wiki-text telegram-style p)))
     ((review) (say (++ "[" full "] Pull request review " (review-word kind) ": " (html-link (str p 'pull_request 'html_url) (++ "#" (str p 'number) " " (str p 'pull_request 'title))) by))) ((repository) (say (++ "[" (html-link home full) "] Repository " (if (made? p) "created" "deleted") by)))
     ((push) (apply say (++ "[" full "] " (str p 'pusher 'login) " pushed " (string-subst (new-commits p) " new " " ") " to " (escaped (short-ref (str p 'ref))) ":<br>"
                            (commits-text p "<br>" (lambda (c) (++ (html-link (str c 'url) (id7 c)) ": " (str c 'message) " - " (str c 'author 'name))))) (all p 'commits)))))
@@ -260,6 +281,11 @@
     ((comment)
      (let-values (((s . _) (comment-info teams-style p)))
        (say s [(box [(words "Comment" "size" "Small" "weight" "Bolder") (words (str p 'comment 'body) "wrap" #t)] "showBorder" #t "style" (cond ((one-of "created") "good") ((one-of "deleted") "attention") (else "emphasis")))] (str p 'comment 'html_url) "default")))
+    ((package) (let-values (((s colour) (package-info teams-style p))) (say s [] (str p 'package 'html_url) (if (eqv? colour green) "good" "attention"))))
+    ((wiki)
+     (let-values (((s colour) (wiki-info teams-style p #f)))
+       (say s (if (string=? (str p 'action) "deleted") [] [(box [(vector "type" "FactSet" "facts" [(vector "title" "Comment" "value" (str p 'comment))])] "showBorder" #t "style" "default")])
+            (++ (str p 'repository 'html_url) "/wiki/" (path-escape (str p 'page))) (cond ((eqv? colour green) "good") ((eqv? colour yellow) "warning") (else "attention")))))
     ((release) (let-values (((s colour) (release-info teams-style p))) (say s [] (str p 'release 'html_url) (cond ((eqv? colour green) "good") ((eqv? colour yellow) "warning") (else "attention")))))
     ((review)
      (say (++ "Pull request review " (review-word kind) ": #" (str p 'number) " " (str p 'pull_request 'title)) [(pull-badge "Re-opened") (framed-text (str p 'review 'content) (case kind ((pull_request_review_approved) "good") ((pull_request_review_rejected) "attention") (else #f)))]

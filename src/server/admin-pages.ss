@@ -1,24 +1,28 @@
 ;;; admin-pages.ss: /admin: accounts, organisations, repositories, addresses, webhooks for everybody, notices, tasks and what app.ini says
 ;;; (routers/web/admin/*.go). Everything goes through `admin-page`, which lets only administrators in: a **security boundary**.
-(import :std/string/misc :std/text/pregexp
-        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "web" "page" "accounts" "orgs" "org-pages" "people-changes" "tasks" "mail" (only-in "language" color) (only-in "issue-write" id-of) (only-in "issues" like set-field!)
+(import (only-in "packages" packages-on?) (only-in "package-pages" admin-packages admin-packages-form) (only-in "lfs" lfs-on? lfs-folder) :std/string/misc "../text/patterns"
+        "pictures" (only-in "oauth" oauth-on? apps-of app-object built-in) (only-in "oauth-pages" apps-page! apps-post!) "../template/value" "settings" "locale" "helpers" "db" "git" "model" "web" "page" "accounts" "orgs" "org-pages" "people-changes" "tasks" "mail" (only-in "language" color) (only-in "issue-write" id-of) (only-in "issues" like set-field!)
         (only-in "issue-forms" sign-in-first json-answer json-error go-to whole yes? longer?) (only-in "settings-pages" told sent-on) (only-in "signing" fault wrong! typed!) (only-in "people-pages" person-object) (only-in "repo-changes" delete-repo!) (only-in "repositories" try-making)
         (only-in "hook-pages" hooks-page make-hooked hook-shown handler-object types) (only-in "webhooks" hooks-of hook-by delete-hook!))
 (export admin-page)
 
 (def (admin-page rq rest)
+  (def (apps!) (titled! rq "settings.applications" 'PageIsAdminApplications))
   (let ((u (rq-user rq)) (post? (equal? (rq-method rq) "POST")))
     (cond
      ((not u) (sign-in-first rq))
      ((not (on? (hash-ref u 'is_admin))) (make-answer 403 '(("Content-Type" . "text/plain; charset=utf-8") ("X-Content-Type-Options" . "nosniff")) (string->utf8 "Forbidden\n")))
      (else
-      (put! rq 'PageIsAdmin #t 'EnableOAuth2 #f 'EnablePackages #f 'EnableModeration #f 'EnableActions #f 'EnableFederation #f 'DatabaseType (new-object 'DatabaseType 'IsMySQL #f))
+      (put! rq 'PageIsAdmin #t 'EnableOAuth2 (oauth-on?) 'EnablePackages (packages-on?) 'EnableModeration #f 'EnableActions #f 'EnableFederation #f 'DatabaseType (new-object 'DatabaseType 'IsMySQL #f))
       (if post? (admin-form rq u rest (form rq))
         (match rest
           ([] (dashboard rq)) (["system_status"] (put! rq 'SysStatus (system-status)) (page rq 200 "admin/system_status"))
           (["users"] (users-page rq)) (["users" "new"] (new-user-page rq)) (["users" id] (with-account rq id (cut account-page rq <>))) (["users" id "edit"] (with-account rq id (cut edit-page rq <>)))
           (["orgs"] (orgs-page rq)) (["repos"] (repos-page rq)) (["emails"] (emails-page rq)) (["notices"] (notices-page rq))
           (["config"] (config-page rq)) (["monitor" "cron"] (titled! rq "admin.monitor.cron" 'PageIsAdminMonitorCron) (put! rq 'Entries (tasks-shown)) (page rq 200 "admin/cron")) (["monitor" "stats"] (stats-page rq))
+          (["packages"] (if (packages-on?) (admin-packages rq) (not-found rq)))
+          (["applications"] (if (oauth-on?) (begin (apps!) (put! rq 'Applications (map app-object (apps-of 0)) 'BuiltinApplications (let (t (make-hash-table)) (for-each (lambda (b) (hash-put! t (string->symbol (car b)) #t)) built-in) t)) (page rq 200 "admin/applications/list")) (not-found rq)))
+          (["applications" "oauth2" . more] (apps!) (if (oauth-on?) (apps-page! rq 0 "/admin/applications" "admin/applications/oauth2_edit" more) (not-found rq)))
           (["auths"] (titled! rq "admin.authentication" 'PageIsAdminAuthentications) (put! rq 'Sources (sources) 'Total (length (sources))) (page rq 200 "admin/auth/list"))
           (["hooks"] (hooks-list rq)) (["hooks" id . more] (hooks-page rq (hook-place rq (kind-of-hook id)) (cons id more) #f))
           ([(? (cut assoc <> hook-kinds) kind) . more] (hooks-page rq (hook-place rq (cdr (assoc kind hook-kinds))) more #f))
@@ -28,11 +32,12 @@
   (match rest
     ([] (operation! rq f))
     (["users" "new"] (add-account! rq u f)) (["users" id "edit"] (with-account rq id (cut change-account! rq u <> f))) (["users" id "delete"] (with-account rq id (lambda (x) (delete-user! rq u x (yes? (of "purge"))))))
-    (["users" id "avatar" . _] (with-account rq id (lambda (x) (told rq (user-link x) "error" "Changing the picture isn't possible on this server yet."))))
+    (["users" id "avatar"] (with-account rq id (lambda (x) (let ((why (picture-form! 'user x of)) (back (user-link x))) (if why (told rq back "error" why) (told rq back "success" (tr "settings.update_user_avatar_success")))))))
+    (["users" id "avatar" "delete"] (with-account rq id (lambda (x) (drop-picture! 'user x) (go-to (user-link x)))))
     (["emails" "activate"] (activate-email! rq u f)) (["emails" "delete"] (remove-email! rq f))
     (["repos" "delete"] (remove-repo! rq u f))
     (["notices" "delete"]
-     (let (ids (filter-map (lambda (p) (and (equal? (car p) "ids[]") (string? (cdr p)) (pregexp-match "^[0-9]{1,15}$" (cdr p)) (string->number (cdr p)))) f))
+     (let (ids (filter-map (lambda (p) (and (equal? (car p) "ids[]") (string? (cdr p)) (rx-find "^[0-9]{1,15}$" (cdr p)) (string->number (cdr p)))) f))
        (for-each (cut run! "DELETE FROM notice WHERE id = ?" <>) ids) (flash! rq "success" (words "admin.notices.delete_success")) (make-answer 200 [] (u8vector))))
     (["notices" "empty"] (run! "DELETE FROM notice") (told rq "/admin/notices" "success" (words "admin.notices.delete_success")))
     (["config" "test_mail"]
@@ -40,6 +45,8 @@
        (cond ((not (address? to)) (told rq "/admin/config" "error" (words "form.email_invalid")))
              (else (send-mail! to "Forgejo Test Email!" "Forgejo Test Email!" "a test") (told rq "/admin/config" "info" (words "admin.config.test_mail_sent" to))))))
     (["config" "test_cache"] (told rq "/admin/config" "info" (words "admin.config.cache_test_succeeded" "0s")))
+    (["applications" "oauth2" . more] (titled! rq "settings.applications" 'PageIsAdminApplications) (if (oauth-on?) (apps-post! rq 0 "/admin/applications" "admin/applications/oauth2_edit" more f) (not-found rq)))
+    (["packages" . what] (if (packages-on?) (admin-packages-form rq what f) (not-found rq)))
     (["hooks" "delete"] (let (h (hook-by '(default) (whole (of "id")))) (if h (begin (delete-hook! h) (sent-on rq "/admin/hooks" "success" (words "repo.settings.webhook_deletion_success"))) (sent-on rq "/admin/hooks" "error" "There is no such webhook."))))
     (["hooks" id . more] (hooks-page rq (hook-place rq (kind-of-hook id)) (cons id more) f))
     ([(? (cut assoc <> hook-kinds) kind) . more] (hooks-page rq (hook-place rq (cdr (assoc kind hook-kinds))) more f))
@@ -48,7 +55,7 @@
 (def (user-link u) (string-append "/admin/users/" (number->string (id-of u))))
 (def (with-account rq id body) (let (u (user-by-id (whole id))) (if (and u (not (organization? u))) (body u) (redirect "/admin/users"))))
 (def (size-of name default) (let (n (string->number (setting (string-append "ui.admin." name) default))) (if (and n (> n 0)) n (string->number default))))
-(def (page-at rq) (let (s (query rq "page")) (if (pregexp-match "^[1-9][0-9]{0,8}$" s) (string->number s) 1)))
+(def (page-at rq) (let (s (query rq "page")) (if (rx-find "^[1-9][0-9]{0,8}$" s) (string->number s) 1)))
 
 ;;; The first page: how the server does, and tasks to start by hand
 
@@ -92,7 +99,7 @@
   (titled! rq "admin.users" 'PageIsAdminUsers)
   (let* ((of (lambda (name) (query rq (string-append "status_filter[" name "]")))) (names '("is_active" "is_admin" "is_restricted" "is_2fa_enabled" "is_prohibit_login" "account_type")) (truth (lambda (s) (cond ((member s '("1" "true" "t")) 1) ((member s '("0" "false" "f")) 0) (else #f))))
          (flag (lambda (name column) (let (v (truth (of name))) (and v [(string-append "user." column " = " (number->string v))])))) (two (truth (of "is_2fa_enabled"))) (type (of "account_type"))
-         (l (accounts-found! rq [["user.type <> 1"] (flag "is_active" "is_active") (flag "is_admin" "is_admin") (flag "is_restricted" "is_restricted") (flag "is_prohibit_login" "prohibit_login") (and (pregexp-match "^[0-9]{1,3}$" type) ["user.type = ?" (string->number type)])
+         (l (accounts-found! rq [["user.type <> 1"] (flag "is_active" "is_active") (flag "is_admin" "is_admin") (flag "is_restricted" "is_restricted") (flag "is_prohibit_login" "prohibit_login") (and (rx-find "^[0-9]{1,3}$" type) ["user.type = ?" (string->number type)])
                                  (and two [(string-append (if (eqv? two 1) "(" "NOT (") "user.id IN (SELECT uid FROM two_factor) OR user.id IN (SELECT user_id FROM webauthn_credential))")])]
                              #t (size-of "USER_PAGING_NUM" "50") (filter-map (lambda (n) (and (not (string=? (of n) "")) (string-append (query-escape (string-append "status_filter[" n "]")) "=" (query-escape (of n))))) names))) (two-factor (make-hash-table)))
     (for-each (lambda (u) (hash-put! two-factor (id-of u) (and (second-factor? u) #t))) l)
@@ -251,7 +258,7 @@
     (put! rq 'CustomConf (getenv "FORGERBIL_CONFIG" "/etc/gitea/app.ini") 'AppUrl (app-url) 'AppBuiltWith " built with Gerbil Scheme" 'Domain domain 'OfflineMode (b "server.OFFLINE_MODE" #t) 'GlobalTwoFactorRequirement (s "security.GLOBAL_TWO_FACTOR_REQUIREMENT" "none")
       'RunUser (s "RUN_USER" (getenv "USER" "")) 'RunMode "Prod" 'GitVersion (string-trim (or (git-text "/" "version") "")) 'AppDataPath (data-path) 'RepoRootPath (repositories) 'CustomRootPath "" 'LogRootPath "" 'ScriptType "sh" 'ReverseProxyAuthUser "" 'ReverseProxyAuthEmail ""
       'SSH (new-object 'SSH 'Disabled (b "server.DISABLE_SSH" #f) 'StartBuiltinServer (b "server.START_SSH_SERVER" #f) 'Domain (s "server.SSH_DOMAIN" domain) 'Port (n "server.SSH_PORT" 22) 'ListenPort (n "server.SSH_LISTEN_PORT" (n "server.SSH_PORT" 22)) 'RootPath (s "server.SSH_ROOT_PATH") 'KeyTestPath "" 'KeygenPath "ssh-keygen" 'MinimumKeySizeCheck (b "ssh.minimum_key_sizes" #f) 'MinimumKeySizes "")
-      'LFS (new-object 'LFS 'StartServer #f) 'DbCfg (new-object 'DbCfg 'Type (let (t (string-downcase (s "database.DB_TYPE" "sqlite3"))) (if (string=? t "postgresql") "postgres" t)) 'Host (s "database.HOST") 'Name (s "database.NAME") 'User (s "database.USER") 'Schema (s "database.SCHEMA") 'SSLMode (s "database.SSL_MODE" "disable") 'Path (s "database.PATH" (string-append (data-path) "/forgejo.db")))
+      'LFS (new-object 'LFS 'StartServer (lfs-on?) 'HTTPAuthExpiry (s "server.LFS_HTTP_AUTH_EXPIRY" "24h0m0s") 'Storage (new-object 'Storage 'ToShadowCopy (lambda _ (go-map 'Type "local" 'Path (lfs-folder))))) 'DbCfg (new-object 'DbCfg 'Type (let (t (string-downcase (s "database.DB_TYPE" "sqlite3"))) (if (string=? t "postgresql") "postgres" t)) 'Host (s "database.HOST") 'Name (s "database.NAME") 'User (s "database.USER") 'Schema (s "database.SCHEMA") 'SSLMode (s "database.SSL_MODE" "disable") 'Path (s "database.PATH" (string-append (data-path) "/forgejo.db")))
       'Service (new-object 'Service 'RegisterEmailConfirm (service "REGISTER_EMAIL_CONFIRM" #f) 'DisableRegistration (service "DISABLE_REGISTRATION" #f) 'AllowOnlyInternalRegistration (service "ALLOW_ONLY_INTERNAL_REGISTRATION" #f) 'AllowOnlyExternalRegistration (service "ALLOW_ONLY_EXTERNAL_REGISTRATION" #f) 'ShowRegistrationButton (service "SHOW_REGISTRATION_BUTTON" (not (service "DISABLE_REGISTRATION" #f)))
                  'EnableOpenIDSignUp #f 'EnableOpenIDSignIn #f 'RequireSignInView (service "REQUIRE_SIGNIN_VIEW" #f) 'EnableNotifyMail (service "ENABLE_NOTIFY_MAIL" #f) 'EnableCaptcha (service "ENABLE_CAPTCHA" #f) 'DefaultKeepEmailPrivate (service "DEFAULT_KEEP_EMAIL_PRIVATE" #f) 'DefaultAllowCreateOrganization (service "DEFAULT_ALLOW_CREATE_ORGANIZATION" #t) 'AllowDotsInUsernames (service "ALLOW_DOTS_IN_USERNAMES" #t)
                  'EnableTimetracking (service "ENABLE_TIMETRACKING" #t) 'DefaultEnableTimetracking (service "DEFAULT_ENABLE_TIMETRACKING" #t) 'DefaultAllowOnlyContributorsToTrackTime (service "DEFAULT_ALLOW_ONLY_CONTRIBUTORS_TO_TRACK_TIME" #t) 'DefaultOrgVisibility (s "service.DEFAULT_ORG_VISIBILITY" "public") 'NoReplyAddress (s "service.NO_REPLY_ADDRESS" (string-append "noreply." domain))

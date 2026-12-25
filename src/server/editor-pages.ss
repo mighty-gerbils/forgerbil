@@ -1,7 +1,7 @@
 ;;; editor-pages.ss: a repository's code changed from the pages: writing, uploading and deleting files, patches, taking over or taking
 ;;; back a commit (routers/web/repo/editor.go, patch.go, cherry_pick.go). The commits are code-write.ss's; who may is asked here, and
 ;;; rules of a branch there. Stricter than Forgejo: an upload can be taken in or dropped by its uploader only, into the same repository.
-(import :std/io :std/net/http/server :std/string/misc :std/text/pregexp
+(import :std/io :std/net/http/server :std/string/misc "../text/patterns"
         "../template/value" "settings" "locale" "helpers" "db" "git" "model" "protection" "web" "page" "repo" "markup" "diff" "multipart" "issues" "issue-view" "issue-write"
         (only-in "files" new-uuid uploads-in allowed-bytes?) (only-in "commits" set-view!) (only-in "pulls" user-email merge-base) (only-in "merges" with-details git-fed) "code-write" "editorconfig"
         (only-in "issue-forms" define-form! define-raw-form! json-answer html-answer fragment sign-in-first whole yes? longer?) (only-in "settings-pages" wrong!))
@@ -71,8 +71,9 @@
       ((gone) (refused (tr "repo.editor.branch_does_not_exist" branch))) ((branch-there) (refused (tr "repo.editor.branch_already_exists" to) 'Err_NewBranchName))
       ((missing) (refused (tr (if (hash-get (rq-data rq) 'PageIsDelete) "repo.editor.file_deleting_no_longer_exists" "repo.editor.file_editing_no_longer_exists") (or (hash-get (rq-data rq) 'TreePath) ""))))
       ((there) (refused (tr "repo.editor.file_already_exists" path) 'Err_TreePath)) ((sha) (refused (tr "repo.editor.commit_id_not_matching"))) ((moved) (refused (tr "repo.editor.push_out_of_date")))
-      ((path) (let (m (pregexp-match "^a (symbolic link|directory|file) exists .*\\[path: (.*)\\]$" words))
+      ((path) (let (m (rx-find "^a (symbolic link|directory|file) exists .*\\[path: (.*)\\]$" words))
                 (refused (if m (tr (cdr (assoc (cadr m) '(("symbolic link" . "repo.editor.file_is_a_symlink") ("directory" . "repo.editor.filename_is_a_directory") ("file" . "repo.editor.directory_is_a_file")))) (caddr m)) (tr "repo.editor.filename_is_invalid" path)) 'Err_TreePath)))
+      ((locked) (let (m (rx-find "^.*?locked by: (.*?), path: (.*)\\]$" words)) (refused (tr "repo.editor.upload_file_is_locked" (caddr m) (cadr m)))))
       ((protected) (refused (html (with-details rq (tr "repo.editor.push_rejected") (tr "repo.editor.push_rejected_summary") words))))
       ((patch) (refused (tr "repo.editor.fail_to_apply_patch" words))) (else (refused (string-append (text words)))))))
 ;; after a commit to a new branch: on to a pull request from it
@@ -132,7 +133,7 @@
                    (tree (with-index directory (lambda (git) (and (git ["read-tree" root] "") (git ["update-index" "-z" "--index-info"] (string-append (entry-mode e) " " new "\t" path "\x0;")) (string-trim (or (git ["write-tree"] "") ""))))))
                    (files (if tree (read-diff directory [root tree "--"] 1000) [])))
               (if (null? files) (plain 200 (tr-text "repo.editor.no_changes_to_show"))
-                (let* ((lines (lambda (blob) (delay (blob-lines directory (make-entry "100644" "blob" blob 0 (entry-name e)))))) (f (file-object (car files) #f #f (lines (entry-id e)) (lines new) (make-budget 2))))
+                (let* ((lines (lambda (blob) (delay (blob-lines directory (make-entry "100644" "blob" blob 0 (entry-name e)))))) (f (file-object (car files) #f #f (lines (entry-id e)) (lines new) (make-budget 2) #f)))
                   (put! rq 'File f) (html-answer (fragment rq "repo/editor/diff_preview" (rq-data rq)))))))))))))
 
 ;;; Deleting one
@@ -251,7 +252,7 @@
 
 ;;; Taking over a commit from elsewhere, or taking one back
 
-(def (picked-commit directory rest) (let (m (and (pair? rest) (pregexp-match "^[a-f0-9]{4,64}$" (car rest)))) (and m (commit-id directory (car rest)))))
+(def (picked-commit directory rest) (let (m (and (pair? rest) (rx-find "^[a-f0-9]{4,64}$" (car rest)))) (and m (commit-id directory (car rest)))))
 (def (pick-page! rq sha kind) (put! rq 'SHA sha 'CherryPickType kind 'TreePath ""))
 (define-repo-page! "_cherrypick"
   (lambda (rq repo o mode directory refs home rest)

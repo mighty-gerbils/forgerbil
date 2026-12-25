@@ -1,0 +1,15 @@
+;; PowerQuery, from Chroma (MIT, Alec Thomas and others)
+(rules "mis" #f
+ ("root"
+  ("\\s+" "")
+  ("//.*?\\n" "c1")
+  ("/\\*.*?\\*/" "cm")
+  ("\"(\\\\\\\\|\\\\\"|[^\"])*\"" "s")
+  ("(and|as|each|else|error|false|if|in|is|let|meta|not|null|or|otherwise|section|shared|then|true|try|type)\\b" "k")
+  ("(#binary|#date|#datetime|#datetimezone|#duration|#infinity|#nan|#sections|#shared|#table|#time)\\b" "kt")
+  ("(([a-zA-Z]|_)[\\w|._]*|#\"[^\"]+\")" "n")
+  ("0[xX][0-9a-fA-F][0-9a-fA-F_]*[lL]?" "mh")
+  ("([0-9]+\\.[0-9]+|\\.[0-9]+)([eE][0-9]+)?" "mf")
+  ("[0-9]+" "mi")
+  ("[\\(\\)\\[\\]\\{\\}]" "p")
+  ("\\.\\.|\\.\\.\\.|=>|<=|>=|<>|[@!?,;=<>\\+\\-\\*\\/&]" "o")))

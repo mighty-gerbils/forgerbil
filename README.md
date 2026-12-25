@@ -14,9 +14,9 @@
 | | |
 |---|---|
 | Accounts | registering (with a mail to confirm, a captcha, allowed and blocked domains), signing in with a password and a second factor (one-time codes, security keys), a forgotten password, the dashboard, settings (profile, password, addresses, SSH keys, access tokens), rights by an organisation's teams |
-| Code | browsing, raw files, history, commits and diffs, archives |
+| Code | browsing with colours, raw files, history, commits and diffs, archives |
 | Git | clone, fetch and push over HTTP and SSH, deploy keys |
-| Issues | reading, writing, labels, milestones, assignees, reactions, pins, locks |
+| Issues | reading, writing, templates and forms, labels, milestones, assignees, reactions, pins, locks |
 | Pull requests | opening, comparing, reviews with remarks on lines, merging, updating, retargeting |
 | Rules | protected branches (who pushes and merges, approvals, checks, files, by pattern) and protected tags, held for pushes, merges, the pages and the API |
 | Releases | releases, tags, their files and feeds |
@@ -27,10 +27,18 @@
 | People | their pages, followers, stars, activity; explore; one's own issues, pull requests, milestones and notifications over all repositories; feeds |
 | Work on issues | attached files, dependencies, tracked time, stopwatches |
 | Code from the browser | writing, uploading, deleting files, patches, cherry-picks; branches, blame, search, graph, activity |
+| Wikis | pages, history, search, git; by page and API |
+| Projects | boards of repositories, people and organisations |
+| Packages | generic files, container images, npm, PyPI, Go, Helm, Composer, Maven, Cargo; rules for cleaning up |
+| Large files | Git LFS over HTTP and SSH, with locks |
+| Mirrors | bringing a repository here with its wiki, keeping it up to date, pushing to other servers |
+| Signatures | GPG and SSH keys, signed commits and tags, rules that want them |
+| Signing in elsewhere | an OAuth2 and OpenID Connect provider for other programs |
+| Quota | rules and groups, by the API |
 | Mails | about issues, pull requests, reviews and releases, to who follows them |
 | Administration | accounts, organisations, repositories, webhooks for all, notices, tasks done by themselves; by page and API |
 
-**Not there yet:** wikis, projects, taking repositories over from other servers and mirrors, checking signatures (a branch that takes signed commits only takes none), Actions, packages, LFS, pictures of people, templates for issues, code colours, languages other than English. An address it doesn't know is a 404, though Forgejo's pages link to it. [AGENTS.md](AGENTS.md) has the whole list, and every known difference from Forgejo.
+**Not there yet:** Actions, some kinds of packages (Debian, RPM, Alpine, NuGet, RubyGems and others), issues of repositories brought here from other servers, signing in by other providers, languages other than English. An address it doesn't know is a 404, though Forgejo's pages link to it. [AGENTS.md](AGENTS.md) has the whole list, and every known difference from Forgejo.
 
 ## Try it
 
@@ -81,7 +89,7 @@ There is nothing to convert: Forgerbil opens the database, repositories and `app
 
 1. **The version has to be 17.0.4.** If yours is older, or newer than that, Forgerbil says so and stops, and changes nothing. Upgrade Forgejo itself to 17.0.4 first, by Forgejo's own instructions, and let it start once: that changes the tables. It can't be undone without a backup. (In December 2026 git.cons.io runs 16.0.7, so this step comes first there.)
 2. **The database has to be SQLite or PostgreSQL** (`DB_TYPE` in `app.ini`), not MySQL. PostgreSQL without TLS for now: `SSL_MODE` has to be `disable`, `prefer` or `allow`. On another version or database Forgerbil stops at once and changes nothing.
-3. **See what would be missed.** This only reads, and lists what your forge uses and Forgerbil doesn't serve yet: Actions, packages and so on.
+3. **See what would be missed.** This only reads, and lists what your forge uses and Forgerbil doesn't serve yet: Actions and so on.
 
    ```sh
    tools/swap-check.sh /path/to/forgejo.db                          # the PATH under [database] in app.ini
@@ -143,7 +151,7 @@ If SSH keys were added or removed in between and Forgejo uses OpenSSH (its usual
 
 ### What git.cons.io still needs
 
-Its SSH server (Forgejo's built-in one, as user `gitea`) is the case that swaps without a change. Before the swap makes sense: mails about issues. Whether anything else is missing, `tools/swap-check.sh` on a copy of its database will tell.
+Its SSH server (Forgejo's built-in one, as user `gitea`) is the case that swaps without a change. Whether anything else is missing, `tools/swap-check.sh` on a copy of its database will tell.
 
 ## Speed
 

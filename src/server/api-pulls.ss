@@ -2,7 +2,7 @@
 ;;; (routers/api/v1/repo/pull.go, pull_review.go). The work is that of the pages: merges, reviews.
 ;;; Rights are those of call-mode, which the token has narrowed; the branch a pull request comes from may be in another
 ;;; repository, where writes-code? asks again.
-(import :std/net/http/server :std/string/misc :std/text/pregexp
+(import :std/net/http/server :std/string/misc "../text/patterns"
         "../template/value" "settings" "helpers" "db" "git" "model" "protection" "web" "issues" "issue-view" "issue-write" "pulls" "merges" "reviews" "api" "api-objects" "api-write"
         (only-in "issue-forms" mine? blank-text?)
         (only-in "api-read" ok the-pull row-id open! directory-of page-or-all))
@@ -68,24 +68,27 @@
   (lambda (c pr i)
     (let* ((given (body c '(("do" text #t) ("mergetitlefield" text) ("mergemessagefield" text) ("mergecommitid" text) ("head_commit_id" text) ("force_merge" yes) ("merge_when_checks_succeed" yes) ("delete_branch_after_merge" yes)))) (style (given "do")) (u (call-user c)) (repo (call-repo c)))
       (unless (member style '("merge" "rebase" "rebase-merge" "squash" "fast-forward-only" "manually-merged")) (stop 422 "[do]: this is not a way to merge"))
-      (when (given "merge_when_checks_succeed") (stop 501 "Merging later is not ported yet."))
       (read-by! (row-id u) i)
       (with-lock merging
         (lambda ()
-          (let (done (merge! u repo i (repo-path repo) style (or (given "mergetitlefield") "") (or (given "mergemessagefield") "") (or (given "head_commit_id") "") (lambda (pr) (and (can? (call-mode c) repo 1 2) (may-merge? u pr))) (given "force_merge")))
+          (let (done (merge! u repo i (repo-path repo) style (or (given "mergetitlefield") "") (or (given "mergemessagefield") "") (or (given "head_commit_id") "") (lambda (pr) (and (can? (call-mode c) repo 1 2) (may-merge? u pr))) (given "force_merge") later: (given "merge_when_checks_succeed") delete-branch?: (given "delete_branch_after_merge") id: (or (given "mergecommitid") "")))
             (cond
              ((pair? done) (conflict style (cdr done))) ((string? done) (stop 405 (string-append "not allowed to merge [reason: " done "]")))
              (else
               (case done
                 ((#t)
-                 (when (given "delete_branch_after_merge")
+                 (when (and (given "delete_branch_after_merge") (not (string=? style "manually-merged")))
                    (delete-merged-branch! u repo i (row "SELECT * FROM pull_request WHERE id = ?" (row-id pr))
                                           (lambda (why) (refuse (cond ((string=? why "is_default") "the head branch is the default branch") ((string=? why "is_protected") "the head branch is protected") (else "insufficient permission to delete head branch")))) (cut writes-code? c <>)))
                  (nothing 200))
                 ((closed) (missing)) ((not-allowed) (stop 405 "User not allowed to merge PR")) ((merged) (stop 405 "")) ((wip) (stop 405 "Work in progress PRs cannot be merged")) ((not-ready) (stop 405 "Please try again later"))
                 ((dependencies) (stop 405 "There are open dependencies.")) ((blocked) (refuse "You are blocked here.")) ((style) (stop 405 (string-append style " is not an allowed merge style for this repository")))
-                ((by-hand) (stop 501 "Marking a pull request as merged by hand is not ported yet.")) ((template) (stop 501 "A template for the message of rebased commits is not ported yet."))
+                ((planned) (nothing 201)) ((already) (stop 409 (string-append "pull request is already scheduled to auto merge when checks succeed [pull_id: " (number->string (row-id pr)) "]"))) ((wrong-commit) (stop 409 "Wrong commit ID"))
                 ((head-moved) (stop 409 "head out of date")) ((unsigned) (stop 405 (string-append "Protected branch " (text (hash-ref pr 'base_branch)) " requires signed commits but this merge would not be signed"))) (else (stop 409 "merge push out of date")))))))))))
+(define-pull-change! "DELETE" "/merge"
+  (lambda (c pr i)
+    (case (unplan! (call-user c) (call-repo c) i pr (and (can? (call-mode c) (call-repo c) 1 2) (may-merge? (call-user c) pr)))
+      ((#t) (nothing 204)) ((none) (missing)) (else (refuse "user has no permission to cancel the scheduled auto merge")))))
 (define-pull-change! "POST" "/update"
   (lambda (c pr i)
     (when (or (closed? i) (on? (hash-ref pr 'has_merged))) (stop 422 "This pull request is closed or merged."))

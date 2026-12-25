@@ -1,8 +1,8 @@
 ;;; api.ss: what every address below /api/v1 shares: who is asking (a token or a password, never the pages' cookie), what
 ;;; the token may do, rights in a repository, errors, pages of a list. A SECURITY BOUNDARY: routers/api/v1/permissions,
 ;;; services/auth and services/authz of Forgejo.
-(import :std/error :std/io :std/net/http/server :std/string/misc :std/encoding/base64 :std/encoding/json :std/text/pregexp
-        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "password" (only-in "factors" code-right?))
+(import :std/error :std/io :std/net/http/server :std/string/misc :std/encoding/base64 :std/encoding/json "../text/patterns"
+        "../template/value" "settings" "locale" "helpers" "db" (only-in "quota" quota-on? enough-room-at! change-takes over-quota? over-quota-id over-quota-name) "model" "web" "password" (only-in "factors" code-right?) (only-in "oauth" token-grant api-scopes))
 (export #t)
 
 ;; user: a row or #f; scope: a list of names, or #f when no token was used; only: 'all, 'public (public repositories only) or
@@ -34,11 +34,16 @@
          (asked (if (setting-on? "security.DISABLE_QUERY_AUTH_TOKEN" #f) "" (let (t (query rq "token")) (if (string=? t "") (query rq "access_token") t))))
          (bearer (cond ((not (string=? asked "")) asked) ((and (= (length words) 2) (member (string-downcase (car words)) '("token" "bearer"))) (cadr words)) (else #f))))
     (cond
-     (bearer (let (t (token-row bearer)) (or (and t (by-token rq t)) (refused))))
+     (bearer (let (t (token-row bearer)) (or (if t (by-token rq t) (by-grant rq bearer)) (refused))))
      ((and (pair? words) (string=? (string-downcase (car words)) "basic") (>= (string-length h) 6))
       (let (c (by-basic rq h)) (if (call? c) c (case c ((tries) (stop 429 "Too many wrong passwords. Try again in ten minutes.")) ((factor) (stop 401 "This account has a second factor: a token is needed, or the right one-time code in X-Forgejo-OTP.")) (else (refused))))))
      (else (make-call rq #f #f 'all #f #f #f 0 [])))))
 (def (refused) (stop 401 "The token or the password is not right.\n"))
+;; a token an application was given for somebody (oauth.ss); it reaches as far as its grant's scopes
+(def (by-grant rq token)                    ; => a call, or #f
+  (let* ((p (token-grant token 0)) (u (and p (user-by-id (hash-ref (car p) 'user_id)))))
+    (and u (let (scope (api-scopes (car p) known-scope?)) (make-call rq u scope (if (member "public-only" scope) 'public 'all) 'token #f #f 0 [])))))
+(def (known-scope? s) (or (and (member s '("all" "public-only")) #t) (let (p (string-split s #\:)) (and (= (length p) 2) (member (car p) '("read" "write")) (member (cadr p) categories) #t))))
 (def (by-token rq t)                        ; => a call, or #f: its owner is gone
   (let (u (user-by-id (hash-ref t 'uid)))
     (and u
@@ -49,8 +54,9 @@
 (def (by-basic rq h)
   (let (pair (basic-pair h))
     (if (not pair) 'wrong
-      (let* ((name (car pair)) (password (cdr pair)) (t (token-row (if (member password '("" "x-oauth-basic")) name password))))
+      (let* ((name (car pair)) (password (cdr pair)) (secret (if (member password '("" "x-oauth-basic")) name password)) (t (token-row secret)))
         (cond
+         ((and (not t) (by-grant rq secret)) => identity)
          (t (or (by-token rq t) 'wrong)) ((not (setting-on? "service.ENABLE_BASIC_AUTHENTICATION" #t)) 'wrong) ((too-many-tries? name) 'tries)
          (else (let (u (checked-user name password)) (cond ((not u) (wrong-try! name) 'wrong) ((second-factor-fault rq u) => identity) (else (make-call rq u #f 'all 'password #f #f 0 []))))))))))
 ;; a password isn't enough for who has a second factor: a one-time code has to come with it (X-Forgejo-OTP), and who has security keys needs a token
@@ -125,7 +131,7 @@
 (def (reads? c unit) (can? (call-mode c) (call-repo c) unit 1))
 (def (reader! c unit)
   (unless (has-unit? c unit) (missing))
-  (when (eqv? unit 3) (unless (reads? c 3) (missing)) (reader! c 1)) ; a team may give the pull requests without the code: they are about code
+  (when (eqv? unit 3) (unless (reads? c 3) (missing)) (reader! c 1)) (when (and (eqv? unit 5) (not (reads? c 5))) (missing)) ; a team may give the pull requests without the code: they are about code
   (unless (or (reads? c unit) (admin? c)) (stop 403 "user should have specific read permission or be a repo admin or a site admin")))
 ;; by an address it had once: whoever may see it where it is now is sent on
 (def (sent-on! c owner-name name rest api?)
@@ -167,8 +173,14 @@
     (lambda (c owner name . rest)
       (enter-repo! c owner name) (signed! c)
       (when (< (reach (call-only c) (call-owner c) (call-repo c)) 2) (stop 403 "This token may only read in this repository."))
+      (when (eqv? 1 (hash-ref (call-repo c) 'status)) (stop 409 "This repository is still being made."))
       (when (on? (hash-ref (call-repo c) 'is_archived)) (stop 423 (string-append (hash-ref (call-repo c) 'owner_name) "/" (hash-ref (call-repo c) 'name) " is archived")))
-      (when unit (reader! c unit)) (apply handler c rest))))
+      (when unit (reader! c unit))
+      (when (quota-on?) (let (what (change-takes method pattern)) (when (and what (or (string-prefix? "issues/" pattern) (writes-somewhere? (call-mode c)))) (enough-room-at! (call-repo c) what))))
+      (apply handler c rest))))
+(def (writes-somewhere? mode) (ormap (lambda (unit) (>= (unit-mode mode unit) 2)) '(1 4 5)))
+(def (or-full thunk)                        ; what is raised when there is no room
+  (with-catch (lambda (e) (if (over-quota? e) (json 413 (vector "message" "quota exceeded" "user_id" (over-quota-id e) "username" (over-quota-name e))) (raise e))) thunk))
 
 (def (fits pattern names)                   ; => what the marks stand for, or #f
   (let loop ((p pattern) (n names) (out []))
@@ -183,7 +195,7 @@
     (cond
      ((not (andmap no-nul? (append names (map (lambda (p) (or (cdr p) "")) (rq-query rq))))) (api-error 404 "There is nothing by such a name."))
      (found (check-scopes! c (caddr (car found)))
-            (let (a (apply (cadddr (car found)) c (cdr found))) (make-answer (answer-status a) (append (call-headers c) (answer-headers a)) (answer-body a))))
+            (let (a (or-full (lambda () (apply (cadddr (car found)) c (cdr found))))) (make-answer (answer-status a) (append (call-headers c) (answer-headers a)) (answer-body a))))
      (else (api-error 404 "There is nothing at this address of the API, or it is not ported yet.")))))
 
 ;; the same answers for the pages' own scripts, which ask at another address: names are those of the API, who asks is who has the session.
@@ -231,13 +243,13 @@
 ;;; What a list is asked for
 
 (def (asked c name) (query (call-rq c) name))
-(def (asked-number c name) (let (s (asked c name)) (if (pregexp-match "^[0-9]{1,15}$" s) (string->number s) 0)))
+(def (asked-number c name) (let (s (asked c name)) (if (rx-find "^[0-9]{1,15}$" s) (string->number s) 0)))
 (def (said-yes? s) (and (member (string-downcase s) '("1" "t" "true" "on" "yes")) #t))
 (def (asked? c name default) (let (s (asked c name)) (if (string=? s "") default (said-yes? s))))
 (def (page-size c)                        ; the search over all repositories has the pages' size
   (let (n (asked-number c "limit")) (if (zero? n) (string->number (if (using (req (rq-raw (call-rq c)) : Request) (string-suffix? "/repos/issues/search" req.url.path)) (setting "ui.ISSUE_PAGING_NUM" "20") (setting "api.DEFAULT_PAGING_NUM" "30"))) (min n (string->number (setting "api.MAX_RESPONSE_ITEMS" "50"))))))
 (def (page-at c) (max 1 (asked-number c "page")))
-(def (whole-number s) (if (pregexp-match "^[0-9]{1,15}$" s) (string->number s) 0))
+(def (whole-number s) (if (rx-find "^[0-9]{1,15}$" s) (string->number s) 0))
 (def (header! c name value) (set! (call-headers c) (append (call-headers c) [(cons name value)])))
 ;; more: headers of its own, beside the count and the links to the other pages
 (def (paged! c total links? (more []))
@@ -263,7 +275,7 @@
         (if at (car at) (stop 422 (string-append "This is not a time like 2026-01-02T03:04:05Z: " name)))))))
 ;; => (seconds . seconds of its zone east of UTC), or #f
 (def (time-from s)
-  (let (m (pregexp-match "^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$" s))
+  (let (m (rx-find "^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$" s))
     (and m (let* ((n (lambda (i) (string->number (list-ref m i)))) (y (n 1)) (mo (n 2)) (zone (list-ref m 7)) (part (lambda (from) (string->number (substring zone from (+ from 2)))))
                   (east (if (string=? zone "Z") 0 (* (if (char=? (string-ref zone 0) #\-) -1 1) (+ (* 3600 (part 1)) (* 60 (part 4)))))))
              (and (<= 1 mo 12) (<= 1 (n 3) (month-days y mo)) (<= (n 4) 23) (<= (n 5) 59) (<= (n 6) 59) (< (abs east) 86400)

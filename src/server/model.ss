@@ -1,17 +1,26 @@
 ;;; model.ss: users and repositories as the templates see them, and who may do what.
-(import :std/string/misc :std/text/pregexp "../template/value" "settings" "locale" "helpers" "db")
+(import :std/string/misc "../text/patterns" "../template/value" "settings" "locale" "helpers" "db")
 (export #t)
 
 (def (text v) (or v ""))
 (def (on? v) (and v (not (eqv? v 0))))
 (def (user-by-name name) (row "SELECT * FROM user WHERE lower_name = ?" (string-downcase name)))
+(def (no-reply) (setting "service.NO_REPLY_ADDRESS" (string-append "noreply." (setting "server.DOMAIN" "localhost"))))
+(def (owner-of-address email)               ; an account's row: a confirmed address, or the one that stands for a hidden one
+  (let ((e (string-downcase email)) (hidden (string-append "@" (no-reply))))
+    (and (not (string=? e ""))
+         (or (row "SELECT u.* FROM user u JOIN email_address e ON e.uid = u.id WHERE e.lower_email = ? AND e.is_activated = 1" e)
+             (and (string-suffix? hidden e) (user-by-name (substring e 0 (- (string-length e) (string-length hidden)))))))))
 (def (user-by-id id) (row "SELECT * FROM user WHERE id = ?" id))
 (def (repo-by-id id) (and id (> id 0) (row "SELECT * FROM repository WHERE id = ?" id)))
 (def (repo-by-name owner name) (row "SELECT * FROM repository WHERE owner_id = ? AND lower_name = ?" (hash-ref owner 'id) (string-downcase name)))
 
 (def (display-name u) (let (full (text (hash-ref u 'full_name))) (if (or (string=? (string-trim full) "") (not (setting-on? "ui.DEFAULT_SHOW_FULL_NAME" #f))) (hash-ref u 'name) full)))
+;; who has no picture gets one drawn when it is first asked for; `pictures` says how
+(def drawer (lambda (u) ""))
+(def (set-drawer! f) (set! drawer f))
 (def (avatar-link u size)
-  (let (a (text (hash-ref u 'avatar)))
+  (let* ((a (text (hash-ref u 'avatar))) (a (if (and (string=? a "") (> (hash-ref u 'id) 0) (not (on? (hash-get u 'use_custom_avatar)))) (drawer u) a)))
     (cond ((string=? a "") "/assets/img/avatar_default.png")
           ((<= 1 size 128) (string-append "/avatars/" a "?size=" (if (<= size 64) "64" "128")))  ; the sizes kept: 64 and 128
           (else (string-append "/avatars/" a)))))
@@ -87,6 +96,12 @@
             (if (null? units) 0 (make-rights level units))))))))
 
 (def (access-mode doer owner repo)
+  (let (mode (access-mode* doer owner repo))
+    (if (and doer (at-least? mode 1) (< (unit-mode mode 5) 2) (not (on? (hash-ref repo 'is_private))) (not (on? (hash-ref doer 'is_restricted))) (on? (hash-ref doer 'is_active)) (not (on? (hash-ref doer 'prohibit_login)))
+             (value "SELECT id FROM repo_unit WHERE repo_id = ? AND type = 5 AND default_permissions = 3" (hash-ref repo 'id))) ; a wiki everybody who is signed in may write
+      (make-rights (if (rights? mode) (rights-level mode) mode) (cons (cons 5 2) (if (rights? mode) (filter (lambda (p) (not (eqv? (car p) 5))) (rights-units mode)) (map (lambda (unit) (cons unit mode)) (filter (lambda (unit) (not (eqv? unit 5))) (repo-units repo))))))
+      mode)))
+(def (access-mode* doer owner repo)
   (let* ((private? (on? (hash-ref repo 'is_private))) (seen (hash-ref owner 'visibility)) (organization? (eqv? (hash-ref owner 'type) 1))
          (public (cond (private? 0) ((eqv? seen 0) 1) ((and (eqv? seen 1) doer (not (on? (hash-ref doer 'is_restricted)))) 1) (else 0))))
     (cond
@@ -114,7 +129,11 @@
     (new-object 'Permission 'AccessMode mode 'IsAdmin (at-least? mode 3) 'IsOwner (at-least? mode 4) 'HasAccess (at-least? mode 1) 'CanRead (can 1) 'CanWrite (can 2)
       'CanReadAny (lambda us (ormap (can 1) us)) 'CanReadIssuesOrPulls (lambda (pull?) ((can 1) (if pull? 3 2))) 'CanWriteIssuesOrPulls (lambda (pull?) ((can 2) (if pull? 3 2))))))
 
-(def (repo-path repo) (string-append (repositories) "/" (string-downcase (hash-ref repo 'owner_name)) "/" (hash-ref repo 'lower_name) ".git"))
+;; the same repository, but its wiki is meant: a git repository of its own beside it, without branches in the database or rules
+(def (as-wiki repo) (let (r (hash-copy repo)) (hash-put! r 'wiki? #t) r))
+(def (wiki? repo) (hash-get repo 'wiki?))
+(def (wiki-branch repo) (let (b (text (hash-ref repo 'wiki_branch))) (if (string=? b "") (setting "repository.DEFAULT_BRANCH" "main") b)))
+(def (repo-path repo) (string-append (repositories) "/" (string-downcase (hash-ref repo 'owner_name)) "/" (hash-ref repo 'lower_name) (if (wiki? repo) ".wiki.git" ".git")))
 (def (repo-link repo) (string-append "/" (path-escape (hash-ref repo 'owner_name)) "/" (path-escape (hash-ref repo 'name))))
 (def (count-issues repo pull? closed?)
   (value "SELECT count(*) FROM issue WHERE repo_id = ? AND is_pull = ? AND is_closed = ?" (hash-ref repo 'id) (if pull? 1 0) (if closed? 1 0)))
@@ -123,17 +142,23 @@
   (let ((user (setting "server.SSH_USER" (setting "server.BUILTIN_SSH_SERVER_USER" (setting "RUN_USER" "git")))) (domain (setting "server.SSH_DOMAIN" (setting "server.DOMAIN" "localhost"))) (port (setting "server.SSH_PORT" "22"))
         (path (string-append (path-escape (hash-ref repo 'owner_name)) "/" (path-escape (hash-ref repo 'name)) ".git")))
     (if (string=? port "22") (string-append user "@" domain ":" path) (string-append "ssh://" user "@" domain ":" port "/" path))))
+(def (url-host url) (let (m (rx-find "^[a-zA-Z][a-zA-Z0-9+.-]*://([^/?#]*)" url)) (if m (last (string-split (cadr m) #\@)) "")))
+(def switched-off (vector (lambda () [])))         ; the units switched off for the whole server: `repositories` says which
+;; is all on that Forgejo proposes to switch on? One of a group is enough; releases aren't among them
+(def (all-units? has)
+  (let (off ((vector-ref switched-off 0)))
+    (andmap (lambda (group) (let (there (filter (lambda (u) (not (memv u off))) group)) (or (null? there) (ormap has there)))) '((1) (3) (8) (9) (10) (2 7) (5 6)))))
 (def (repo-object repo owner units)
   (let* ((of (cut hash-ref repo <>)) (link (repo-link repo)) (full (string-append (of 'owner_name) "/" (of 'name))) (url (string-append (app-url) (substring link 1 (string-length link))))
          (has (lambda (u) (and (memv u units) #t))) (int (lambda (n) (or (of n) 0))))
     (new-object 'Repository 'ID (of 'id) 'Name (of 'name) 'FullName full 'OwnerName (of 'owner_name) 'Owner (user-object owner) 'Description (text (of 'description)) 'Website (text (of 'website))
       'Link link 'HTMLURL url 'APIURL (string-append (app-url) "api/v1/repos/" full) 'DefaultBranch (text (of 'default_branch)) 'IsPrivate (on? (of 'is_private)) 'IsEmpty (on? (of 'is_empty)) 'IsArchived (on? (of 'is_archived))
-      'IsMirror (on? (of 'is_mirror)) 'IsFork (on? (of 'is_fork)) 'IsTemplate (on? (of 'is_template)) 'IsGenerated (on? (int 'template_id)) 'IsBeingCreated (eqv? (of 'status) 1) 'IsBeingMigrated (eqv? (of 'status) 1) 'IsBroken (eqv? (of 'status) 3)
+      'OriginalURL (text (hash-get repo 'original_url)) 'GetOriginalURLHostname (lambda _ (url-host (text (hash-get repo 'original_url)))) 'IsMirror (on? (of 'is_mirror)) 'IsFork (on? (of 'is_fork)) 'IsTemplate (on? (of 'is_template)) 'IsGenerated (on? (int 'template_id)) 'IsBeingCreated (eqv? (of 'status) 1) 'IsBeingMigrated (eqv? (of 'status) 1) 'IsBroken (eqv? (of 'status) 3)
       'NumStars (int 'num_stars) 'NumWatches (int 'num_watches) 'NumForks (int 'num_forks) 'NumOpenIssues (lambda _ (count-issues repo #f #f)) 'NumOpenPulls (lambda _ (count-issues repo #t #f))
       'NumOpenProjects (- (int 'num_projects) (int 'num_closed_projects)) 'NumOpenMilestones (- (int 'num_milestones) (int 'num_closed_milestones)) 'ObjectFormatName (of 'object_format_name)
       'Size (int 'size) 'SizeDetailsString (lambda _ (if (and (zero? (int 'lfs_size)) (not (setting-on? "server.LFS_START_SERVER" #f))) (tr-text "repo.size_format.no_lfs" "git" (size-text (int 'git_size))) (tr-text "repo.size_format" "git" (size-text (int 'git_size)) "lfs" (size-text (int 'lfs_size))))) 'ArchivedUnix (int 'archived_unix) 'UpdatedUnix (int 'updated_unix)
       'CanCreateBranch (not (on? (of 'is_mirror))) 'CanEnableEditor (not (or (on? (of 'is_mirror)) (on? (of 'is_archived)))) 'CanEnablePulls (not (or (on? (of 'is_mirror)) (on? (of 'is_empty)))) 'AllowsPulls (lambda _ (has 3))
-      'UnitEnabled (lambda (ctx u) (has (unit-number u))) 'AllUnitsEnabled (lambda _ (andmap has '(1 2 3 4 5 8 9 10))) 'DescriptionHTML (lambda _ ((vector-ref describe 0) (text (of 'description))))
+      'UnitEnabled (lambda (ctx u) (has (unit-number u))) 'AllUnitsEnabled (lambda _ (all-units? has)) 'DescriptionHTML (lambda _ ((vector-ref describe 0) (text (of 'description))))
       'RelAvatarLink (lambda _ (let (a (text (of 'avatar))) (if (string=? a "") "" (string-append "/repo-avatars/" (path-escape a))))) 'CommitLink (lambda (id) (string-append link "/commit/" id)) 'CloneLink (clone-object repo url) 'GetWikiBranchName (let (b (text (of 'wiki_branch))) (if (string=? b "") (setting "repository.DEFAULT_BRANCH" "main") b)))))
 (def (clone-object repo url) (new-object 'CloneLink 'HTTPS (string-append url ".git") 'SSH (ssh-link repo)))
 

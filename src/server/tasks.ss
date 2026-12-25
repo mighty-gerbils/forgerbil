@@ -1,6 +1,6 @@
 ;;; tasks.ss: what is done by itself now and then (services/cron): each has a name of Forgejo's, and app.ini says in [cron.<name>] whether
 ;;; (ENABLED), when (SCHEDULE) and whether at the start too (RUN_AT_START). Other modules add theirs by define-task!.
-(import :std/string/misc :std/text/pregexp "../template/value" "settings" "helpers" "db" "web")
+(import :std/string/misc "../text/patterns" "../template/value" "settings" "helpers" "db" "web")
 (export define-task! run-task! tasks-shown task-names start-tasks! notice!)
 
 (defstruct task (name on? schedule at-start? thunk last next times status said running?) final: #t)
@@ -16,19 +16,19 @@
 
 ;; "@midnight", "@every 72h", "@every 1h30m" … or five or six fields of numbers and stars. => when next after a time, or #f
 (def (next-time s from)
-  (let* ((s (string-trim s)) (day 86400) (every (pregexp-match "^@every\\s+((?:[0-9]+[hms])+)$" s)) (low (string-downcase s)))
+  (let* ((s (string-trim s)) (day 86400) (every (rx-find "^@every\\s+((?:[0-9]+[hms])+)$" s)) (low (string-downcase s)))
     (cond
      (every (let loop ((rest (cadr every)) (sum 0))
-              (let (m (pregexp-match "^([0-9]+)([hms])(.*)$" rest))
+              (let (m (rx-find "^([0-9]+)([hms])(.*)$" rest))
                 (if m (loop (cadddr m) (+ sum (* (string->number (cadr m)) (cdr (assoc (caddr m) '(("h" . 3600) ("m" . 60) ("s" . 1))))))) (+ from (max 60 sum))))))
      ((member low '("@midnight" "@daily")) (* day (+ 1 (quotient from day)))) ((string=? low "@hourly") (* 3600 (+ 1 (quotient from 3600))))
      ((string=? low "@weekly") (next-fitting '(#f (0) (0) #f #f (0)) from)) ((string=? low "@monthly") (next-fitting '(#f (0) (0) (1) #f #f) from)) ((member low '("@annually" "@yearly")) (next-fitting '(#f (0) (0) (1) (1) #f) from))
-     (else (let* ((l (filter (lambda (x) (not (string=? x ""))) (pregexp-split "\\s+" s))) (l (if (= (length l) 5) (cons "0" l) l)))
+     (else (let* ((l (filter (lambda (x) (not (string=? x ""))) (rx-split "\\s+" s))) (l (if (= (length l) 5) (cons "0" l) l)))
              (and (= (length l) 6) (let (fields (map field-numbers l '((0 . 59) (0 . 59) (0 . 23) (1 . 31) (1 . 12) (0 . 6)))) (and (andmap (lambda (f) (not (eq? f 'wrong))) fields) (next-fitting (cons #f (cdr fields)) from)))))))))
 ;; "*", "*/10", "1,2", "1-5" => the numbers, #f for any
 (def (field-numbers s range)
   (let* ((low (car range)) (high (cdr range))
-         (one (lambda (p) (let (m (pregexp-match "^(?:\\*|([0-9]{1,2})(?:-([0-9]{1,2}))?)(?:/([0-9]{1,2}))?$" p))
+         (one (lambda (p) (let (m (rx-find "^(?:\\*|([0-9]{1,2})(?:-([0-9]{1,2}))?)(?:/([0-9]{1,2}))?$" p))
                             (and m (let* ((a (if (cadr m) (string->number (cadr m)) low)) (b (cond ((caddr m) => string->number) ((and (cadr m) (not (cadddr m))) a) (else high))) (step (if (cadddr m) (max 1 (string->number (cadddr m))) 1)))
                                      (and (<= low a b high) (let loop ((n a)) (if (> n b) [] (cons n (loop (+ n step)))))))))))
          (l (map one (string-split s #\,))))

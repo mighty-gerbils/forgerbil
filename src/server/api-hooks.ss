@@ -1,6 +1,6 @@
 ;;; api-hooks.ss: the API's addresses for webhooks of a repository, an organisation, one's own account and, for administrators, of
 ;;; everybody (routers/api/v1/{repo,org,user,admin}/hook.go, utils/hook.go).
-(import :std/string/misc :std/text/pregexp
+(import :std/string/misc "../text/patterns"
         "../template/value" "settings" "helpers" "db" "model" "glob" "web" "api" "api-objects" (except-in "api-read" words) (only-in "api-write" nothing) (only-in "api-repo-settings" define-admin!) (only-in "api-orgs" define-org! owner! whole-token!)
         (only-in "git" branch-commit) "webhooks" (only-in "hook-sender" web-address?) (only-in "hook-pages" check-hook-types slack-channel? meta-of))
 (export #t)
@@ -26,7 +26,7 @@
               k)))
      flags)))
 (def (filter! s) (unless (or (string=? s "") (glob s)) (stop 422 "[branch_filter]: this pattern can't be read")) s)
-(def (header! s) (when (pregexp-match "[[:cntrl:]]" s) (stop 422 "[authorization_header]: a header has one line only")) s)
+(def (header! s) (when (rx-find "[[:cntrl:]]" s) (stop 422 "[authorization_header]: a header has one line only")) s)
 (def (url! s) (unless (web-address? s) (stop 422 "Invalid url")) s)
 (def (content! s) (cond ((equal? s "json") 1) ((equal? s "form") 2) (else (stop 422 "Invalid content type"))))
 (def (config-of given) (let (l (given "config" [])) (lambda (name) (let (p (assoc name l)) (and p (cdr p))))))

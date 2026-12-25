@@ -1,11 +1,11 @@
 ;;; create-pages.ss: the pages that make repositories: /repo/create, /<owner>/<name>/fork, and what they need: /repo/search (the box
 ;;; that looks for a template, the dashboard's list) and the list of forks (routers/web/repo/repo.go, pull.go). How one is made is
 ;;; in repositories.ss; who may is decided here.
-(import :std/net/http/server :std/string/misc :std/text/pregexp
+(import :std/net/http/server :std/string/misc "../text/patterns"
         "../template/value" "settings" "locale" "helpers" "db" "model" "web" "page" "repo" (only-in "issue-write" id-of) (only-in "issue-view" branch-names) (only-in "git" all-refs) (only-in "code-write" sync-fork!)
         (only-in "issue-sets" label-sets label-set) (only-in "issue-forms" define-form! whole yes? longer? sign-in-first) (only-in "settings-pages" wrong!)
         (only-in "api" make-call call-headers) (only-in "api-objects" null) (only-in "api-read" search-repos) "repositories")
-(export say-why! limit-words create-page repo-search-page fork-by-id fork-page forks-page)
+(export say-why! limit-words create-page repo-search-page fork-by-id fork-page forks-page owner-asked open-orgs private-at-first? form-fault)
 
 (def (get? rq) (member (rq-method rq) '("GET" "HEAD")))
 (def (forbidden) (make-answer 403 '(("Content-Type" . "text/plain; charset=utf-8") ("X-Content-Type-Options" . "nosniff")) (string->utf8 "Forbidden\n")))

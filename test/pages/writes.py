@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """writes.py [-v]: does the same things to a copy of the reference (3019, tools/ref-copy.sh) and to the port (3018), both fresh, and compares
 the answers, then the rows of the databases, then the pages. -v shows every answer. HOOKS=1: compares what webhooks are told besides (hooked.py)."""
-import difflib, importlib.util, json, os, re, sqlite3, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
+from collections import Counter
+import datetime, difflib, importlib.util, json, os, re, sqlite3, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
 s = importlib.util.spec_from_file_location("compare", os.path.join(os.path.dirname(os.path.abspath(__file__)), "compare.py")); compare = importlib.util.module_from_spec(s); s.loader.exec_module(compare)
 REF, OURS = "http://localhost:3019", "http://localhost:3018"
 SCRATCH = os.path.expanduser("~/.cache/forgerbil-scratch"); T = "/drew/talk"; PASS = "reference-Pass1"
@@ -91,10 +92,16 @@ def answers(base, o, steps):                # what one server says to each; a st
         if m: cs.setdefault("c", m[1])
         out.append((st, ct.split(";")[0] if ct else ct, loc, "(a page)" if "<!DOCTYPE" in body else body.strip()))
     return out
+MEANT = lambda who, method, path, fields, ref, ours: False   # a test says here which answers differ on purpose; for a step that is a procedure who is what it says of itself
+def PAGE(path, lines, ours):                # and what of a page isn't compared: the menu for Actions, which aren't there yet
+    if "Actions" not in lines[1:]: return lines
+    t = "\x01".join(lines); return re.sub(r'<details[^\x01]*\x01<summary>\x01Actions\x01</summary>.*?</details>\x01?', "", t).split("\x01")
 def main(STEPS=STEPS, TABLES=TABLES, PAGES=PAGES, before=lambda: None):
     global START
     from concurrent.futures import ThreadPoolExecutor
-    START = int(time.time()); bad = 0; o = {(b, u): signed(b, u) if u else urllib.request.build_opener(Stay()) for b in (REF, OURS) for u in (D, R, N)}; before()
+    class Known(dict):                       # others sign in when they are first asked for
+        def __missing__(self, k): self[k] = signed(*k); return self[k]
+    START = int(time.time()); bad = 0; o = Known({(b, u): signed(b, u) if u else urllib.request.build_opener(Stay()) for b in (REF, OURS) for u in (D, R, N)}); before()
     hooked = importlib.util.spec_from_file_location("hooked", os.path.join(os.path.dirname(os.path.abspath(__file__)), "hooked.py")) if os.environ.get("HOOKS") else None
     if hooked: h = importlib.util.module_from_spec(hooked); hooked.loader.exec_module(h); here = __import__("types").SimpleNamespace(**globals()); h.start(here)
     with ThreadPoolExecutor(2) as pool: said = list(pool.map(lambda b: answers(b, o, STEPS), (REF, OURS)))
@@ -102,9 +109,10 @@ def main(STEPS=STEPS, TABLES=TABLES, PAGES=PAGES, before=lambda: None):
         who, method, path, fields, kind = (step.__doc__, "", "", "", "") if callable(step) else step
         a = [tuple(LABEL(FOLDER[b], x) if isinstance(x, str) else x for x in v) for b, v in zip((REF, OURS), a)]
         a = [tuple(re.sub(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d", "TIME", x) if isinstance(x, str) else x for x in v) for v in a]
-        same = a[0] == a[1] or (not callable(step) and a[0][0] >= 400 and a[1][0] >= 400 and "json" not in str(a[0][1])) or ("/markup" in path and a[0][3] == a[1][3]); bad += not same
-        if not same or "-v" in sys.argv: print("same" if same else "DIFF", f"{who} {method} {path} {str(fields)[:90]}\n    ref  {str(a[0])[:700]}" + ("" if same else f"\n    ours {str(a[1])[:700]}"))
-        if not same and all(len(str(x[3])) > 400 for x in a): [print("       ", l[:300]) for l in list(difflib.unified_diff(*(x[3].split("\n") for x in a), "ref", "ours", lineterm="", n=0))[:16]]
+        a = [tuple(re.sub(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:Z|[+-]\d\d:\d\d)", lambda m: "NOW" if datetime.datetime.fromisoformat(m[0]).timestamp() >= START - 60 else m[0], x) if isinstance(x, str) else x for x in v) for v in a]
+        same = a[0] == a[1] or (not callable(step) and a[0][0] >= 400 and a[1][0] >= 400 and "json" not in str(a[0][1])) or ("/markup" in path and a[0][3] == a[1][3]) or bool(MEANT(who, method, path, fields, *a)); bad += not same
+        if not same or "-v" in sys.argv: print("same" if same else "DIFF", f"{who} {method} {path} {str(fields)[:90]}\n    ref  {str(a[0])[:int(os.environ.get("WIDE") or 700)]}" + ("" if same else f"\n    ours {str(a[1])[:int(os.environ.get("WIDE") or 700)]}"))
+        if not same and all(len(str(x[3])) > 400 for x in a): [print("       ", l[:int(os.environ.get("WIDE") or 300)]) for l in list(difflib.unified_diff(*(x[3].split("\n") for x in a), "ref", "ours", lineterm="", n=0))[:16]]
     time.sleep(2)
     for b in (REF, OURS): compare.fetch(o[b, D], b, "/drew/sample/labels")   # takes the last note ("deleted"), if there still is one
     # Forgejo means to delete a comment's lines in the feed with it (DeleteComment), but they stay; the port deletes them
@@ -119,12 +127,13 @@ def main(STEPS=STEPS, TABLES=TABLES, PAGES=PAGES, before=lambda: None):
                 p, q = X.get(k), Y.get(k)
                 if p != q and shown < 8: shown += 1; print("   ", k, f"only {'ref' if p else 'ours'} {str(p or q)[:300]}" if not (p and q) else {c: (p[c], q[c]) for c in p if p[c] != q[c]})
         else:
-            for l, n in ((sorted(set(x) - set(y)), "ref "), (sorted(set(y) - set(x)), "ours")): [print("   ", n, r[:420]) for r in l[:5]]
+            for l, n in ((sorted((Counter(x) - Counter(y)).elements()), "ref "), (sorted((Counter(y) - Counter(x)).elements()), "ours")): [print("   ", n, r[:int(os.environ.get("WIDE") or 420)]) for r in l[:5]]
 
     for p in PAGES:
         a, b = (compare.fetch(o[x, D], x, p) for x in (REF, OURS)); clean = lambda r, base: [re.sub(r"localhost:301[789]|\d\d:\d\d:\d\d", "HOST", re.sub(r'(datetime|title)="[^"]*\d\d:\d\d[^"]*"', "", LABEL(FOLDER[base], x))) for x in compare.pieces(r[1], r[2])]
+        if a[0] == b[0] and 300 <= a[0] < 400: continue       # Forgejo writes a link besides the header
         if ANY_ORDER and a[0] == b[0] and sorted(clean(a, REF)) == sorted(clean(b, OURS)): continue
-        d = [l for l in difflib.unified_diff(clean(a, REF), clean(b, OURS), "ref", "ours", lineterm="", n=0)] if a[0] == b[0] else [f"{a[0]} {b[0]}"]
+        d = [l for l in difflib.unified_diff(PAGE(p, clean(a, REF), False), PAGE(p, clean(b, OURS), True), "ref", "ours", lineterm="", n=0)] if a[0] == b[0] else [f"{a[0]} {b[0]}"]
         if d: bad += 1; print("DIFF page", p); [print("   ", l[:260]) for l in d[:14]]
     if hooked: bad += h.compare(here)
     print(f"{len(STEPS)} steps, {len(TABLES)} tables, {len(PAGES)} pages: {bad} differ"); return bad > 0

@@ -1,0 +1,38 @@
+;; Pony, from Chroma (MIT, Alec Thomas and others)
+(rules "m" #f
+ ("methodname"
+  ("(iso|trn|ref|val|box|tag)?((?:\\s)*)(_?[a-z]\\w*)" (groups "k" "" "nf") (pop 1)))
+ ("nested_comment"
+  ("[^*/]+" "cm")
+  ("/\\*" "cm" (push))
+  ("\\*/" "cm" (pop 1))
+  ("[*/]" "cm"))
+ ("root"
+  ("\\n" "")
+  ("[^\\S\\n]+" "")
+  ("//.*\\n" "c1")
+  ("/\\*" "cm" (push "nested_comment"))
+  ("\"\"\"(?:.|\\n)*?\"\"\"" "sd")
+  ("\"" "s" (push "string"))
+  ("\\'.*\\'" "sc")
+  ("=>|[]{}:().~;,|&!^?[]" "p")
+  ("(addressof|digestof|consume|isnt|and|not|as|is|or)\\b" "ow")
+  ("!=|==|<<|>>|[-+/*%=<>]" "o")
+  ("(compile_intrinsic|compile_error|continue|recover|return|repeat|lambda|elseif|object|#share|match|#send|#read|ifdef|until|embed|while|where|error|break|with|else|#any|this|then|tag|for|trn|try|ref|use|var|val|let|end|iso|box|in|if|do)\\b" "k")
+  ("(actor|class|struct|primitive|interface|trait|type)((?:\\s)+)" (groups "k" "") (push "typename"))
+  ("(new|fun|be)((?:\\s)+)" (groups "k" "") (push "methodname"))
+  ("(DisposableActor|NullablePointer|AsioEventNotify|UnsignedInteger|RuntimeOptions|DoNotOptimise|FloatingPoint|SignedInteger|ReadElement|ArrayValues|StringBytes|StringRunes|InputNotify|InputStream|AsioEventID|ByteSeqIter|AmbientAuth|Comparable|ArrayPairs|Stringable|OutStream|SourceLoc|ArrayKeys|StdStream|Equatable|AsioEvent|Iterator|Platform|Unsigned|Greater|Compare|Integer|Pointer|ReadSeq|ByteSeq|String|Number|Signed|Float|USize|Stdin|ILong|ISize|HasEq|Array|ULong|Equal|I128|U128|Bool|Less|Real|None|Seq|I64|Any|F32|F64|U64|U32|I32|Int|I16|U16|Env|I8|U8)\\b" "kt")
+  ("_?[A-Z]\\w*" "nc")
+  ("string\\(\\)" "nx")
+  ("(\\d+\\.\\d*|\\.\\d+|\\d+)[eE][+-]?\\d+" "mf")
+  ("0x[0-9a-fA-F]+" "mh")
+  ("\\d+" "mi")
+  ("(true|false)\\b" "k")
+  ("_\\d*" "n")
+  ("_?[a-z][\\w\\'_]*" "n"))
+ ("string"
+  ("\"" "s" (pop 1))
+  ("\\\\\"" "s")
+  ("[^\\\\\"]+" "s"))
+ ("typename"
+  ("(iso|trn|ref|val|box|tag)?((?:\\s)*)(_?[A-Z]\\w*)" (groups "k" "" "nc") (pop 1))))

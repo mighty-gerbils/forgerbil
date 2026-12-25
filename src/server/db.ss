@@ -91,7 +91,8 @@
 (def (in-one?) (and open-transaction? (eq? owner (current-thread))))
 (def (after-commit! work) (if (in-one?) (set! afterwards (cons work afterwards)) (work)))
 
-(def (in-transaction thunk)
+(def (in-transaction thunk) (if (in-one?) (thunk) (own-transaction thunk))) ; within another one: a part of that
+(def (own-transaction thunk)
   (let* ((work [])
          (v (locked
              (lambda ()

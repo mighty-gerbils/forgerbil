@@ -1,10 +1,10 @@
 ;;; api-releases.ss: releases and their files in the API (routers/api/v1/repo/release.go, release_tags.go, release_attachment.go).
-(import :std/io :std/net/uri :std/net/http/server :std/string/misc :std/text/pregexp
+(import :std/io :std/net/uri :std/net/http/server :std/string/misc "../text/patterns"
         "../template/value" "settings" "locale" "helpers" "db" "files" "git" "model" "multipart" "web" "repo" "issues" "issue-write" "code-write" "releases" "archives" "api" "api-objects"
         (only-in "api-read" code ok listed! every-of like empty? home-of) (only-in "api-write" nothing refuse))
 (export #t)
 
-(def (number-of s) (if (pregexp-match "^[0-9]{1,15}$" s) (string->number s) 0))
+(def (number-of s) (if (rx-find "^[0-9]{1,15}$" s) (string->number s) 0))
 (def (writes-releases? c) (can? (call-mode c) (call-repo c) 4 2))
 (def (releases-writer! c) (unless (writes-releases? c) (refuse "user should have a permission to write to a repo")))
 
@@ -38,7 +38,7 @@
   (let (id (publish! (call-user c) (call-repo c) old tag target title note draft? early? no-archives? from-tag?))
     (case id ((target) (stop 404 (string-append "target \"" target "\" not found"))) ((protected) (stop 422 (string-append "release tag name is protected [tag_name: " tag "]"))) ((name) (stop 422 "[tag_name]: this is not a name for a tag, or another is in its way")) (else (release-row (call-repo c) id)))))
 (def (tag-asked given) (let (tag (given "tag_name" "")) (if (or (string=? tag "") (and (ref-name*? tag) (<= (string-length tag) 255))) tag (stop 422 "[tag_name]: this is not a name for a tag"))))
-(def (ref-name*? s) (and (not (string-prefix? "-" s)) (not (pregexp-match "[\\s~^:?*\\[\\\\[:cntrl:]]|\\.\\.|@\\{|//|^/|/$|\\.$|\\.lock$" s))))
+(def (ref-name*? s) (and (not (string-prefix? "-" s)) (not (rx-find "[\\s~^:?*\\[\\\\[:cntrl:]]|\\.\\.|@\\{|//|^/|/$|\\.$|\\.lock$" s))))
 (define-repo-change! "POST" "releases" code 4
   (lambda (c)
     (releases-writer! c)
@@ -99,7 +99,7 @@
             (set! done? twice?) (json 201 (file-json a))))
         (when (and kept (not done?)) (delete-file (file-path (car kept))))))))
 (def (address-name url)                     ; what an address ends in, or its server
-  (let* ((m (pregexp-match "^[^/]*//([^/?#]*)([^?#]*)" url)) (l (filter (lambda (s) (not (string=? s ""))) (string-split (caddr m) #\/)))) (if (null? l) (if (string=? (caddr m) "") (cadr m) "/") (uri-decode (last l)))))
+  (let* ((m (rx-find "^[^/]*//([^/?#]*)([^?#]*)" url)) (l (filter (lambda (s) (not (string=? s ""))) (string-split (caddr m) #\/)))) (if (null? l) (if (string=? (caddr m) "") (cadr m) "/") (uri-decode (last l)))))
 (define-repo-change! "PATCH" "releases/:/assets/:" code 4
   (lambda (c release-id id)
     (releases-writer! c)

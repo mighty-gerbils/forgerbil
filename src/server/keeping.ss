@@ -1,6 +1,6 @@
 ;;; keeping.ss: the tasks done by themselves (services/cron/tasks_*.go) that this server has; the others of Forgejo have nothing to do
 ;;; here (archives and indexes aren't kept, keys are looked up when they are used) or aren't there yet.
-(import :std/string/misc :std/text/pregexp
+(import (only-in "packages" packages-on? clean-packages!) (only-in "lfs" lfs-on? sweep-lfs!) :std/string/misc "../text/patterns"
         "../template/value" "settings" "helpers" "db" "git" "model" "tasks" (only-in "issue-write" id-of now) (only-in "pushes" seconds-of forget-old-branches!) "people-changes" (only-in "orgs" refusal?) (only-in "hook-sender" cleanup!))
 (export #t)
 
@@ -45,4 +45,6 @@
   (lambda ()
     (for-each (lambda (u) (with-catch (lambda (e) (unless (refusal? e) (raise e))) (lambda () (delete-account! u u #f))))
               (rows "SELECT * FROM user WHERE type = 0 AND is_active = 0 AND last_login_unix = 0 AND created_unix > 0 AND created_unix < ? ORDER BY id" (older-than "delete_inactive_accounts" "168h")))))
+(when (lfs-on?) (define-task! "gc_lfs" #f "@every 24h" (lambda () (sweep-lfs! (older-than "gc_lfs" "168h") (- (now) (seconds-of (of-task "gc_lfs" "LAST_UPDATED_MORE_THAN_AGO" "72h") 259200))))))
+(when (packages-on?) (define-task! "cleanup_packages" #t "@midnight" (lambda () (clean-packages! (older-than "cleanup_packages" "24h"))) at-start?: #t))
 (define-task! "delete_old_system_notices" #f "@every 168h" (lambda () (run! "DELETE FROM notice WHERE created_unix < ?" (older-than "delete_old_system_notices" "8760h"))))

@@ -1,0 +1,15 @@
+;; Diff, from Chroma (MIT, Alec Thomas and others)
+(rules "m" #t
+ ("root"
+  (" .*\\n" "")
+  ("\\d+(,\\d+)?(a|c|d)\\d+(,\\d+)?\\n" "gu")
+  ("---\\n" "gs")
+  ("< .*\\n" "gd")
+  ("> .*\\n" "gi")
+  ("\\+.*\\n" "gi")
+  ("-.*\\n" "gd")
+  ("!.*\\n" "gs")
+  ("@.*\\n" "gu")
+  ("([Ii]ndex|diff).*\\n" "gh")
+  ("=.*\\n" "gh")
+  (".*\\n" "")))

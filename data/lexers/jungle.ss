@@ -1,0 +1,31 @@
+;; Jungle, from Chroma (MIT, Alec Thomas and others)
+(rules "m" #f
+ ("instruction"
+  ("[^\\S\\n]+" "")
+  ("=" "o" (push "value"))
+  ("(?=\\S)" "" (push "var"))
+  ("" #f (pop 1)))
+ ("root"
+  ("[^\\S\\n]+" "")
+  ("\\n" "")
+  ("#(\\n|[\\w\\W]*?[^#]\\n)" "c1")
+  ("^(?=\\S)" "" (push "instruction"))
+  ("[\\.;\\[\\]\\(\\)\\$]" "p")
+  ("[a-zA-Z_]\\w*" "n"))
+ ("value"
+  ("[^\\S\\n]+" "")
+  ("\\$\\(" "p" (push "var"))
+  ("[;\\[\\]\\(\\)\\$]" "p")
+  ("#(\\n|[\\w\\W]*?[^#]\\n)" "c1")
+  ("[\\w_\\-\\.\\/\\\\]+" "")
+  ("" #f (pop 1)))
+ ("var"
+  ("[^\\S\\n]+" "")
+  ("\\b(((re)?source|barrel)Path|excludeAnnotations|annotations|lang)\\b" "nb")
+  ("\\bbase\\b" "no")
+  ("\\b(ind|zsm|hrv|ces|dan|dut|eng|fin|fre|deu|gre|hun|ita|nob|po[lr]|rus|sl[ov]|spa|swe|ara|heb|zh[st]|jpn|kor|tha|vie|bul|tur)" "no")
+  ("\\b((semi)?round|rectangle)(-\\d+x\\d+)?\\b" "no")
+  ("[\\.;\\[\\]\\(\\$]" "p")
+  ("\\)" "p" (pop 1))
+  ("[a-zA-Z_]\\w*" "n")
+  ("" #f (pop 1))))

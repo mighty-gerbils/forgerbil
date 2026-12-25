@@ -1,7 +1,7 @@
 ;;; api-orgs.ss: the API's addresses for organisations, their members, teams, labels and who they blocked (routers/api/v1/org).
 ;;; Stricter than Forgejo: whoever may not see an organisation is told everywhere that it isn't there, also of its members and
 ;;; labels; a token for public things stays with public organisations, one for some repositories changes nothing here.
-(import :std/net/http/server :std/string/misc :std/text/pregexp
+(import :std/net/http/server :std/string/misc "../text/patterns"
         "../template/value" "settings" "helpers" "db" "model" "web" "issues" "orgs" "api" "api-objects" "api-read"
         (only-in "issue-sets" colour-of change-label! delete-label!) (only-in "issue-write" insert!) (only-in "issue-forms" blank-text?) (only-in "api-write" nothing colour-asked label-fields))
 (export #t)
@@ -77,9 +77,9 @@
 (def (checked-org! given)                   ; => the visibility's number, or #f when it wasn't sent
   (short! given '("full_name" 100) '("email" 255) '("description" 255) '("website" 255) '("location" 50))
   (let ((site (or (given "website") "")) (email (or (given "email") "")) (seen (given "visibility")))
-    (unless (or (string=? site "") (let (m (pregexp-match "^([a-zA-Z][a-zA-Z0-9+.-]*):[^\\s\"<>]*$" site)) (and m (member (string-downcase (cadr m)) (map string-trim (string-split (setting "service.VALID_SITE_URL_SCHEMES" "http,https") #\,))))))
+    (unless (or (string=? site "") (let (m (rx-find "^([a-zA-Z][a-zA-Z0-9+.-]*):[^\\s\"<>]*$" site)) (and m (member (string-downcase (cadr m)) (map string-trim (string-split (setting "service.VALID_SITE_URL_SCHEMES" "http,https") #\,))))))
       (stop 422 "[website]: Url"))
-    (unless (or (string=? email "") (pregexp-match "^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~][a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]*@[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?$" email)) (stop 422 "[email]: Email"))
+    (unless (or (string=? email "") (rx-find "^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~][a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]*@[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?$" email)) (stop 422 "[email]: Email"))
     (and seen (let (p (assoc seen visibilities)) (if p (cdr p) (stop 422 "[visibility]: In"))))))
 (define-api! "POST" "orgs" needed
   (lambda (c)
@@ -154,7 +154,7 @@
           ((pair? by-name) (map (lambda (n) (cons n mode)) (unique (map unit-named by-name)))) (else #f))))
 (def (least units mode)                     ; the team's own mode, when each unit has its own: the least of them, trackers and wikis elsewhere left out
   (let (l (filter (lambda (n) (> n 0)) (map cdr (filter (lambda (p) (not (memv (car p) '(6 7)))) units)))) (if (null? l) 0 (apply min l))))
-(def (team-name! name) (unless (pregexp-match "^[0-9a-zA-Z_.-]+$" name) (stop 422 "[name]: AlphaDashDot")))
+(def (team-name! name) (unless (rx-find "^[0-9a-zA-Z_.-]+$" name) (stop 422 "[name]: AlphaDashDot")))
 (def (team-asked c needed)                  ; => the fields
   (let (given (body c (append needed team-fields))) (short! given '("name" 255) '("description" 255)) given))
 (define-org! "POST" "/teams"
@@ -217,7 +217,7 @@
     (let (order (assoc (asked c "sort") '(("reversealphabetically" . "name DESC") ("leastissues" . "num_issues") ("mostissues" . "num_issues DESC"))))
       (let-values (((l total) (page-or-all c "label" "org_id = ?" [(row-id org)] (if order (cdr order) "name")))) (paged! c total #f) (ok (map (cut org-label-json <> org) l))))))
 (define-org! "GET" "/labels/:"
-  (lambda (c org id) (signed! c) (ok (org-label-json (or (if (pregexp-match "^-?[0-9]{1,15}$" id) (org-label org id) (row "SELECT * FROM label WHERE org_id = ? AND name = ?" (row-id org) id)) (missing)) org))))
+  (lambda (c org id) (signed! c) (ok (org-label-json (or (if (rx-find "^-?[0-9]{1,15}$" id) (org-label org id) (row "SELECT * FROM label WHERE org_id = ? AND name = ?" (row-id org) id)) (missing)) org))))
 (define-org! "POST" "/labels"
   (lambda (c org)
     (owner! c org)

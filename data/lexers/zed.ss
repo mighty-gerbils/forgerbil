@@ -1,0 +1,16 @@
+;; Zed, from Chroma (MIT, Alec Thomas and others)
+(rules "m" #f
+ ("root"
+  ("\\n" "w")
+  ("\\s+" "w")
+  ("//.*?\\n" "c1")
+  ("/(\\\\\\n)?[*][\\w\\W]*?[*](\\\\\\n)?/" "cm")
+  ("/(\\\\\\n)?[*][\\w\\W]*" "cm")
+  ("(definition)\\b" "kt")
+  ("(relation)\\b" "kn")
+  ("(permission)\\b" "kd")
+  ("[a-zA-Z_]\\w*/" "nn")
+  ("[a-zA-Z_]\\w*" "n")
+  ("#[a-zA-Z_]\\w*" "nv")
+  ("[+%=><|^!?/\\-*&~:]" "o")
+  ("[{}()\\[\\],.;]" "p")))

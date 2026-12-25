@@ -1,6 +1,6 @@
 ;;; helpers.ss: the functions Forgejo's templates call (modules/templates/helper.go). One that isn't here yet raises
 ;;; "not ported" when a page calls it.
-(import :std/error :std/string/misc :std/text/pregexp "../template/value" "../template/render" "settings" "locale" "db")
+(import :std/error :std/string/misc "../text/patterns" "../template/value" "../template/render" "settings" "locale" "db")
 (export describe (rename: functions helper-functions) rfc3339 day-seconds ellipsis unported! define-helper! milliseconds since templates svg html-text path-escape path-escape-segments time-html moment-parts date-of no-time? split-all (struct-out moment) avatar-html current-seconds)
 
 (def (html-text s) (safe-text ((lambda (v) (tr-html v)) s)))
@@ -27,12 +27,12 @@
 (def (icon name)
   (or (hash-get icons name)
       (let* ((path (string-append (assets) "/public/assets/img/svg/" name ".svg"))
-             (s (if (and (pregexp-match "^[A-Za-z0-9_-]+$" name) (file-exists? path)) (normal-icon (read-text path)) "")))
+             (s (if (and (rx-find "^[A-Za-z0-9_-]+$" name) (file-exists? path)) (normal-icon (read-text path)) "")))
         (hash-put! icons name s) s)))
 (def (normal-icon s)
-  (let* ((s (string-trim (pregexp-replace* "<!--.*?-->" (pregexp-replace "<[?]xml.*?>" s "") ""))) (end (string-index s #\>)) (tag (substring s 0 end))
-         (tag (pregexp-replace* "\\s+(width|height)\\s*=\\s*\"[^\"]+\"" (pregexp-replace* "\\s+xmlns\\s*=\\s*\"[^\"]*\"" tag "") ""))
-         (tag (string-append (string-trim (pregexp-replace "\\s+class\\s*=\\s*\"" tag " class=\"")) " width=\"16\" height=\"16\"")))
+  (let* ((s (string-trim (rx-replace* "<!--.*?-->" (rx-replace "<[?]xml.*?>" s "") ""))) (end (string-index s #\>)) (tag (substring s 0 end))
+         (tag (rx-replace* "\\s+(width|height)\\s*=\\s*\"[^\"]+\"" (rx-replace* "\\s+xmlns\\s*=\\s*\"[^\"]*\"" tag "") ""))
+         (tag (string-append (string-trim (rx-replace "\\s+class\\s*=\\s*\"" tag " class=\"")) " width=\"16\" height=\"16\"")))
     (string-append (if (text-at tag " class=\"") tag (string-append tag " class=\"svg\"")) (substring s end (string-length s)))))
 (def (replace-first s from to) (let (i (text-at s from)) (if i (string-append (substring s 0 i) to (substring s (+ i (string-length from)) (string-length s))) s)))
 (def (size-and-class size class others)
@@ -57,7 +57,7 @@
 (defstruct moment (seconds zone) final: #t)
 ;; "2027-03-01" => its first second, or #f: there is no such day
 (def (day-seconds s)
-  (let (m (pregexp-match "^([0-9]{4})-([0-9]{2})-([0-9]{2})$" s))
+  (let (m (rx-find "^([0-9]{4})-([0-9]{2})-([0-9]{2})$" s))
     (and m
          (let* ((n (map string->number (cdr m))) (y (car n)) (month (cadr n)) (d (caddr n)))
            (and (<= 1 month 12) (<= 1 d 31)
@@ -93,7 +93,7 @@
 
 ;; "2026-12-22" (or with a time in it) => seconds since 1970, 0 when it isn't a date
 (def (date-of s)
-  (let (m (pregexp-match "^(\\d{4})-(\\d{2})-(\\d{2})(?:T(\\d{2}):(\\d{2}):(\\d{2})Z)?$" (go-text s)))
+  (let (m (rx-find "^(\\d{4})-(\\d{2})-(\\d{2})(?:T(\\d{2}):(\\d{2}):(\\d{2})Z)?$" (go-text s)))
     (if (not m) 0
       (let* ((n (map (lambda (x) (if x (string->number x) 0)) (cdr m))) (y (car n)) (mo (cadr n)) (d (caddr n)) (y (if (<= mo 2) (- y 1) y)) (era (quotient y 400)) (yoe (- y (* era 400)))
              (doy (+ (quotient (+ (* 153 (+ mo (if (> mo 2) -3 9))) 2) 5) (- d 1))) (days (+ (* era 146097) (* yoe 365) (quotient yoe 4) (- (quotient yoe 100)) doy -719468)))
@@ -139,7 +139,7 @@
       (if (equal? t "(") (let-values (((v rest) (whole (cdr tokens)))) (values v (cdr rest)))
         (values (if (string? t) (string->number t) t) (cdr tokens)))))
   (def (truth p) (lambda (a b) (if (p a b) 1 0)))
-  (def (times t) (level t (list (cons "*" *) (cons "/" (lambda (a b) (if (and (exact-integer? a) (exact-integer? b)) (quotient a b) (if (zero? b) (if (zero? a) +nan.0 +inf.0) (/ (exact->inexact a) b)))))) number))
+  (def (times t) (level t (list (cons "*" (lambda (a b) (if (and (exact? a) (exact? b)) (* a b) (* (exact->inexact a) (exact->inexact b))))) (cons "/" (lambda (a b) (if (and (exact-integer? a) (exact-integer? b)) (quotient a b) (if (zero? b) (if (zero? a) +nan.0 +inf.0) (/ (exact->inexact a) b)))))) number))
   (def (plus t) (level t (list (cons "+" +) (cons "-" -)) times))
   (def (whole tokens) (level tokens (list (cons "==" (truth =)) (cons "<" (truth <)) (cons "<=" (truth <=)) (cons ">" (truth >)) (cons ">=" (truth >=))) plus))
   (let-values (((v _) (whole tokens))) v))
@@ -170,7 +170,7 @@
    ;; the subject shown whole and escaped; no links to issues yet
    ("RenderCommitMessage" (lambda (ctx message . _) (tr-html (first-line message)))) ("RenderCommitMessageLinkSubject" commit-subject) ("RenderCommitBody" commit-body)
    ("IsMultilineCommitMessage" (lambda (m) (> (length (filter (lambda (l) (not (string=? (string-trim l) ""))) (string-split (string-trim m) #\newline))) 1)))
-   ("RenderCodeBlock" (lambda (s) (html (pregexp-replace* "`([^`]+)`" (go-text s) "<code class=\"inline-code-block\">\\1</code>")))) ("RenderEmoji" (lambda (ctx s) (tr-html s)))
+   ("RenderCodeBlock" (lambda (s) (html (rx-replace* "`([^`]+)`" (go-text s) "<code class=\"inline-code-block\">\\1</code>")))) ("RenderEmoji" (lambda (ctx s) (tr-html s)))
    ("SortArrow" (lambda (up down now default?) (cond ((or (string=? up "") (string=? now "")) "") ((string=? now up) (svg "octicon-triangle-up" 16)) ((string=? now down) (svg "octicon-triangle-down" 16)) (else ""))))
    ("TabSizeClass" (lambda (ec name) (let (n (and (object? ec) (field ec 'TabWidth [name]))) (if (and (fixnum? n) (<= 1 n 16)) (string-append "tab-size-" (number->string n)) "tab-size-4"))))))
 (def (meta-description) (setting "ui.meta.DESCRIPTION" "Forgejo is a self-hosted lightweight software forge. Easy to install and low maintenance, it just does the job."))
@@ -178,8 +178,20 @@
 (def (commit-subject ctx message link . _) (html (string-append "<a href=\"" (html-text link) "\" class=\"default-link muted\">" (html-text (first-line message)) "</a>")))
 (def (commit-body ctx message . _) (let (i (string-index message #\newline)) (html (if i (html-text (string-trim (substring message i (string-length message)))) ""))))
 
+(def (js-text s)                          ; Go's JSEscapeString
+  (html (call-with-output-string
+         (lambda (out)
+           (string-for-each
+            (lambda (c)
+              (cond ((memv c '(#\\ #\' #\")) (write-char #\\ out) (write-char c out))
+                    ((or (char<? c #\space) (memv c '(#\< #\> #\& #\=)) (memv (char->integer c) '(127 173 8232 8233 65279)))
+                     (let (h (string-upcase (number->string (char->integer c) 16))) (display "\\u" out) (display (make-string (max 0 (- 4 (string-length h))) #\0) out) (display h out)))
+                    (else (write-char c out))))
+            (go-text s))))))
+(hash-put! functions "JSEscape" js-text)
+(hash-put! functions "MigrationIcon" (lambda (host) (if (equal? (go-text host) "github.com") "octicon-mark-github" "gitea-git")))
 (def unported
-  '("ExecuteTemplate" "DumpVar" "JSEscape" "SanitizeHTML" "SanitizeHTMLStrict" "MigrationIcon" "ActionIcon" "ContrastColor" "Sec2Time" "TimeSince" "TimeSinceUnix" "DateTime"
+  '("ExecuteTemplate" "DumpVar" "SanitizeHTML" "SanitizeHTMLStrict" "ActionIcon" "ContrastColor" "Sec2Time" "TimeSince" "TimeSinceUnix" "DateTime"
     "RenderIssueTitle" "RenderRefIssueTitle" "ReactionToEmoji" "RenderMarkdownToHtml" "RenderLabel" "RenderLabels" "RenderUser" "RenderReviewRequest" "ActionContent2Commits" "CommentMustAsDiff" "MirrorRemoteAddress" "FilenameIsImage"))
 (for-each (lambda (name) (hash-put! functions name (lambda _ (error (string-append name " is not ported yet"))))) unported)
 

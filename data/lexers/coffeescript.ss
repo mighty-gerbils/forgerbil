@@ -1,0 +1,63 @@
+;; CoffeeScript, from Chroma (MIT, Alec Thomas and others)
+(rules "s" #f
+ ("commentsandwhitespace"
+  ("\\s+" "")
+  ("###[^#].*?###" "cm")
+  ("#(?!##[^#]).*?\\n" "c1"))
+ ("dqs"
+  ("\"" "s" (pop 1))
+  ("\\\\.|\\'" "s")
+  ("#\\{" "si" (push "interpoling_string"))
+  ("#" "s")
+  ("" #f (include "strings")))
+ ("interpoling_string"
+  ("\\}" "si" (pop 1))
+  ("" #f (include "root")))
+ ("multilineregex"
+  ("[^/#]+" "sr")
+  ("///([gim]+\\b|\\B)" "sr" (pop 1))
+  ("#\\{" "si" (push "interpoling_string"))
+  ("[/#]" "sr"))
+ ("root"
+  ("" #f (include "commentsandwhitespace"))
+  ("^(?=\\s|/)" "" (push "slashstartsregex"))
+  ("\\+\\+|~|&&|\\band\\b|\\bor\\b|\\bis\\b|\\bisnt\\b|\\bnot\\b|\\?|:|\\|\\||\\\\(?=\\n)|(<<|>>>?|==?(?!>)|!=?|=(?!>)|-(?!>)|[<>+*`%&\\|\\^/])=?" "o" (push "slashstartsregex"))
+  ("(?:\\([^()]*\\))?\\s*[=-]>" "nf" (push "slashstartsregex"))
+  ("[{(\\[;,]" "p" (push "slashstartsregex"))
+  ("[})\\].]" "p")
+  ("(?<![.$])(for|own|in|of|while|until|loop|break|return|continue|switch|when|then|if|unless|else|throw|try|catch|finally|new|delete|typeof|instanceof|super|extends|this|class|by)\\b" "k" (push "slashstartsregex"))
+  ("(?<![.$])(true|false|yes|no|on|off|null|NaN|Infinity|undefined)\\b" "kc")
+  ("(Array|Boolean|Date|Error|Function|Math|netscape|Number|Object|Packages|RegExp|String|sun|decodeURI|decodeURIComponent|encodeURI|encodeURIComponent|eval|isFinite|isNaN|parseFloat|parseInt|document|window)\\b" "nb")
+  ("[$a-zA-Z_][\\w.:$]*\\s*[:=]\\s" "nv" (push "slashstartsregex"))
+  ("@[$a-zA-Z_][\\w.:$]*\\s*[:=]\\s" "vi" (push "slashstartsregex"))
+  ("@" "nx" (push "slashstartsregex"))
+  ("@?[$a-zA-Z_][\\w$]*" "nx")
+  ("[0-9][0-9]*\\.[0-9]+([eE][0-9]+)?[fd]?" "mf")
+  ("0x[0-9a-fA-F]+" "mh")
+  ("[0-9]+" "mi")
+  ("\"\"\"" "s" (push "tdqs"))
+  ("'''" "s" (push "tsqs"))
+  ("\"" "s" (push "dqs"))
+  ("'" "s" (push "sqs")))
+ ("slashstartsregex"
+  ("" #f (include "commentsandwhitespace"))
+  ("///" "sr" (push "#pop" "multilineregex"))
+  ("/(?! )(\\\\.|[^[/\\\\\\n]|\\[(\\\\.|[^\\]\\\\\\n])*])+/([gim]+\\b|\\B)" "sr" (pop 1))
+  ("/" "o")
+  ("" #f (pop 1)))
+ ("sqs"
+  ("'" "s" (pop 1))
+  ("#|\\\\.|\"" "s")
+  ("" #f (include "strings")))
+ ("strings"
+  ("[^#\\\\\\'\"]+" "s"))
+ ("tdqs"
+  ("\"\"\"" "s" (pop 1))
+  ("\\\\.|\\'|\"" "s")
+  ("#\\{" "si" (push "interpoling_string"))
+  ("#" "s")
+  ("" #f (include "strings")))
+ ("tsqs"
+  ("'''" "s" (pop 1))
+  ("#|\\\\.|\\'|\"" "s")
+  ("" #f (include "strings"))))

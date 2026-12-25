@@ -1,6 +1,6 @@
 ;;; sealed.ss: what is encrypted in Forgejo's database (modules/keying), one-time codes (RFC 6238), and signatures of security keys. By OpenSSL.
 (import :std/ffi :std/crypto/hmac :std/encoding/base32 (only-in :std/crypto/random random-bytes) "password")
-(export seal unseal one-time-code signed-by?)
+(export seal unseal one-time-code signed-by? signature-right? der der-number public-key ec rsa)
 (C-ffi-macrology)
 (C-include "<openssl/evp.h>")
 (C-include "<openssl/x509.h>")
@@ -17,7 +17,7 @@ static int fg_chacha (int seal, const unsigned char *key, const unsigned char *n
   EVP_CIPHER_CTX_free (c); ERR_clear_error (); return ok; }
 /* 1: right, 0: wrong, -1: this key can't be used. hash: 0 for Ed25519 */
 static int fg_signed (const unsigned char *der, int der_size, int hash, int pss, const unsigned char *data, int size, const unsigned char *sig, int sig_size)
-{ int r = -1; const unsigned char *p = der; const EVP_MD *md = hash == 256 ? EVP_sha256 () : hash == 384 ? EVP_sha384 () : hash == 512 ? EVP_sha512 () : NULL;
+{ int r = -1; const unsigned char *p = der; const EVP_MD *md = hash == 256 ? EVP_sha256 () : hash == 384 ? EVP_sha384 () : hash == 512 ? EVP_sha512 () : hash == 1 ? EVP_sha1 () : NULL;
   EVP_PKEY *key = d2i_PUBKEY (NULL, &p, der_size); EVP_MD_CTX *c = EVP_MD_CTX_new (); EVP_PKEY_CTX *k = NULL;
   if (key && c && p == der + der_size && EVP_DigestVerifyInit (c, &k, md, NULL, key) == 1
       && (!pss || (EVP_PKEY_CTX_set_rsa_padding (k, RSA_PKCS1_PSS_PADDING) == 1 && EVP_PKEY_CTX_set_rsa_pss_saltlen (k, RSA_PSS_SALTLEN_AUTO) == 1)))
@@ -88,3 +88,5 @@ END-C
                 ((and (eqv? type 3) (<= (car kind) -37) (not (= (length kind) 6))) (let ((n (bytes -1 256 1024)) (e (bytes -2 1 4))) (and n e (public-key rsa (der 48 (der-number n) (der-number e))))))
                 (else #f))))
     (if (not spki) 'bad (case (check-signature spki (u8vector-length spki) (cadr kind) (caddr kind) data (u8vector-length data) sig (u8vector-length sig)) ((1) #t) ((0) #f) (else 'bad)))))
+;; the same for a public key as SubjectPublicKeyInfo; hash: 256, 384, 512, or 0 for Ed25519
+(def (signature-right? spki hash data sig) (= 1 (check-signature spki (u8vector-length spki) hash 0 data (u8vector-length data) sig (u8vector-length sig))))

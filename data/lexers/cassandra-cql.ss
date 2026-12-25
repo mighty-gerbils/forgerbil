@@ -1,0 +1,38 @@
+;; Cassandra CQL, from Chroma (MIT, Alec Thomas and others)
+(rules "i" #f
+ ("dollar-string"
+  ("[^\\$]+" "sh")
+  ("\\$\\$" "sh" (pop 1)))
+ ("multiline-comments"
+  ("/\\*" "cm" (push "multiline-comments"))
+  ("\\*/" "cm" (pop 1))
+  ("[^/*]+" "cm")
+  ("[/*]" "cm"))
+ ("quoted-ident"
+  ("[^\"]+" "s")
+  ("\"\"" "s")
+  ("\"" "s" (pop 1)))
+ ("root"
+  ("\\s+" "w")
+  ("(--|\\/\\/).*\\n?" "c1")
+  ("/\\*" "cm" (push "multiline-comments"))
+  ("(ascii|bigint|blob|boolean|counter|date|decimal|double|float|frozen|inet|int|list|map|set|smallint|text|time|timestamp|timeuuid|tinyint|tuple|uuid|varchar|varint)\\b" "nb")
+  ("(DURABLE_WRITES|LOCAL_QUORUM|MATERIALIZED|COLUMNFAMILY|REPLICATION|NORECURSIVE|NOSUPERUSER|PERMISSIONS|EACH_QUORUM|CONSISTENCY|PERMISSION|CLUSTERING|WRITETIME|SUPERUSER|KEYSPACES|AUTHORIZE|LOCAL_ONE|AGGREGATE|FINALFUNC|PARTITION|FILTERING|UNLOGGED|CONTAINS|DISTINCT|FUNCTION|LANGUAGE|INFINITY|INITCOND|TRUNCATE|KEYSPACE|PASSWORD|REPLACE|OPTIONS|TRIGGER|STORAGE|ENTRIES|RETURNS|COMPACT|PRIMARY|EXISTS|STATIC|PAGING|UPDATE|CUSTOM|VALUES|INSERT|DELETE|MODIFY|CREATE|SELECT|SCHEMA|LOGGED|REVOKE|RENAME|QUORUM|CALLED|STYPE|ORDER|ALTER|BATCH|BEGIN|COUNT|ROLES|APPLY|WHERE|SFUNC|LEVEL|INPUT|LOGIN|INDEX|TABLE|THREE|ALLOW|TOKEN|LIMIT|USING|USERS|GRANT|FROM|KEYS|JSON|USER|INTO|ROLE|TYPE|VIEW|DESC|WITH|DROP|FULL|ASC|TTL|OFF|PER|KEY|USE|ADD|NAN|ONE|ALL|ANY|TWO|AND|NOT|AS|IN|IF|OF|IS|ON|TO|BY|OR)\\b" "k")
+  ("[+*/<>=~!@#%^&|`?-]+" "o")
+  ("(?s)(java|javascript)(\\s+)(AS)(\\s+)('|\\$\\$)(.*?)(\\5)" (named 1 6 "nb" "w" "k" "w" "sh" "sh" "sh"))
+  ("(true|false|null)\\b" "kc")
+  ("0x[0-9a-f]+" "mh")
+  ("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}" "mh")
+  ("\\.[0-9]+(e[+-]?[0-9]+)?" "err")
+  ("-?[0-9]+(\\.[0-9])?(e[+-]?[0-9]+)?" "mf")
+  ("[0-9]+" "mi")
+  ("'" "s1" (push "string"))
+  ("\"" "s" (push "quoted-ident"))
+  ("\\$\\$" "sh" (push "dollar-string"))
+  ("[a-z_]\\w*" "n")
+  (":(['\"]?)[a-z]\\w*\\b\\1" "nv")
+  ("[;:()\\[\\]\\{\\},.]" "p"))
+ ("string"
+  ("[^']+" "s1")
+  ("''" "s1")
+  ("'" "s1" (pop 1))))

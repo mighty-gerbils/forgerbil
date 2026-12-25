@@ -1,8 +1,8 @@
 ;;; settings-pages.ss: /user/settings: somebody's own account (routers/web/user/setting). Every page and form is about who is signed in;
 ;;; a number in a form only finds what is theirs. What happens is in accounts.ss.
-;;; Not here yet, so left out of the pages: renaming, pictures, GPG keys, OAuth2 applications, deleting an account.
-(import :std/error :std/net/http/server :std/string/misc :std/text/pregexp
-        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "page" "accounts" "mail" (only-in "issues" set-field!) (only-in "issue-write" id-of) (only-in "issue-sets" fault)
+;;; Not here yet, so left out of the pages: renaming, pictures, GPG keys, deleting an account.
+(import (only-in "package-rules" rules-page) (only-in "repositories" try-making) :std/error :std/net/http/server :std/string/misc "../text/patterns"
+        "pictures" (only-in "oauth" oauth-on? apps-of app-object grants-of) "people-changes" "../template/value" "settings" "locale" "helpers" "db" (only-in "quota" quota-on?) (only-in "storage-page" storage-overview!) "model" (only-in "gpg-keys" add-gpg-key! verify-gpg-key! delete-gpg-key! gpg-keys-of gpg-key-by) (only-in "signatures" gpg-key-object) "web" "page" "accounts" "mail" (only-in "issues" set-field!) (only-in "issue-write" id-of) (only-in "issue-sets" fault)
         (only-in "issue-forms" go-to json-answer whole yes? longer? sign-in-first) (only-in "orgs" refusal? refusal-words unblock!))
 (export settings-page try-to mail-password-changed! define-page! define-post! define-pages-below! link-to told sent-on told-by-mail! wrong! themes)
 (def (bad text) (make-answer 400 '(("Content-Type" . "text/plain; charset=utf-8") ("X-Content-Type-Options" . "nosniff")) (string->utf8 text)))
@@ -34,8 +34,8 @@
 (def (page-asked rq) (max 1 (whole (query rq "page"))))
 (def (per-page) (max 1 (or (string->number (setting "ui.admin.USER_PAGING_NUM" "50")) 50)))
 
-;; what a page doesn't show when it is in here: "deletion" and GPG keys aren't ported
-(def (features-off u) (new-object 'Features 'Contains (lambda (name) (or (and (member name '("deletion" "manage_gpg_keys")) #t) (feature-off? u name)))))
+;; what a page doesn't show when it is in here: GPG keys aren't ported
+(def (features-off u) (new-object 'Features 'Contains (lambda (name) (feature-off? u name))))
 (def (local? u) (<= (or (hash-ref u 'login_type) 0) 1))
 (def (whole-user u)
   (let ((o (user-object u)) (of (cut hash-ref u <>)))
@@ -63,17 +63,22 @@
                     (long "website" "form.Website" 255 'Err_Website) (long "location" "form.Location" 50 'Err_Location) (long "pronouns" "form.Pronouns" 50 'Err_Pronouns) (long "biography" "form.Biography" 255 'Err_Biography))))
       (cond
        (bad (apply wrong! rq bad) (profile-page rq u))
-       ((not (member name ["" (hash-ref u 'name)])) (told rq base "error" "Changing the name of an account isn't possible on this server yet. Nothing was changed."))
        ((not (memv seen (visibilities))) (wrong! rq "This visibility isn't one of those allowed here." 'Err_Visibility) (profile-page rq u))
+       ((and (not (member name ["" (hash-ref u 'name)])) (not (local? u))) (told rq base "error" (words "form.username_change_not_local_user")))
+       ((and (not (member name ["" (hash-ref u 'name)])) (new-name! u name)) => (cut told rq base "error" <>))
        (else
         (in-transaction
          (lambda () (change-user! u "full_name" (of "full_name") "keep_email_private" (bit f "keep_email_private") "description" (of "biography") "pronouns" (of "pronouns") "website" (of "website") "location" (of "location") "visibility" seen
                       "keep_activity_private" (bit f "keep_activity_private") "keep_pronouns_private" (bit f "keep_pronouns_private"))))
         (told rq base "success" (words "settings.update_profile_success")))))))
+;; => why not, or #f: then the account has the name
+(def (new-name! u name)
+  (if (not (good-name? name)) (string-append (tr-text "form.UserName") (tr-text (if (setting-on? "service.ALLOW_DOTS_IN_USERNAMES" #t) "form.username_error" "form.username_error_no_dots")))
+    (let (why (with-catch (lambda (e) (cond ((refusal? e) (refusal-words e)) (else (raise e)))) (lambda () (try-making (lambda () (rename-account! u name #f) #f) (lambda (kind what) (string-append "Its folder couldn't be moved: " (go-text what)))))))
+      (unless why (log-line "account " (hash-ref u 'name) " is " name " now")) why)))
 (def (bit f name) (if (yes? (form-value f name)) 1 0))
-(def (no-pictures rq . _) "Changing the picture isn't possible on this server yet.")
-(define-post! "avatar" (lambda (rq u f) (told rq base "error" (no-pictures rq))))
-(define-post! "avatar/delete" (lambda (rq u f) (sent-on rq base "error" (no-pictures rq))))
+(define-post! "avatar" (lambda (rq u f) (let (why (picture-form! 'user u (cut form-value f <>))) (if why (told rq base "error" why) (told rq base "success" (words "settings.update_avatar_success"))))))
+(define-post! "avatar/delete" (lambda (rq u f) (drop-picture! 'user u) (go-to base)))
 
 ;;; Password and e-mail addresses
 
@@ -129,6 +134,21 @@
       (cond ((or (not e) (on? (hash-ref e 'is_primary))) (not-found rq))
             (else (in-transaction (lambda () (delete-email! e))) (sent-on rq (link-to "account") "success" (words "settings.email_deletion_success")))))))
 
+;; with the password, and nothing may be theirs any more: repositories, organisations, packages. An administrator can't
+(define-post! "account/delete"
+  (lambda (rq u f)
+    (let ((at (link-to "account")) (name (hash-ref u 'name)))
+      (put! rq 'Title (tr-text "settings"))
+      (cond
+       ((or (feature-off? u "deletion") (not (local? u))) (not-found rq))
+       ((too-many-tries? name) (plain 429 "Too many wrong passwords. Try again in ten minutes.\n"))
+       ((not (right-password? (form-value f "password") u)) (wrong-try! name) (wrong! rq (words "form.enterred_invalid_password")) (account-page rq u))
+       ((on? (hash-ref u 'is_admin)) (told rq at "error" (words "form.admin_cannot_delete_self")))
+       (else
+        (let (why (with-catch (lambda (e) (if (refusal? e) (refusal-words e) (raise e))) (lambda () (delete-account! u u #f) #f)))
+          (if why (told rq at "error" (cond ((assoc why (map (lambda (k) (cons (words (string-append "admin.users." k)) (words (string-append "form." k)))) '("still_own_repo" "still_has_org" "still_own_packages"))) => cdr) (else why)))
+            (begin (end-other-sessions! (id-of u) #f) (forget-me! rq) (log-line "account deleted by its owner: " name) (redirect "/")))))))))
+
 ;;; Appearance
 
 (def usual-themes "forgejo-auto,forgejo-light,forgejo-dark,gitea-auto,gitea-light,gitea-dark,forgejo-auto-deuteranopia-protanopia,forgejo-light-deuteranopia-protanopia,forgejo-dark-deuteranopia-protanopia,forgejo-auto-tritanopia,forgejo-light-tritanopia,forgejo-dark-tritanopia")
@@ -168,7 +188,7 @@
       'HasUsed (used? k) 'HasRecentActivity (lately? k) 'CreatedUnix (hash-ref k 'created_unix) 'UpdatedUnix (hash-ref k 'updated_unix))))
 (def (keys-page rq u)
   (let (l (keys-of u))
-    (put! rq 'PageIsSettingsKeys #t 'DisableSSH (setting-on? "server.DISABLE_SSH" #f) 'AllowPrincipals #f 'Keys (map key-object l) 'ExternalKeys (map kept-elsewhere? l) 'GPGKeys [] 'Principals [] 'TokenToSign (text-to-sign u) 'VerifyingID "" 'VerifyingFingerprint (query rq "verify_ssh"))
+    (put! rq 'PageIsSettingsKeys #t 'DisableSSH (setting-on? "server.DISABLE_SSH" #f) 'AllowPrincipals #f 'Keys (map key-object l) 'ExternalKeys (map kept-elsewhere? l) 'GPGKeys (map gpg-key-object (gpg-keys-of (id-of u))) 'Principals [] 'TokenToSign (text-to-sign u) 'VerifyingID (or (hash-get (rq-data rq) 'VerifyingID) (query rq "verify_gpg")) 'VerifyingFingerprint (query rq "verify_ssh"))
     (page rq 200 "user/settings/keys")))
 (define-page! "keys" (lambda (rq u _) (put! rq 'Title (tr-text "settings.ssh_gpg_keys")) (keys-page rq u)))
 (define-post! "keys"
@@ -186,11 +206,23 @@
           (cond ((not key) (not-found rq))
                 ((verified? u key (of "signature")) (run! "UPDATE public_key SET verified = 1, updated_unix = ? WHERE id = ?" (current-seconds) (id-of key)) (told rq at "success" (words "settings.verify_ssh_key_success" (hash-ref key 'fingerprint))))
                 (else (put! rq 'Fingerprint (hash-ref key 'fingerprint)) (again (words "settings.ssh_invalid_token_signature") 'HasSSHVerifyError 'Err_Signature)))))
+       ((and (member kind '("gpg" "verify_gpg")) (feature-off? u "manage_gpg_keys")) (not-found rq))
+       ((member kind '("gpg" "verify_gpg"))
+        (let* ((new? (string=? kind "gpg")) (error (if new? 'HasGPGError 'HasGPGVerifyError)))
+          (try-to (lambda ()
+                    (let (ids (if new? (map (cut hash-ref <> 'key_id) (add-gpg-key! u content (of "signature"))) [(hash-ref (verify-gpg-key! u (of "key_id") (of "signature")) 'key_id)]))
+                      (log-line "GPG key " (if new? "added: " "verified: ") (hash-ref u 'name)) (told rq at "success" (words (if new? "settings.add_gpg_key_success" "settings.verify_gpg_key_success") (joined ids ", ")))))
+                  (lambda (why)
+                    (when (pair? why) (put! rq 'KeyID (cadr why) 'PaddedKeyID (cadr why)) (unless new? (put! rq 'VerifyingID (cadr why))))
+                    (cond ((string? why) (told rq at "error" (words "form.invalid_gpg_key" why))) ((eq? (car why) 'gone) (not-found rq)) ((eq? (car why) 'used) (again (words "settings.gpg_key_id_used") error 'Err_Content))
+                          (else (again (words (if (eq? (car why) 'no-email) "settings.gpg_no_key_email_found" "settings.gpg_invalid_token_signature")) error (if new? 'Err_Content 'Err_Signature) 'Err_Signature)))))))
        (else (told rq at "warning" "This kind of key isn't known to this server yet."))))))
 (define-post! "keys/delete"
   (lambda (rq u f)
     (let* ((at (link-to "keys")) (kind (let (k (query rq "type")) (if (string=? k "") (form-value f "type") k))) (key (own-key u (whole (form-value f "id")))))
-      (cond ((or (not (string=? kind "ssh")) (feature-off? u "manage_ssh_keys") (not key)) (not-found rq))
+      (cond ((and (string=? kind "gpg") (not (feature-off? u "manage_gpg_keys")))
+             (let (k (gpg-key-by (id-of u) (whole (form-value f "id")))) (when k (delete-gpg-key! k) (log-line "GPG key deleted: " (hash-ref u 'name))) (sent-on rq at "success" (words "settings.gpg_key_deletion_success"))))
+            ((or (not (string=? kind "ssh")) (feature-off? u "manage_ssh_keys") (not key)) (not-found rq))
             ((kept-elsewhere? key) (sent-on rq at "error" (words "settings.ssh_externally_managed")))
             (else (delete-key! key) (log-line "SSH key deleted: " (hash-ref u 'name)) (sent-on rq at "success" (words "settings.ssh_key_deletion_success")))))))
 
@@ -201,7 +233,8 @@
 (def (small-repo r o) (repo-object r o []))
 (define-page! "applications"
   (lambda (rq u _)
-    (put! rq 'Title (tr-text "settings.applications") 'PageIsSettingsApplications #t 'EnableOAuth2 #f
+    (put! rq 'Title (tr-text "settings.applications") 'PageIsSettingsApplications #t 'EnableOAuth2 (oauth-on?) 'IsAdmin (on? (hash-ref u 'is_admin)) 'Applications (map app-object (apps-of (id-of u)))
+      'Grants (map (lambda (g) (new-object 'OAuth2Grant 'ID (id-of g) 'ApplicationID (hash-ref g 'application_id) 'CreatedUnix (hash-ref g 'created_unix) 'Application (new-object 'OAuth2Application 'Name (text (hash-ref g 'app_name))))) (grants-of (id-of u)))
       'TokensWithResources
       (map (lambda (t)
              (let (scope (text (hash-ref t 'scope)))
@@ -286,3 +319,8 @@
       'BlockedUsers (map (lambda (b) (let (x (user-object b)) (set-field! x 'CreatedUnix (hash-ref b 'since)) x)) (rows "SELECT user.*, b.created_unix AS since FROM user JOIN forgejo_blocked_user b ON user.id = b.block_id WHERE b.user_id = ? ORDER BY b.id" (id-of u))))
     (page rq 200 "user/settings/blocked_users")))
 (define-post! "blocked_users/unblock" (lambda (rq u f) (in-transaction (lambda () (unblock! u (whole (form-value f "user_id"))))) (told rq (link-to "blocked_users") "success" (words "settings.user_unblock_success"))))
+
+;;; Rules for old packages
+
+(define-pages-below! "packages" (lambda (rq u rest form) (put! rq 'PageIsSettingsPackages #t) (rules-page rq u base "user/settings/packages" rest form)))
+(define-page! "storage_overview" (lambda (rq u f) (if (quota-on?) (begin (storage-overview! rq (id-of u)) (page rq 200 "user/settings/storage_overview")) (not-found rq))))

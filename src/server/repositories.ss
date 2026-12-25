@@ -2,8 +2,8 @@
 ;;; init.go, generate.go, fork.go, modules/repository/create.go). git's part is made in a folder aside, before the database is asked:
 ;;; a big fork must not hold its lock. Then, in one transaction, the rows are written and the folder takes its place.
 ;;; Callers check who may; the limits, the names and what is there already are looked at here.
-(import :std/string/misc :std/text/pregexp :std/encoding/hex (only-in :std/crypto/random random-bytes) (only-in :std/crypto/digest sha256)
-        "../template/value" "settings" "locale" "helpers" "db" "events" "git" "model" "web" "repo" "glob" "expand" "sealed" "factors" "issues" "issue-write" "issue-sets" (only-in "pulls" branch-commit ref-name?) "pushes" "merges" "code-write" "orgs")
+(import (only-in "lfs" copy-lfs!) :std/string/misc "../text/patterns" :std/encoding/hex (only-in :std/crypto/random random-bytes) (only-in :std/crypto/digest sha256)
+        "../template/value" "settings" "locale" "helpers" "db" (only-in "quota" enough-room!) "events" "git" "model" "web" "repo" "glob" "expand" "sealed" "factors" "issues" "issue-write" "issue-sets" (only-in "pulls" branch-commit ref-name?) "pushes" "merges" "code-write" "orgs")
 (export #t)
 
 ;; why one can't be made. kind: limit exists files reserved pattern chars option hooks forked template; what: the name or number meant
@@ -15,7 +15,7 @@
 ;;; Names and limits
 
 (def (number-setting name default) (let (n (string->number (setting name ""))) (if (exact-integer? n) n default)))
-(def (repo-name? s) (and (pregexp-match "^[A-Za-z0-9_.-]+$" s) #t))
+(def (repo-name? s) (and (rx-find "^[A-Za-z0-9_.-]+$" s) #t))
 (def (check-repo-name! name)
   (let (low (string-downcase name))
     (unless (repo-name? name) (fault! 'chars name)) (when (> (string-length name) 100) (fault! 'chars name))
@@ -115,6 +115,7 @@
   (let ((off (append [6 7] (units-off))) (own (unique (units-named key)))) (filter (lambda (u) (not (memv u off))) (if (null? own) usual own))))
 (def (units-named key) (filter-map (lambda (n) (let (n (string-downcase (string-trim n))) (let (p (find (lambda (p) (string=? (cdr p) n)) unit-names)) (and p (car p))))) (string-split (setting (string-append "repository." key) "") #\,)))
 (def (units-off) (append (units-named "DISABLED_REPO_UNITS") (if (setting-on? "packages.ENABLED" #t) [] [9]) (if (setting-on? "actions.ENABLED" #t) [] [10]))) ; nowhere on this server
+(vector-set! switched-off 0 units-off)
 
 ;; the rows of a new repository, in a transaction (CreateRepositoryByExample). more: 'column value … => its row
 (def (repo-rows! doer owner name units . more)
@@ -158,7 +159,7 @@
                   (in-transaction
                    (lambda ()
                      (let (repo (write))
-                       (run! "UPDATE repository SET size = ?, git_size = ? WHERE id = ?" size size (id-of repo))
+                       (run! "UPDATE repository SET size = ? + coalesce(lfs_size, 0), git_size = ? WHERE id = ?" size size (id-of repo))
                        (feed! doer repo 'code 1 "" 0)
                        (let (folder (path-directory place)) (unless (file-exists? folder) (create-directory folder)))
                        (rename-file aside place) (set! moved? #t)
@@ -169,7 +170,7 @@
 ;;; A new one. given: a procedure, (given "name") => a text, #t or #f: description private template init gitignores license readme labels branch format trust
 
 (def (make-repo! doer owner name given)
-  (check-repo-name! name)
+  (check-repo-name! name) (enough-room! owner "size:repos:all")
   (unless (or (on? (hash-ref doer 'is_admin)) (room-for-repo? owner)) (fault! 'limit (most-repos owner)))
   (let* ((of (lambda (k) (or (given k) ""))) (yes (lambda (k) (and (given k) #t))) (branch (if (string=? (of "branch") "") (usual-branch) (of "branch"))) (format (if (string=? (of "format") "") "sha1" (of "format"))) (private? (or (yes "private") (always-private?)))
          (labels (cond ((string=? (of "labels") "") []) ((member (of "labels") label-sets) (label-set (of "labels"))) (else (fault! 'option (of "labels"))))) (init? (yes "init")))
@@ -200,6 +201,7 @@
 ;;; From a template. given: description private branch, and what to take along: content topics hooks webhooks avatar labels protected
 
 (def (make-from-template! doer owner name template given)
+  (enough-room! owner "size:repos:all")
   (check-repo-name! name)
   (unless (or (on? (hash-ref doer 'is_admin)) (room-for-repo? owner)) (fault! 'limit (most-repos owner)))
   (when (given "hooks") (fault! 'hooks name))
@@ -220,6 +222,7 @@
                       (let* ((repo (repo-rows! doer owner name (first-units "DEFAULT_REPO_UNITS" '(1 2 3 4 5 8 9 10)) 'description (of "description") 'is_private (if private? 1 0) 'is_empty (if start 0 1) 'default_branch (if (or start (not (string=? (of "branch") ""))) branch "")
                                                    'is_fsck_enabled (if (on? (hash-ref template 'is_fsck_enabled)) 1 0) 'template_id (id-of template) 'trust_model (or (hash-ref template 'trust_model) 0) 'object_format_name (if (string=? format "") "sha1" format)))
                              (id (id-of repo)) (from (id-of template)))
+                        (when start (copy-lfs! from id))
                         (when (given "topics") (copy-topics! from id))
                         (when (given "webhooks") (copy-hooks! "repo_id = ?" [from] id #f))
                         (when (given "avatar") (copy-picture! template id))
@@ -247,7 +250,7 @@
               (if (null? patterns) []
                 (append-map*
                  (lambda (l)
-                   (let* ((m (pregexp-match "^([0-7]+) ([a-z]+) ([0-9a-f]+)\t((?:.|\n)*)$" l)) (path (and m (list-ref m 4))))
+                   (let* ((m (rx-find "^([0-7]+) ([a-z]+) ([0-9a-f]+)\t((?:.|\n)*)$" l)) (path (and m (list-ref m 4))))
                      (if (not (and m (string=? (caddr m) "blob") (not (string=? (cadr m) "120000")) (not (string=? path own)) (ormap (lambda (fits?) (fits? path)) patterns))) []
                        (let* ((old (git-bytes directory "cat-file" "blob" (cadddr m))) (new (list->u8vector (map char->integer (string->list (expand (bytes-text old) byte-words))))) (to (clean-file-name (expand path safe-words))))
                          (append (if (equal? to path) [] [(gone path)]) (if to [(file-line aside to (cadr m) new)] []))))))
@@ -258,7 +261,7 @@
   (run! "UPDATE repository SET topics = ? WHERE id = ?" (go-json (map (cut hash-ref <> 'name) (rows "SELECT topic.name FROM topic JOIN repo_topic ON repo_topic.topic_id = topic.id WHERE repo_topic.repo_id = ? ORDER BY topic.name" id))) id))
 (def (copy-picture! template id)            ; pictures are kept by what they are and whose
   (let* ((name (text (hash-ref template 'avatar))) (folder (string-append (data-path) "/repo-avatars/")) (path (string-append folder name)))
-    (when (and (pregexp-match "^[0-9a-f-]+$" name) (file? path))
+    (when (and (rx-find "^[0-9a-f-]+$" name) (file? path))
       (let* ((bytes (read-file-bytes path)) (new (picture-name id bytes)))
         (call-with-output-file (string-append folder new) (lambda (out) (write-subu8vector bytes 0 (u8vector-length bytes) out)))
         (run! "UPDATE repository SET avatar = ? WHERE id = ?" new id)))))
@@ -274,6 +277,7 @@
 (def (fork-of owner repo) (row "SELECT * FROM repository WHERE fork_id = ? AND owner_id = ? LIMIT 1" (id-of repo) (id-of owner)))
 (def (origins repo) (let loop ((r repo) (n 0)) (if (or (not r) (= n 50)) [] (cons r (loop (and (on? (hash-ref r 'is_fork)) (repo-by-id (hash-ref r 'fork_id))) (+ n 1)))))) ; itself, what it is a fork of, and so on
 (def (make-fork! doer owner base name description only-branch)
+  (enough-room! owner "size:repos:all")
   (check-repo-name! name)
   (unless (or (on? (hash-ref doer 'is_admin)) (room-for-fork? owner)) (fault! 'limit (most-repos owner)))
   (let (had (fork-of owner base)) (when had (fault! 'forked (hash-ref had 'name))))
@@ -289,7 +293,7 @@
                       (let (had (fork-of owner base)) (when had (fault! 'forked (hash-ref had 'name))))
                       (let* ((repo (repo-rows! doer owner name (first-units "DEFAULT_FORK_REPO_UNITS" '(1 3)) 'description description 'is_private (if private? 1 0) 'is_empty (if (on? (hash-ref base 'is_empty)) 1 0) 'default_branch branch 'is_fork 1 'fork_id (id-of base) 'object_format_name (text (hash-ref base 'object_format_name)))))
                         (run! "UPDATE repository SET num_forks = num_forks + 1 WHERE id = ?" (id-of base))
-                        (copy-rows! "language_stat" (id-of base) (id-of repo))
+                        (copy-rows! "language_stat" (id-of base) (id-of repo)) (copy-lfs! (id-of base) (id-of repo))
                         repo))))
          (let (repo (branches-known! repo doer))
            (tags-known! repo) (tell! doer base 'fork repo) (if (eqv? (hash-ref owner 'type) 1) (announced! doer repo) repo)))))))

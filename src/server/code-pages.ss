@@ -1,8 +1,8 @@
 ;;; code-pages.ss: what else can be looked at in a repository: its branches (with the buttons there), who wrote a line, a search in its
 ;;; files, finding a file by its name, the graph of commits, what happened lately and who did it, feeds and badges
 ;;; (routers/web/repo/{branch,blame,search,find,treelist,activity,contributors,code_frequency,recent_commits}.go, feed/, badges/).
-(import :std/io :std/net/http/server :std/net/uri :std/string/misc :std/text/pregexp
-        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "protection" "web" "page" "repo" "odd" "issues" "issue-write" "graph" "code-write"
+(import :std/io :std/net/http/server :std/net/uri :std/string/misc "../text/patterns"
+        (only-in "diff" make-budget) "colours" "../template/value" "settings" "locale" "helpers" "db" "git" "model" (only-in "signatures" verification-of-row) "protection" "web" "page" "repo" "odd" "issues" "issue-write" "graph" "code-write"
         (only-in "commits" define-commits-page! named? first-of number-of) (only-in "pulls" user-email) (only-in "merges" with-details move-branch! delete-branch!)
         (only-in "issue-forms" define-form! json-answer go-to whole yes? longer?) (only-in "api" days-to) (only-in "releases" tag-for! release-of-tag) (only-in "release-pages" feed-answer) (only-in "people-pages" feed-item feeds?))
 (export #t)
@@ -24,7 +24,7 @@
 
 (def (apart directory home id) ; => [ahead behind]
   (if (string=? home id) [0 0]
-    (remembered [directory 'apart home id] (lambda () (let (m (pregexp-match "^(\\d+)\\s+(\\d+)" (or (git-text directory "rev-list" "--count" "--left-right" (string-append home "..." id) "--") ""))) (if m [(string->number (caddr m)) (string->number (cadr m))] [-1 -1]))))))
+    (remembered [directory 'apart home id] (lambda () (let (m (rx-find "^(\\d+)\\s+(\\d+)" (or (git-text directory "rev-list" "--count" "--left-right" (string-append home "..." id) "--") ""))) (if m [(string->number (caddr m)) (string->number (cadr m))] [-1 -1]))))))
 (def (branch-object rq repo directory b home pusher?)
   (let* ((of (cut hash-ref b <>)) (name (of 'name)) (deleted? (on? (of 'is_deleted))) (id (text (of 'commit_id))) (default? (string=? name (text (hash-ref repo 'default_branch)))) (d (if (or default? deleted? (not home) (not (branch-commit directory name))) [-1 -1] (apart directory home id)))
          (person (lambda (id) (let (u (and id (> id 0) (user-by-id id))) (if u (user-object u) (void))))) (pr (row "SELECT * FROM pull_request WHERE head_repo_id = ? AND head_branch = ? AND flow = 0 ORDER BY id DESC LIMIT 1" (id-of repo) name)) (base (and pr (repo-by-id (hash-ref pr 'base_repo_id))))
@@ -105,8 +105,8 @@
              (for-each
               (lambda (l)
                 (cond ((string-prefix? "\t" l) (set! lines (cons (substring l 1 (string-length l)) lines)))
-                      ((pregexp-match "^([0-9a-f]{40}|[0-9a-f]{64}) " l) => (lambda (m) (unless (equal? (cadr m) sha) (close!) (set! sha (cadr m)) (set! lines []))))
-                      ((pregexp-match "^previous ([0-9a-f]+) (.*)$" l) => (lambda (m) (hash-put! before sha (cdr m))))))
+                      ((rx-find "^([0-9a-f]{40}|[0-9a-f]{64}) " l) => (lambda (m) (unless (equal? (cadr m) sha) (close!) (set! sha (cadr m)) (set! lines []))))
+                      ((rx-find "^previous ([0-9a-f]+) (.*)$" l) => (lambda (m) (hash-put! before sha (cdr m))))))
               (string-split (text-of out) #\newline))
              (close!)
              (map (lambda (p) (cons (car p) (cons (hash-get before (car p)) (cdr p)))) (reverse parts)))))))
@@ -122,11 +122,12 @@
                 (let* ((ignore (let (i (entry-at directory id [".git-blame-ignore-revs"])) (and i (equal? (entry-type i) "blob") (not (yes? (query rq "bypass-blame-ignore"))) (blob directory i))))
                        (without (and ignore (blamed directory id path ignore))) (parts (or without (blamed directory id path #f) (raise (plain 500 "git could not tell who wrote this.\n")))) (seen (make-hash-table-string)) (marks []) (n 0) (avatars (data-of avatar-utils)))
                   (load-commits! directory (unique (map car parts)))
-                  (let (l (append-map* (lambda (p)
+                  (let* ((lexer "") (budget (make-budget 4)) (l (append-map* (lambda (p)
                                          (let* ((sha (car p)) (before (cadr p)) (c (or (hash-get seen sha) (let* ((c (read-commit directory sha)) (v (cons c (author c)))) (hash-put! seen sha v) v))) (c-row (car c)) (u (cdr c)) (first? #t))
                                            (map (lambda (line)
                                                   (set! n (+ n 1))
-                                                  (let-values (((text found) (mark-odd (string-append line "\n"))))
+                                                  (let*-values (((tokens called) (if (> (budget) 0) (line-tokens path #f (string-append line "\n")) (values [(cons "" (string-append line "\n"))] ""))) ((text found) (tokens->html tokens)))
+                                                    (when (string=? lexer "") (set! lexer called))
                                                     (set! marks (append found marks))
                                                     (let (row (new-object 'BlameRow 'RowNumber n 'Code (html text) 'EscapeStatus (escape-status found)))
                                                       (when first?
@@ -135,8 +136,8 @@
                                                           [(if u (avatars 'Avatar u 18) (avatars 'AvatarByEmail (commit-author-email c-row) (commit-author-name c-row) 18 "tw-mr-2")) link sha (if before (car before) "") (if before (string-append link "/blame/commit/" (car before) "/" (path-escape-segments (cadr before))) "")
                                                            (string-append link "/commit/" sha) (commit-message c-row) (ago (make-moment (commit-author-time c-row) (commit-author-zone c-row)))]))
                                                       row)))
-                                                (cddr p)))) parts))
-                    (put! rq 'NumLinesSet #t 'NumLines n 'UsesIgnoreRevs (and without #t) 'FaultyIgnoreRevsFile (and ignore (not without)) 'BlameRows l 'CommitCnt (length parts) 'LexerName "Text" 'EscapeStatus (escape-status marks)))))
+                                                (cddr p)))) parts)))
+                    (put! rq 'NumLinesSet #t 'NumLines n 'UsesIgnoreRevs (and without #t) 'FaultyIgnoreRevsFile (and ignore (not without)) 'BlameRows l 'CommitCnt (length parts) 'LexerName lexer 'EscapeStatus (escape-status marks)))))
               (page rq 200 "repo/home"))))))))
 (def (data-of object) (lambda (name . args) (field object name args)))
 
@@ -144,7 +145,7 @@
 
 (def grep-files 50)
 (def (grep directory id words mode path)    ; => (file (number text . #f or [from to] in bytes) …) …, or #f: git doesn't understand the pattern or it takes too long
-  (let* ((terms (if (string=? mode "union") (filter (lambda (w) (not (string=? w ""))) (pregexp-split "[ \t\n\r\f\v]+" words)) [words])) (found []) (current #f) (ended? #f))
+  (let* ((terms (if (string=? mode "union") (filter (lambda (w) (not (string=? w ""))) (rx-split "[ \t\n\r\f\v]+" words)) [words])) (found []) (current #f) (ended? #f))
     (def (line! b)
       (let (n (u8vector-length b))
         (cond
@@ -179,9 +180,7 @@
 (def (patterns)
   (let (l (lambda (name before) (filter-map (lambda (p) (let (p (string-trim p)) (and (not (string=? p "")) (string-append before p)))) (string-split (setting name "") #\,))))
     (append (l "indexer.REPO_INDEXER_INCLUDE" ":(glob)") (l "indexer.REPO_INDEXER_EXCLUDE" ":(exclude,glob)"))))
-(def (shown-line code range)
-  (let* ((code (let (n (u8vector-length code)) (if (and (> n 0) (= 13 (u8vector-ref code (- n 1)))) (subu8vector code 0 (- n 1)) code))) (n (u8vector-length code)) (part (lambda (a b) (html-text (text-of (subu8vector code (min a n) (min b n)))))))
-    (html (if range (string-append (part 0 (car range)) "<span class=\"search-highlight\">" (part (car range) (cadr range)) "</span>" (part (cadr range) n)) (part 0 n)))))
+(def (shown-line code) (let (n (u8vector-length code)) (text-of (if (and (> n 0) (= 13 (u8vector-ref code (- n 1)))) (subu8vector code 0 (- n 1)) code))))
 (define-repo-page! "search"
   (lambda (rq repo o mode directory refs home rest)
     (def (search id)
@@ -192,7 +191,7 @@
             (put! rq 'Repo (data rq 'Repository) 'SourcePath (repo-link repo) 'SearchResultLanguages []
               'SearchResults (map (lambda (f)
                                     (let* ((lines (cdr f)) (lines (if (and (pair? lines) (zero? (u8vector-length (cadr (last lines))))) (reverse (cdr (reverse lines))) lines)))
-                                      (new-object 'Result 'RepoID (id-of repo) 'Filename (car f) 'CommitID id 'Language "" 'Color "" 'UpdatedUnix 0 'Lines (map (lambda (x) (new-object 'ResultLine 'Num (car x) 'FormattedContent (shown-line (cadr x) (cddr x)))) lines)))) l)
+                                      (new-object 'Result 'RepoID (id-of repo) 'Filename (car f) 'CommitID id 'Language "" 'Color "" 'UpdatedUnix 0 'Lines (map (lambda (x h) (new-object 'ResultLine 'Num (car x) 'FormattedContent (html h))) lines (search-lines (car f) (map (lambda (x) (cons (shown-line (cadr x)) (cddr x))) lines)))))) l)
               'Page (pagination total size at 5 (joined (filter-map (lambda (p) (and (not (string=? (cdr p) "")) (string-append (car p) "=" (query-escape (cdr p))))) [(cons "q" words) (cons "l" (string-trim (query rq "l"))) (cons "mode" how) (cons "path" path)]) "&")))))
         (page rq 200 "repo/search")))
     (cond ((null? rest) (of-code rq repo o mode directory refs home) (search home)) (else (at-ref rq repo o mode directory refs rest '("branch" "tag") (lambda (type name id names) (if (null? names) (search id) (not-found rq))))))))
@@ -212,7 +211,7 @@
           (json-answer 200
             (remembered [directory 'names id]
               (lambda ()
-                (let* ((all (filter-map (lambda (l) (let (m (pregexp-match "^(\\d+) blob [0-9a-f]+\t(.*)$" l)) (and m (caddr m)))) (split-nul (or (git-text directory "ls-tree" "-r" "-z" "--full-tree" id) ""))))
+                (let* ((all (filter-map (lambda (l) (let (m (rx-find "^(\\d+) blob [0-9a-f]+\t(.*)$" l)) (and m (caddr m)))) (split-nul (or (git-text directory "ls-tree" "-r" "-z" "--full-tree" id) ""))))
                        (vendored (if (> (length all) 20000) (map (lambda (_) #f) all) (map (lambda (n) (eq? 'yes (named? #\v n))) all))))
                   (list-sort natural<? (filter-map (lambda (n v) (and (not v) n)) all vendored)))))))))))
 
@@ -230,7 +229,7 @@
         'Graph (commit-graph directory at size hide? known files
                  (lambda (id)
                    (let* ((c (read-commit directory id)) (email (commit-author-email c)) (u (hash-ref people email 'none)) (u (if (eq? u 'none) (let (u (or (author c) (void))) (hash-put! people email u) u) u)))
-                     ['Commit (known-commit id c) 'User u 'Verification (new-object 'Verification 'Verified #f 'Warning #f 'Reason "gpg.error.not_signed_commit") 'Date (make-moment (commit-author-time c) (commit-author-zone c))])))
+                     ['Commit (known-commit id c repo) 'User u 'Verification (verification-of-row repo c) 'Date (make-moment (commit-author-time c) (commit-author-zone c))])))
         'Page (pagination total size at 5 (joined (append (if flat? ["mode=monochrome"] ["mode=color"]) [(string-append "hide-pr-refs=" (if hide? "true" "false"))] (map (lambda (b) (string-append "branch=" (query-escape b))) (if (null? known) [] asked)) (map (lambda (f) (string-append "file=" (query-escape f))) files)) "&")))
       (page rq 200 (if (yes? (query rq "div-only")) "repo/graph/div" "repo/graph")))))
 
@@ -249,10 +248,10 @@
     (for-each
      (lambda (l)
        (cond ((string=? l "---") (set! n 1)) ((> n 0) (set! n (+ n 1)) (case n ((2) (set! commits (+ commits 1))) ((3) (set! name l)) ((4) (hash-update! people (string-downcase l) (lambda (p) (cons (+ 1 (car p)) (cdr p))) (cons 0 (cons name (string-downcase l)))))
-                               (else (let (m (pregexp-match "^(\\d+|-)\\s+(\\d+|-)\\s+(\\S+)" l)) (when m (set! added (+ added (or (string->number (cadr m)) 0))) (set! removed (+ removed (or (string->number (caddr m)) 0))) (hash-put! files (cadddr m) #t))))))))
+                               (else (let (m (rx-find "^(\\d+|-)\\s+(\\d+|-)\\s+(\\S+)" l)) (when m (set! added (+ added (or (string->number (cadr m)) 0))) (set! removed (+ removed (or (string->number (caddr m)) 0))) (hash-put! files (cadddr m) #t))))))))
      (map string-trim (string-split (or (apply git-text directory (append ["log" "--numstat" "--no-merges" "--pretty=format:---%n%h%n%aN%n%aE%n" "--date=iso" (string-append "--since=" (number->string since) " +0000")] (if branch ["--first-parent" branch] ["--branches=*"]) ["--"])) "") #\newline)))
     (vector commits added removed (hash-length files) (hash-length people) (list-sort (lambda (a b) (> (car a) (car b))) (map cdr (hash->list people))))))
-(def (user-with email) (row "SELECT u.* FROM user u JOIN email_address e ON e.uid = u.id WHERE e.lower_email = ? AND e.is_activated = 1" (string-downcase email)))
+(def (user-with email) (owner-of-address email))
 (def (busiest directory since)              ; ten at most, as the chart wants them
   (let ((known (make-hash-table-eqv)) (l []))
     (for-each
@@ -326,10 +325,10 @@
     (def (line! l)
       (case state
         ((1) (set! name (as-text l)) (set! state 2)) ((2) (set! email (as-text l)) (set! state 3))
-        ((3) (let (m (pregexp-match "^(\\d{4})-(\\d\\d)-(\\d\\d)$" l)) (if m (let (day (days-to (string->number (cadr m)) (string->number (caddr m)) (string->number (cadddr m)))) (set! week (* 86400000 (- day (modulo (+ day 4) 7)))) (set! state 4)) (set! state 0))))
+        ((3) (let (m (rx-find "^(\\d{4})-(\\d\\d)-(\\d\\d)$" l)) (if m (let (day (days-to (string->number (cadr m)) (string->number (caddr m)) (string->number (cadddr m)))) (set! week (* 86400000 (- day (modulo (+ day 4) 7)))) (set! state 4)) (set! state 0))))
         ((4) (cond ((string=? l "---") (set! state 1))
-                   ((pregexp-match "files? changed" l)
-                    (let ((number (lambda (rx) (let (m (pregexp-match rx l)) (if m (string->number (cadr m)) 0)))))
+                   ((rx-find "files? changed" l)
+                    (let ((number (lambda (rx) (let (m (rx-find rx l)) (if m (string->number (cadr m)) 0)))))
                       (let ((added (number "(\\d+) insertion")) (removed (number "(\\d+) deletion"))) (unless (or (string=? name "") (string=? email "")) (let (p (person)) (add! (car p) (cdr p) added removed) (add! "total" ["name" "Total" "login" "" "avatar_link" "" "home_link" ""] added removed))) (set! state 0))))))
         (else (when (string=? l "---") (set! state 1)))))
     (run-git directory ["log" "--shortstat" "--no-merges" "--pretty=format:---%n%aN%n%aE%n%as" id] #f
@@ -360,7 +359,7 @@
   (if (not (feeds?)) (not-found rq)
     (with-repo rq owner-name name
       (lambda (owner repo mode)
-        (let*-values (((me) (rq-user rq)) ((date) (query rq "date")) ((day) (and (pregexp-match "^\\d{4}-\\d{2}-\\d{2}$" date) (day-seconds date)))
+        (let*-values (((me) (rq-user rq)) ((date) (query rq "date")) ((day) (and (rx-find "^\\d{4}-\\d{2}-\\d{2}$" date) (day-seconds date)))
                       ((from given) (values (string-append " FROM action WHERE action.repo_id = ? AND action.user_id = action.act_user_id"
                                               (cond ((and me (on? (hash-ref me 'is_admin))) "") (me " AND (action.act_user_id = ? OR action.act_user_id IN (SELECT id FROM user WHERE keep_activity_private = 0 AND visibility IN (0, 1)))") (else " AND action.act_user_id IN (SELECT id FROM user WHERE keep_activity_private = 0 AND visibility = 0)"))
                                               (if day " AND action.created_unix >= ? AND action.created_unix <= ?" ""))
@@ -373,7 +372,7 @@
 ;;; Badges: only where to find the picture, which another server draws
 
 (def (badge rq label text color)
-  (let* ((e (lambda (s) (path-escape (string-subst s "-" "--")))) (url (pregexp-replace* "\\{\\{\\s*\\.(label|text|color)\\s*\\}\\}" (setting "badges.GENERATOR_URL_TEMPLATE" "https://img.shields.io/badge/{{.label}}-{{.text}}-{{.color}}") "\x1;\\1\x1;"))
+  (let* ((e (lambda (s) (path-escape (string-subst s "-" "--")))) (url (rx-replace* "\\{\\{\\s*\\.(label|text|color)\\s*\\}\\}" (setting "badges.GENERATOR_URL_TEMPLATE" "https://img.shields.io/badge/{{.label}}-{{.text}}-{{.color}}") "\x1;\\1\x1;"))
          (url (string-subst (string-subst (string-subst url "\x1;label\x1;" (e label)) "\x1;text\x1;" (e text)) "\x1;color\x1;" (path-escape color))) (more (list-sort (lambda (a b) (string<? (car a) (car b))) (filter (lambda (p) (not (member (car p) '("branch" "event")))) (rq-query rq)))))
     (redirect (if (null? more) url (string-append url "?" (joined (map (lambda (p) (string-append (query-escape (car p)) "=" (query-escape (or (cdr p) "")))) more) "&"))))))
 (def run-states '#(("unknown" . "lightgrey") ("success" . "brightgreen") ("failure" . "crimson") ("cancelled" . "orange") ("skipped" . "blue") ("waiting" . "lightgrey") ("running" . "gold") ("blocked" . "yellow")))
@@ -397,5 +396,5 @@
 
 (define-repo-page! "cherry-pick"            ; the page itself wants to know the branch
   (lambda (rq repo o mode directory refs home rest)
-    (if (and (pair? rest) (null? (cdr rest)) (pregexp-match "^[a-f0-9]{4,64}$" (car rest)))
+    (if (and (pair? rest) (null? (cdr rest)) (rx-find "^[a-f0-9]{4,64}$" (car rest)))
       (redirect (string-append (repo-link repo) "/_cherrypick/" (car rest) "/" (path-escape-segments (text (hash-ref repo 'default_branch))) (if (string=? (query rq "cherry-pick-type") "revert") "?cherry-pick-type=revert" ""))) (not-found rq))))

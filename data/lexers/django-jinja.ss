@@ -1,0 +1,32 @@
+;; Django/Jinja, from Chroma (MIT, Alec Thomas and others)
+(rules "ms" #f
+ ("block"
+  ("\\s+" "")
+  ("(-?)(%\\})" (groups "" "cp") (pop 1))
+  ("" #f (include "varnames"))
+  ("." "p"))
+ ("root"
+  ("[^{]+" "x")
+  ("\\{\\{" "cp" (push "var"))
+  ("\\{[*#].*?[*#]\\}" "c")
+  ("(\\{%)(-?\\s*)(comment)(\\s*-?)(%\\})(.*?)(\\{%)(-?\\s*)(endcomment)(\\s*-?)(%\\})" (groups "cp" "" "k" "" "cp" "c" "cp" "" "k" "" "cp"))
+  ("(\\{%)(-?\\s*)(raw)(\\s*-?)(%\\})(.*?)(\\{%)(-?\\s*)(endraw)(\\s*-?)(%\\})" (groups "cp" "" "k" "" "cp" "" "cp" "" "k" "" "cp"))
+  ("(\\{%)(-?\\s*)(filter)(\\s+)([a-zA-Z_]\\w*)" (groups "cp" "" "k" "" "nf") (push "block"))
+  ("(\\{%)(-?\\s*)([a-zA-Z_]\\w*)" (groups "cp" "" "k") (push "block"))
+  ("\\{" "x"))
+ ("var"
+  ("\\s+" "")
+  ("(-?)(\\}\\})" (groups "" "cp") (pop 1))
+  ("" #f (include "varnames")))
+ ("varnames"
+  ("(\\|)(\\s*)([a-zA-Z_]\\w*)" (groups "o" "" "nf"))
+  ("(is)(\\s+)(not)?(\\s+)?([a-zA-Z_]\\w*)" (groups "k" "" "k" "" "nf"))
+  ("(_|true|false|none|True|False|None)\\b" "kp")
+  ("(in|as|reversed|recursive|not|and|or|is|if|else|import|with(?:(?:out)?\\s*context)?|scoped|ignore\\s+missing)\\b" "k")
+  ("(loop|block|super|forloop)\\b" "nb")
+  ("[a-zA-Z_][\\w-]*" "nv")
+  ("\\.\\w+" "nv")
+  (":?\"(\\\\\\\\|\\\\\"|[^\"])*\"" "s2")
+  (":?'(\\\\\\\\|\\\\'|[^'])*'" "s1")
+  ("([{}()\\[\\]+\\-*/,:~]|[><=]=?)" "o")
+  ("[0-9](\\.[0-9]*)?(eE[+-][0-9])?[flFLdD]?|0[xX][0-9a-fA-F]+[Ll]?" "m")))

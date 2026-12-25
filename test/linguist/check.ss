@@ -1,0 +1,18 @@
+;;; check.ss <cases made by gen.go>: name, language, five yes or no, what it holds as hex
+(import :std/string/misc :std/encoding/hex "../../src/highlight/linguist")
+(export main)
+(def (main data cases)
+  (let (_ (linguist-file data))
+    (def all 0) (def wrong 0)
+    (call-with-input-file cases
+      (lambda (p)
+        (let loop ()
+          (let (l (read-line p))
+            (unless (eof-object? l)
+              (with ([name lang flags hex] (string-split l #\tab))
+                (let* ((c (list->string (map integer->char (u8vector->list (hex-decode hex))))) (c (with-catch (lambda (e) c) (lambda () (utf8->string (hex-decode hex))))) (t (time->seconds (current-time))) (got (code-language name c)) (f (string-append* (map (lambda (x) (if x "t" "-")) [(vendored? name) (documentation? name) (configuration? name) (dot-file? name) (generated? name c)]))) (took (- (time->seconds (current-time)) t)))
+                  (set! all (+ all 1)) (when (> took 0.3) (displayln "slow " name " " took))
+                  (unless (and (string=? got lang) (string=? f flags)) (set! wrong (+ wrong 1)) (displayln name ": " lang " " flags ", here " got " " f))))
+              (loop))))))
+    (displayln all " files, " wrong " differ")))
+(def (string-append* l) (apply string-append l))

@@ -1,7 +1,7 @@
 ;;; issue-work.ss: what an issue waits for, and the time spent on it: dependencies, stopwatches, times written down by hand
 ;;; (models/issues/{dependency,stopwatch,tracked_time}.go, routers/web/repo/issue_{dependency,timetrack,stopwatch}.go). First the rows:
 ;;; who calls these has checked that somebody may, and is in a transaction. Then the forms.
-(import :std/text/pregexp
+(import "../text/patterns"
         (only-in "locale" tr-text) "../template/value" "settings" "helpers" "db" "model" "web" "issues" "issue-view" "issue-write" "issue-forms")
 (export #t)
 
@@ -53,7 +53,7 @@
 ;;; Forms: /<owner>/<repo>/issues/N/…, also below pulls
 
 (def (back-to repo i) (redirect (link-to-issue repo i)))
-(def (number-in form name) (let (s (go-text (form-value form name))) (if (pregexp-match "^[0-9]{1,15}$" s) (string->number s) 0)))
+(def (number-in form name) (let (s (go-text (form-value form name))) (if (rx-find "^[0-9]{1,15}$" s) (string->number s) 0)))
 (define-action! "dependency"
   (lambda (rq u repo o mode directory i form rest)
     (def (no key) (flash! rq "error" (tr-text (string-append "repo.issues.dependency.add_error_" key))) (back-to repo i))
@@ -87,7 +87,7 @@
       (back-to repo i))
      ((equal? rest '("stopwatch" "cancel")) (cancel-watch! u repo i) (back-to repo i))
      ((and (= (length rest) 2) (string=? (cadr rest) "delete"))
-      (let (t (time-by-id (let (s (car rest)) (if (pregexp-match "^[0-9]{1,15}$" s) (string->number s) 0))))
+      (let (t (time-by-id (let (s (car rest)) (if (rx-find "^[0-9]{1,15}$" s) (string->number s) 0))))
         (cond ((or (not t) (on? (hash-ref t 'deleted)) (not (eqv? (hash-ref t 'issue_id) (id-of i)))) (not-found rq))
               ((not (or (eqv? (hash-ref t 'user_id) (id-of u)) (on? (hash-ref u 'is_admin)))) (plain 403 "not allowed\n"))
               (else (delete-time! repo i t) (flash! rq "success" (tr-text "repo.issues.del_time_history" (seconds->text (hash-ref t 'time)))) (back-to repo i)))))

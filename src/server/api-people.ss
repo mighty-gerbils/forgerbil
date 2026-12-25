@@ -1,7 +1,7 @@
 ;;; api-people.ss: the API's addresses for one's own account and what concerns people: addresses, settings, followers, access tokens,
 ;;; what happened (feeds, the heatmap), GPG keys to read (routers/api/v1/user). Who asks may see an account or not: `user-named`;
 ;;; what of a feed: the repositories of `seen-condition`, which knows the token, and people who don't hide what they do.
-(import :std/string/misc "../template/value" "settings" "locale" "helpers" "db" "model" "web" "api" "api-objects" "accounts" (only-in "activity" kind) (only-in "people-pages" from-follow)
+(import :std/string/misc (only-in "oauth" oauth-on? app-by-id redirects good-redirect? new-app! change-app! new-secret! delete-app!) "../template/value" "settings" "locale" "helpers" "db" "model" (only-in "gpg-keys" add-gpg-key! verify-gpg-key! delete-gpg-key! gpg-key-by) (only-in "signatures" key-emails) "web" "api" "api-objects" "accounts" (only-in "activity" kind) (only-in "people-pages" from-follow)
         (only-in "api-read" ok id-of row-id listed! user-named) (only-in "orgs" refusal? refusal-words organization? member-of? follow! unfollow!) (only-in "api-orgs" enter-org!) (only-in "issue-view" issue-by-id)
         (only-in "settings-pages" themes))
 (export #t)
@@ -79,6 +79,26 @@
       (when (value "SELECT id FROM forgejo_blocked_user WHERE (user_id = ? AND block_id = ?) OR (user_id = ? AND block_id = ?)" b a a b) (stop 403 "user is blocked by the user"))
       (unless (eqv? a b) (in-transaction (lambda () (follow! a b)))) (done))))
 (define-own! "DELETE" "following/:" (lambda (c name) (let (u (user-named c name)) (in-transaction (lambda () (unfollow! (row-id (call-user c)) (row-id u)))) (done))))
+
+;;; Applications
+
+(def (app-json a secret) (vector "id" (row-id a) "name" (text (hash-ref a 'name)) "client_id" (hash-ref a 'client_id) "client_secret" secret "confidential_client" (flag? (hash-ref a 'confidential_client)) "redirect_uris" (redirects a) "created" (time-of (hash-ref a 'created_unix))))
+(def (the-app c id) (let (a (app-by-id (whole-number id))) (if (and (oauth-on?) a (eqv? (hash-ref a 'uid) (row-id (call-user c)))) a (missing))))
+(def (app-given c)
+  (let (given (body c '(("name" text #t) ("confidential_client" yes) ("redirect_uris" texts #t))))
+    (short*! given '("name" 255)) (when (string=? (given "name") "") (stop 422 "[Name]: Required"))
+    (let (uris (given "redirect_uris")) (when (or (null? uris) (> (length uris) 50) (not (andmap good-redirect? uris))) (stop 422 "[RedirectURIs]: Url")) [(given "name") uris (and (given "confidential_client") #t)])))
+(define-own! "GET" "applications/oauth2"
+  (lambda (c)
+    (let-values (((l total) (found-page c "oauth2_application" "oauth2_application.uid = ?" [(row-id (call-user c))] "oauth2_application.id DESC"))) (paged! c total #f) (ok (map (cut app-json <> "") l)))))
+(define-own! "POST" "applications/oauth2"
+  (lambda (c)
+    (unless (oauth-on?) (missing))
+    (let (l (app-given c)) (let-values (((a secret) (in-transaction (lambda () (let (a (apply new-app! (row-id (call-user c)) l)) (values a (new-secret! a))))))) (json 201 (app-json a secret))))))
+(define-own! "GET" "applications/oauth2/:" (lambda (c id) (ok (app-json (the-app c id) ""))))
+(define-own! "PATCH" "applications/oauth2/:"
+  (lambda (c id) (let ((a (the-app c id)) (l (app-given c))) (let-values (((a secret) (in-transaction (lambda () (let (a (apply change-app! a l)) (values a (new-secret! a))))))) (ok (app-json a secret))))))
+(define-own! "DELETE" "applications/oauth2/:" (lambda (c id) (let (a (the-app c id)) (in-transaction (lambda () (delete-app! a))) (done))))
 
 ;;; Access tokens. Only who sends their password makes or deletes one
 
@@ -164,21 +184,39 @@
                                               (if (organization? u) "" " AND action.act_user_id = action.user_id") " AND action.created_unix > ? GROUP BY at ORDER BY at")
                      (row-id u) (append given [(- (current-seconds) 32054400)])))))))))
 
-;;; GPG keys, as Forgejo left them: none can be added here yet
+;;; GPG keys
 
 (def (gpg-json k emails subkeys)
   (let (of (cut hash-ref k <>))
     (vector "id" (of 'id) "primary_key_id" (text (of 'primary_key_id)) "key_id" (text (of 'key_id)) "public_key" (text (of 'content)) "emails" emails "subkeys" subkeys "can_sign" (flag? (of 'can_sign)) "can_encrypt_comms" (flag? (of 'can_encrypt_comms)) "can_encrypt_storage" (flag? (of 'can_encrypt_storage))
       "can_certify" (flag? (of 'can_sign)) "verified" (flag? (of 'verified)) "created_at" (time-of (of 'created_unix)) "expires_at" (time-of (of 'expired_unix)))))
 (def (key-with-parts k)
-  (gpg-json k (map (lambda (e) (vector "email" (hash-ref e 'email) "verified" (flag? (hash-ref e 'is_activated)))) (rows "SELECT * FROM email_address WHERE uid = ? ORDER BY id" (hash-ref k 'owner_id)))
+  (gpg-json k (map (lambda (e) (vector "email" e "verified" #t)) (key-emails k))
     (map (cut gpg-json <> null null) (rows "SELECT * FROM gpg_key WHERE primary_key_id = ? ORDER BY id" (hash-ref k 'key_id)))))
 (def (gpg-keys c u) (let-values (((l total) (found-page c "gpg_key" "gpg_key.owner_id = ? AND gpg_key.primary_key_id = ''" [(row-id u)] "gpg_key.id"))) (paged! c total #f) (ok (map key-with-parts l))))
 (define-own! "GET" "gpg_keys" (lambda (c) (gpg-keys c (call-user c))))
 (define-theirs! "gpg_keys" gpg-keys)
 (define-own! "GET" "gpg_keys/:" (lambda (c id) (ok (key-with-parts (or (row "SELECT * FROM gpg_key WHERE id = ? AND owner_id = ? AND primary_key_id = ''" (whole-number id) (row-id (call-user c))) (missing))))))
-(define-own! "POST" "gpg_keys" (lambda (c) (stop 501 "Forgerbil can't check GPG keys yet.")))
-(define-own! "DELETE" "gpg_keys/:"
-  (lambda (c id)
-    (let (k (or (row "SELECT * FROM gpg_key WHERE id = ? AND owner_id = ? AND primary_key_id = ''" (whole-number id) (row-id (call-user c))) (missing)))
-      (in-transaction (lambda () (run! "DELETE FROM gpg_key WHERE primary_key_id = ? AND owner_id = ?" (hash-ref k 'key_id) (hash-ref k 'owner_id)) (run! "DELETE FROM gpg_key WHERE id = ?" (row-id k)))) (done))))
+(def (gpg-refusal u why)
+  (let (token (string-append "for the token: " (text-to-sign u)))
+    (if (string? why) (stop 422 why)
+      (case (car why)
+        ((used) (stop 422 "A key with the same id already exists")) ((gone) (missing))
+        ((no-email) (stop 404 (string-append "None of the emails attached to the GPG key could be found. It may still be added if you provide a valid signature " token)))
+        (else (stop 422 (string-append "The provided GPG key, signature and token do not match or token is out of date. Provide a valid signature " token)))))))
+(def (its-gpg-keys! c) (when (feature-off? (call-user c) "manage_gpg_keys") (missing)))
+(define-own! "GET" "gpg_key_token" (lambda (c) (make-answer 200 '(("Content-Type" . "text/plain;charset=utf-8") ("Cache-Control" . "max-age=0, private, must-revalidate") ("X-Content-Type-Options" . "nosniff")) (string->utf8 (text-to-sign (call-user c))))))
+(define-own! "POST" "gpg_keys"
+  (lambda (c)
+    (its-gpg-keys! c)
+    (let* ((given (body c '(("armored_public_key" text) ("armored_signature" text)))) (key (given "armored_public_key" "")))
+      (when (string=? key "") (stop 422 "[ArmoredKey]: Required"))
+      (json 201 (key-with-parts (car (try-refused (lambda () (add-gpg-key! (call-user c) key (given "armored_signature" ""))) (cut gpg-refusal (call-user c) <>))))))))
+(define-own! "POST" "gpg_key_verify"
+  (lambda (c)
+    (its-gpg-keys! c)
+    (let* ((given (body c '(("key_id" text) ("armored_signature" text)))) (id (given "key_id" "")) (signature (given "armored_signature" "")))
+      (when (or (string=? id "") (string=? signature "")) (stop 422 (if (string=? id "") "[KeyID]: Required" "[Signature]: Required")))
+      (ok (key-with-parts (try-refused (lambda () (verify-gpg-key! (call-user c) id signature)) (cut gpg-refusal (call-user c) <>)))))))
+(def (try-refused f say) (let (x (with-catch (lambda (e) (if (refusal? e) e (raise e))) f)) (if (refusal? x) (say (refusal-words x)) x)))
+(define-own! "DELETE" "gpg_keys/:" (lambda (c id) (its-gpg-keys! c) (let (k (gpg-key-by (row-id (call-user c)) (whole-number id))) (when k (delete-gpg-key! k)) (done))))

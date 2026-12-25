@@ -2,21 +2,21 @@
 ;;; modules/hostmatcher). A SECURITY BOUNDARY: anybody who has a repository can have this server ask any address. So a name is looked up
 ;;; first, every address it has is held against webhook.ALLOWED_HOST_LIST (only the public internet unless app.ini says otherwise), the
 ;;; connection goes to exactly the address that was looked at, and each redirect is looked at in the same way.
-(import :std/error :std/io :std/string/misc :std/text/pregexp :std/net/http/client (only-in :std/net/http/client/request http-connect) :std/net/url :std/net/uri :std/net/address :std/net/ssl
+(import :std/error :std/io :std/string/misc "../text/patterns" :std/net/http/client (only-in :std/net/http/client/request http-connect) :std/net/url :std/net/uri :std/net/address :std/net/ssl
         :std/crypto/hmac (only-in :std/crypto/digest sha256) :std/encoding/hex :std/encoding/base64
         "../template/value" "settings" "helpers" "db" "git" "model" "glob" (only-in "web" log-line) (only-in "issue-write" id-of now) (only-in "pushes" seconds-of) "webhooks" "hook-formats")
-(export cleanup! start-sending! allowed-address? address-bytes request-for web-address? parts-of)
+(export cleanup! start-sending! allowed-address? address-bytes addresses-of request-for web-address? parts-of)
 
 ;;; Which addresses
 
 (def (address-bytes s)                      ; "127.0.0.1" or "::1" => 4 or 16 bytes, #f when it isn't one. ::ffff:a.b.c.d is a.b.c.d
-  (cond ((pregexp-match "^([0-9]{1,3})\\.([0-9]{1,3})\\.([0-9]{1,3})\\.([0-9]{1,3})$" s) => (lambda (m) (let (l (map string->number (cdr m))) (and (andmap (cut < <> 256) l) (list->u8vector l)))))
-        ((and (string-index s #\:) (pregexp-match "^[0-9A-Fa-f:.]+$" s)) (let (b (six-bytes s)) (if (and b (within? b '#u8(0 0 0 0 0 0 0 0 0 0 255 255) 96)) (subu8vector b 12 16) b)))
+  (cond ((rx-find "^([0-9]{1,3})\\.([0-9]{1,3})\\.([0-9]{1,3})\\.([0-9]{1,3})$" s) => (lambda (m) (let (l (map string->number (cdr m))) (and (andmap (cut < <> 256) l) (list->u8vector l)))))
+        ((and (string-index s #\:) (rx-find "^[0-9A-Fa-f:.]+$" s)) (let (b (six-bytes s)) (if (and b (within? b '#u8(0 0 0 0 0 0 0 0 0 0 255 255) 96)) (subu8vector b 12 16) b)))
         (else #f)))
 (def (six-bytes s)
-  (let* ((four (pregexp-match "^(.*:)([0-9.]+\\.[0-9.]+)$" s)) (tail (and four (address-bytes (caddr four)))) (hex (lambda (a b) (string-append (number->string (+ (* 256 a) b) 16))))
+  (let* ((four (rx-find "^(.*:)([0-9.]+\\.[0-9.]+)$" s)) (tail (and four (address-bytes (caddr four)))) (hex (lambda (a b) (string-append (number->string (+ (* 256 a) b) 16))))
          (s (if tail (string-append (cadr four) (hex (u8vector-ref tail 0) (u8vector-ref tail 1)) ":" (hex (u8vector-ref tail 2) (u8vector-ref tail 3))) s)) (gap (text-at* s "::"))
-         (groups (lambda (s) (if (string=? s "") [] (map (lambda (g) (and (pregexp-match "^[0-9A-Fa-f]{1,4}$" g) (string->number g 16))) (string-split s #\:)))))
+         (groups (lambda (s) (if (string=? s "") [] (map (lambda (g) (and (rx-find "^[0-9A-Fa-f]{1,4}$" g) (string->number g 16))) (string-split s #\:)))))
          (before (groups (if gap (substring s 0 gap) s))) (after (if gap (groups (substring s (+ gap 2) (string-length s))) [])) (n (+ (length before) (length after))))
     (and (andmap identity (append before after)) (if gap (< n 8) (= n 8))
          (list->u8vector (apply append (map (lambda (g) [(quotient g 256) (remainder g 256)]) (append before (make-list (- 8 n) 0) after)))))))
@@ -46,13 +46,13 @@
     (and b
          (ormap (lambda (s)
                   (cond ((string=? s "external") (external? b)) ((string=? s "private") (in-one-of? b private)) ((string=? s "loopback") (in-one-of? b loopback)) ((string=? s "*") #t)
-                        ((pregexp-match "^([0-9a-f.:]+)/([0-9]{1,3})$" s) => (lambda (m) (let (net (address-bytes* (cadr m))) (and net (in-one-of? b (list (cons net (string->number (caddr m)))))))))
+                        ((rx-find "^([0-9a-f.:]+)/([0-9]{1,3})$" s) => (lambda (m) (let (net (address-bytes* (cadr m))) (and net (in-one-of? b (list (cons net (string->number (caddr m)))))))))
                         (else (let (m (glob s)) (and m (or (m host) (m address)))))))
                 l)
          #t)))
 (def (addresses-of host)                    ; in a program of its own: here it would stop the whole server while nobody answers
   (cond ((address-bytes host) [host])
-        ((pregexp-match "^[A-Za-z0-9_]([A-Za-z0-9_.-]*[A-Za-z0-9_.])?$" host)
+        ((rx-find "^[A-Za-z0-9_]([A-Za-z0-9_.-]*[A-Za-z0-9_.])?$" host)
          (let* ((port (open-process [path: "getent" arguments: ["ahosts" host] stderr-redirection: #f stdin-redirection: #f])) (out (read-line port #f)))
            (close-port port)
            (let loop ((l (string-split (if (string? out) out "") #\newline)) (found []))
@@ -65,15 +65,15 @@
 (def (seconds-to-wait) (let (n (string->number (setting "webhook.DELIVER_TIMEOUT" "5"))) (if (and (real? n) (> n 0)) (min n 300) 5)))
 (def (tls-context) (if (setting-on? "webhook.SKIP_TLS_VERIFY" #f) (insecure-client-ssl-context) (default-client-ssl-context)))
 (def (parts-of url)                         ; => host port, or #f
-  (let (m (pregexp-match "^([Hh][Tt][Tt][Pp][Ss]?)://(?:[^/?#@]*@)?(\\[[0-9A-Fa-f:.]+\\]|[^/?#:@\\[\\]]+)(?::([0-9]{0,5}))?(?:[/?#].*)?$" url))
-    (and m (not (or (pregexp-match "[\\s[:cntrl:]]" url) (string-index url #\\)))
+  (let (m (rx-find "^([Hh][Tt][Tt][Pp][Ss]?)://(?:[^/?#@]*@)?(\\[[0-9A-Fa-f:.]+\\]|[^/?#:@\\[\\]]+)(?::([0-9]{0,5}))?(?:[/?#].*)?$" url))
+    (and m (not (or (rx-find "[\\s[:cntrl:]]" url) (string-index url #\\)))
          (let* ((host (caddr m)) (host (if (string-prefix? "[" host) (substring host 1 (- (string-length host) 1)) host)) (port (or (and (cadddr m) (string->number (cadddr m))) (if (string-ci=? (cadr m) "https") 443 80))))
            (and (<= 1 port 65535) (cons host port))))))
 
 (def (web-address? s) (and (parts-of s) #t))
 ;; "http://name:password@host/" => the address without them, and the header that says the same; it wins over none, not over one of the hook
 (def (without-person url)
-  (let (m (pregexp-match "^([A-Za-z]+://)([^/?#@]*)@(.*)$" url))
+  (let (m (rx-find "^([A-Za-z]+://)([^/?#@]*)@(.*)$" url))
     (if m (values (string-append (cadr m) (cadddr m)) (list (cons "Authorization" (string-append "Basic " (base64-encode (string->utf8 (with-catch (lambda (_) (caddr m)) (lambda () (uri-decode (caddr m)))))))))) (values url []))))
 
 ;; one question to one address; keep!: gets the connection, to close it when time is up. => status, headers, bytes
@@ -110,9 +110,9 @@
                  (if again? (loop there method headers body (- left 1)) (loop there (if (string=? method "HEAD") method "GET") (without headers "content-type") #f (- left 1))))))))))
 (def (map* f s) (f s))
 (def (further url to)
-  (let ((m (pregexp-match "^([A-Za-z]+:)(//[^/?#]*)([^?#]*)" url)) (to (car (string-split (string-append to "#") #\#))))
-    (cond ((pregexp-match "^[A-Za-z][A-Za-z0-9+.-]*:" to) to) ((string-prefix? "//" to) (string-append (cadr m) to)) ((string-prefix? "/" to) (string-append (cadr m) (caddr m) to))
-          ((string-prefix? "?" to) (string-append (cadr m) (caddr m) (cadddr m) to)) (else (string-append (cadr m) (caddr m) (let (p (pregexp-match "^.*/" (cadddr m))) (if p (car p) "/")) to)))))
+  (let ((m (rx-find "^([A-Za-z]+:)(//[^/?#]*)([^?#]*)" url)) (to (car (string-split (string-append to "#") #\#))))
+    (cond ((rx-find "^[A-Za-z][A-Za-z0-9+.-]*:" to) to) ((string-prefix? "//" to) (string-append (cadr m) to)) ((string-prefix? "/" to) (string-append (cadr m) (caddr m) to))
+          ((string-prefix? "?" to) (string-append (cadr m) (caddr m) (cadddr m) to)) (else (string-append (cadr m) (caddr m) (let (p (rx-find "^.*/" (cadddr m))) (if p (car p) "/")) to)))))
 
 ;;; What a hook is sent: (url method headers bytes what-is-written-down)
 
@@ -137,7 +137,7 @@
              (cond ((string=? type "matrix") [(string-append url "/" (nameless (base64-encode (sha256 (string->utf8 payload))))) "PUT" [json] bytes s])
                    (else [url (if (string=? method "") "POST" method) (cons json (if (string=? type "packagist") [] (our-headers h t kind bytes))) bytes s])))))
      (else (error "webhooks of this type aren't sent by this server yet" type)))))
-(def (nameless s) (pregexp-replace* "=" (pregexp-replace* "/" (pregexp-replace* "\\+" s "-") "_") "")) ; base64 for addresses
+(def (nameless s) (rx-replace* "=" (rx-replace* "/" (rx-replace* "\\+" s "-") "_") "")) ; base64 for addresses
 (def (with-field url field)                 ; the query as Go writes it again: by name
   (let* ((parts (string-split (string-append (car (string-split (string-append url "#") #\#)) "?") #\?)) (fields (if (null? (cdr parts)) [] (filter (lambda (s) (not (or (string=? s "") (string-prefix? "payload=" s)))) (string-split (cadr parts) #\&))))
          (name (lambda (s) (car (string-split (string-append s "=") #\=)))))
@@ -162,7 +162,7 @@
            (lambda ()
              (let* ((r (request-for h t)) (header (or (header-of h) (error "the header Authorization was sealed with another SECRET_KEY"))) (headers (caddr r)) (some? (not (string=? header ""))))
                (set! asked (vector "url" (car r) "http_method" (cadr r) "headers" (table-of (append headers (if some? (list (cons "Authorization" (redacted header))) []))) "body" (list-ref r 4)))
-               (when (pregexp-match "[[:cntrl:]]" header) (error "the header Authorization can't be sent"))
+               (when (rx-find "[[:cntrl:]]" header) (error "the header Authorization can't be sent"))
                (when (and (on? (hash-ref h 'is_active)) (not (webhooks-off?)))
                  (let-values (((status headers body) (in-time (cut ask <> (car r) (cadr r) (append headers (if some? (list (cons "Authorization" header)) [])) (cadddr r)))))
                    (set! fine? (<= 200 status 299)) (set! answered (vector "status" status "headers" (table-of (map (lambda (p) (cons (proper-name (car p)) (cdr p))) headers)) "body" body)))))))

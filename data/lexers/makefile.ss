@@ -1,0 +1,32 @@
+;; Makefile, from Chroma (MIT, Alec Thomas and others)
+(rules "m" #t
+ ("block-header"
+  ("[,|]" "p")
+  ("#.*?\\n" "c" (pop 1))
+  ("\\\\\\n" "")
+  ("\\$\\(" "k" (push "expansion"))
+  ("[a-zA-Z_]+" "n")
+  ("\\n" "" (pop 1))
+  ("." ""))
+ ("expansion"
+  ("[^$a-zA-Z_()]+" "")
+  ("[a-zA-Z_]+" "nv")
+  ("\\$" "k")
+  ("\\(" "k" (push))
+  ("\\)" "k" (pop 1)))
+ ("export"
+  ("[\\w${}-]+" "nv")
+  ("\\n" "" (pop 1))
+  ("\\s+" ""))
+ ("root"
+  ("^(?:[\\t ]+.*\\n|\\n)+" (using "Bash"))
+  ("\\$[<@$+%?|*]" "k")
+  ("\\s+" "")
+  ("#.*?\\n" "c")
+  ("(export)(\\s+)(?=[\\w${}\\t -]+\\n)" (groups "k" "") (push "export"))
+  ("export\\s+" "k")
+  ("([\\w${}().-]+)(\\s*)([!?:+]?=)([ \\t]*)((?:.*\\\\\\n)+|.*\\n)" (groups "nv" "" "o" "" (using "Bash")))
+  ("(?s)\"(\\\\\\\\|\\\\.|[^\"\\\\])*\"" "s2")
+  ("(?s)'(\\\\\\\\|\\\\.|[^'\\\\])*'" "s1")
+  ("([^\\n:]+)(:+)([ \\t]*)" (groups "nf" "o" "") (push "block-header"))
+  ("\\$\\(" "k" (push "expansion"))))

@@ -1,0 +1,33 @@
+;; Twig, from Chroma (MIT, Alec Thomas and others)
+(rules "ms" #f
+ ("root"
+  ("[^{]+" "x")
+  ("\\{\\{" "cp" (push "var"))
+  ("\\{\\#.*?\\#\\}" "c")
+  ("(\\{%)(-?\\s*)(raw)(\\s*-?)(%\\})(.*?)(\\{%)(-?\\s*)(endraw)(\\s*-?)(%\\})" (groups "cp" "" "k" "" "cp" "x" "cp" "" "k" "" "cp"))
+  ("(\\{%)(-?\\s*)(verbatim)(\\s*-?)(%\\})(.*?)(\\{%)(-?\\s*)(endverbatim)(\\s*-?)(%\\})" (groups "cp" "" "k" "" "cp" "x" "cp" "" "k" "" "cp"))
+  ("(\\{%)(-?\\s*)(filter)(\\s+)((?:[\\\\_a-z]|[^\\x00-\\x7f])(?:[\\\\\\w-]|[^\\x00-\\x7f])*)" (groups "cp" "" "k" "" "nf") (push "tag"))
+  ("(\\{%)(-?\\s*)([a-zA-Z_]\\w*)" (groups "cp" "" "k") (push "tag"))
+  ("\\{" "x"))
+ ("tag"
+  ("\\s+" "")
+  ("(-?)(%\\})" (groups "" "cp") (pop 1))
+  ("" #f (include "varnames"))
+  ("." "p"))
+ ("var"
+  ("\\s+" "")
+  ("(-?)(\\}\\})" (groups "" "cp") (pop 1))
+  ("" #f (include "varnames")))
+ ("varnames"
+  ("(\\|)(\\s*)((?:[\\\\_a-z]|[^\\x00-\\x7f])(?:[\\\\\\w-]|[^\\x00-\\x7f])*)" (groups "o" "" "nf"))
+  ("(is)(\\s+)(not)?(\\s*)((?:[\\\\_a-z]|[^\\x00-\\x7f])(?:[\\\\\\w-]|[^\\x00-\\x7f])*)" (groups "k" "" "k" "" "nf"))
+  ("(?i)(true|false|none|null)\\b" "kp")
+  ("(in|not|and|b-and|or|b-or|b-xor|isif|elseif|else|importconstant|defined|divisibleby|empty|even|iterable|odd|sameasmatches|starts\\s+with|ends\\s+with)\\b" "k")
+  ("(loop|block|parent)\\b" "nb")
+  ("(?:[\\\\_a-z]|[^\\x00-\\x7f])(?:[\\\\\\w-]|[^\\x00-\\x7f])*" "nv")
+  ("\\.(?:[\\\\_a-z]|[^\\x00-\\x7f])(?:[\\\\\\w-]|[^\\x00-\\x7f])*" "nv")
+  ("\\.[0-9]+" "m")
+  (":?\"(\\\\\\\\|\\\\\"|[^\"])*\"" "s2")
+  (":?'(\\\\\\\\|\\\\'|[^'])*'" "s1")
+  ("([{}()\\[\\]+\\-*/,:~%]|\\.\\.|\\?|:|\\*\\*|\\/\\/|!=|[><=]=?)" "o")
+  ("[0-9](\\.[0-9]*)?(eE[+-][0-9])?[flFLdD]?|0[xX][0-9a-fA-F]+[Ll]?" "m")))

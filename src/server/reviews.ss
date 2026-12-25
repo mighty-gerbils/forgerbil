@@ -1,7 +1,7 @@
 ;;; reviews.ss: what people say about a pull request: reviews, remarks on its lines, who is asked for one, which files
 ;;; someone has seen (routers/web/repo/pull_review.go, services/pull/review.go, models/issues/review.go).
 ;;; git is asked before a transaction begins.
-(import :std/net/http/server :std/string/misc :std/text/pregexp
+(import :std/net/http/server :std/string/misc "../text/patterns"
         "../template/value" "settings" "locale" "helpers" "db" "files" "events" "git" "model" "protection" "web" "repo" "markup" "commits" "issues" "issue-view" "issue-write" "issue-forms" "pulls")
 (export pending-review last-review submit! keep-pending! known-id stale-for? pointed-at add-remark! tell-of-remark! may-ask? may-be-asked? ask! ask-no-more! official?)
 
@@ -71,12 +71,12 @@
 ;; the last commit from one to another that still had line n, and its number there
 (def (last-seen directory from path n to)
   (if (string=? from to) (cons to n) (blame-line (git-text directory "blame" "--reverse" (string-append from ".." to) "-L" (string-append (number->string n) "," (number->string n)) "-p" "--" path))))
-(def (blame-line s) (let (m (and s (pregexp-match "^([0-9a-f]{40,64}) ([0-9]+) " s))) (and m (cons (cadr m) (string->number (caddr m))))))
+(def (blame-line s) (let (m (and s (rx-find "^([0-9a-f]{40,64}) ([0-9]+) " s))) (and m (cons (cadr m) (string->number (caddr m))))))
 
 ;; of a file's diff, the hunk with the line, and of that no more than so many lines before it (CutDiffAroundLine)
 (def (cut-around lines line old? most)
   (let loop ((l lines) (head []) (hunk []) (this 0) (other 0) (in? #f)) ; head and hunk: the last first
-    (let* ((s (and (pair? l) (car l))) (m (and s (string-prefix? "@@" s) (pregexp-match "^@@ -([0-9]+)(?:,([0-9]+))? \\+([0-9]+)(?:,([0-9]+))? @@" s))))
+    (let* ((s (and (pair? l) (car l))) (m (and s (string-prefix? "@@" s) (rx-find "^@@ -([0-9]+)(?:,([0-9]+))? \\+([0-9]+)(?:,([0-9]+))? @@" s))))
       (cond
        ((or (not s) (and in? (pair? hunk) (> this line)) (and m (pair? hunk))) (cut-hunk (reverse head) (reverse hunk) this other old? most))
        (m (let* ((n (lambda (at otherwise) (let (x (list-ref m at)) (if x (string->number x) otherwise)))) (begin (if old? (n 1 0) (n 3 0))) (end (+ begin (if old? (n 2 0) (n 4 0)))))
@@ -118,7 +118,7 @@
      ((and (> reply 0) (not answered)) (not-found rq)) ((kept-out u repo mode i) => values)
      (else
       (let* ((known? (and (> reply 0) (not pending?) (value "SELECT id FROM comment WHERE issue_id = ? AND tree_path = ? AND line = ? AND type = 21 LIMIT 1" (id-of i) path line))) (review (if known? answered (pending-review u i))) (latest (known-id directory (of "latest_commit_id"))))
-        (let-values (((commit at patch invalidated?) (pointed-at directory i pr review path line extra (known-id directory (of "before_commit_id")) latest)))
+        (let-values (((commit at patch invalidated?) (pointed-at directory i pr review path line extra (known-id directory (let (before (of "before_commit_id")) (if (string=? before "") (text (hash-ref pr 'merge_base)) before))) latest)))
           (if (not commit) (plain 400 "No such line.\n")
             (let (id (in-transaction
                       (lambda ()
@@ -206,7 +206,7 @@
   #f)
 (define-long-action! "commits"
   (lambda (rq u repo o mode directory i form rest)
-    (if (and (= (length rest) 3) (pregexp-match "^[a-f0-9]{4,64}$" (car rest)) (equal? (cdr rest) '("reviews" "submit"))) (submit-form rq u repo mode directory i form) (not-found rq)))
+    (if (and (= (length rest) 3) (rx-find "^[a-f0-9]{4,64}$" (car rest)) (equal? (cdr rest) '("reviews" "submit"))) (submit-form rq u repo mode directory i form) (not-found rq)))
   #f)
 
 ;; {"files": {name: seen?, …}, "headCommitSHA": id}

@@ -1,0 +1,45 @@
+;; DTD, from Chroma (MIT, Alec Thomas and others)
+(rules "ms" #f
+ ("attlist"
+  ("" #f (include "common"))
+  ("CDATA|IDREFS|IDREF|ID|NMTOKENS|NMTOKEN|ENTITIES|ENTITY|NOTATION" "kc")
+  ("#REQUIRED|#IMPLIED|#FIXED" "kc")
+  ("xml:space|xml:lang" "kr")
+  ("[^>\\s|()?+*,]+" "na")
+  (">" "k" (pop 1)))
+ ("comment"
+  ("[^-]+" "c")
+  ("-->" "c" (pop 1))
+  ("-" "c"))
+ ("common"
+  ("\\s+" "")
+  ("(%|&)[^;]*;" "ni")
+  ("<!--" "c" (push "comment"))
+  ("[(|)*,?+]" "o")
+  ("\"[^\"]*\"" "s2")
+  ("\\'[^\\']*\\'" "s1"))
+ ("element"
+  ("" #f (include "common"))
+  ("EMPTY|ANY|#PCDATA" "kc")
+  ("[^>\\s|()?+*,]+" "nt")
+  (">" "k" (pop 1)))
+ ("entity"
+  ("" #f (include "common"))
+  ("SYSTEM|PUBLIC|NDATA" "kc")
+  ("[^>\\s|()?+*,]+" "ni")
+  (">" "k" (pop 1)))
+ ("notation"
+  ("" #f (include "common"))
+  ("SYSTEM|PUBLIC" "kc")
+  ("[^>\\s|()?+*,]+" "na")
+  (">" "k" (pop 1)))
+ ("root"
+  ("" #f (include "common"))
+  ("(<!ELEMENT)(\\s+)(\\S+)" (groups "k" "" "nt") (push "element"))
+  ("(<!ATTLIST)(\\s+)(\\S+)" (groups "k" "" "nt") (push "attlist"))
+  ("(<!ENTITY)(\\s+)(\\S+)" (groups "k" "" "ni") (push "entity"))
+  ("(<!NOTATION)(\\s+)(\\S+)" (groups "k" "" "nt") (push "notation"))
+  ("(<!\\[)([^\\[\\s]+)(\\s*)(\\[)" (groups "k" "ni" "" "k"))
+  ("(<!DOCTYPE)(\\s+)([^>\\s]+)" (groups "k" "" "nt"))
+  ("PUBLIC|SYSTEM" "kc")
+  ("[\\[\\]>]" "k")))
