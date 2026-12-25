@@ -1,7 +1,7 @@
 ;;; org-pages.ss: organisations' own pages (routers/web/org, services/context/org.go): /<name>, /org/create, /org/<name>/members, teams,
 ;;; dashboard and settings. What happens is in orgs.ss. Who may is decided here, in `with-org`: a **security boundary**.
-;;; Not here yet, so left out of the menu of settings: packages, Actions, storage. Nor invitations, pictures, a new name.
-(import (only-in "action-settings" settings-of-actions make-actions-place) (only-in "packages" packages-on?) (only-in "package-rules" rules-page) (only-in "repositories" try-making) :std/net/http/server :std/string/misc "../text/patterns" :std/crypto/digest
+;;; Not here yet, so left out of the menu of settings: packages, Actions, storage.
+(import (only-in "action-settings" settings-of-actions make-actions-place) (only-in "packages" packages-on?) (only-in "package-rules" rules-page) (only-in "repositories" try-making) "invitations" (only-in "accounts" address?) (only-in "mail" mail-on?) :std/net/http/server :std/string/misc "../text/patterns" :std/crypto/digest
         (only-in "pulls" ref-name?) "pictures" (only-in "people-changes" rename-account!) (only-in "oauth" oauth-on? apps-of app-object) (only-in "oauth-pages" apps-page! apps-post!) "../template/value" "settings" "locale" "helpers" "db" (only-in "quota" quota-on?) (only-in "storage-page" storage-overview!) "git" "model" "web" "page" "markup" (only-in "renderers" shown-as) "language" "activity" "orgs" (only-in "repo" text? lines-of) (only-in "accounts" words site? site-schemes)
         (only-in "issues" set-field! label-object like unique append-map*) (only-in "issue-write" insert! id-of) (only-in "issue-forms" go-to json-answer whole yes? longer? sign-in-first) (only-in "issue-sets" fault colour-of change-label! delete-label! label-sets label-set)
         (only-in "settings-pages" try-to told sent-on wrong!) "hook-pages" (only-in "api" make-call found-page) (only-in "api-orgs" team-json) (only-in "api-objects" null))
@@ -123,6 +123,7 @@
             'Members (map user-object people) 'Teams (map team-object (ctx-teams o)) 'DisableNewPullMirrors (setting-on? "mirror.DISABLE_NEW_PULL" #f) 'PageIsViewRepositories #t 'ShowMemberAndTeamTab (or (ctx-member? o) (pair? people))
             'Page (pagination total size at 5 (list-params sort q [(string-append "language=" (query-escape language))] set)))
           (when (ctx-member? o) (put! rq 'DoerIsMember (in-which o)))
+          (let (i (and (ctx-me o) (open-invitation (id-of r) (ctx-me o)))) (when i (put! rq 'Invite (new-object 'TeamInvite 'Token (hash-ref i 'token)) 'TeamsInvitedTo (map team-object (invited-teams (id-of r) (ctx-me o))))))
           (show-profile! rq (ctx-row o) (ctx-me o)) (page rq 200 "org/home"))))))
 (def (in-which o) (ids->map (map (lambda (t) (cons (id-of t) (in-team? (id-of (ctx-me o)) t))) (ctx-teams o))))
 ;; the README of its public repository `.profile`
@@ -216,10 +217,10 @@
   (let* ((size (size-of "ui.MEMBERS_PAGING_NUM" "20")) (at (page-number rq)) (l (members-of o size at)) (id (id-of (ctx-row o))))
     (put! rq 'Title (text (hash-ref (ctx-row o) 'full_name)) 'PageIsOrgMembers #t 'PublicOnly (not (ctx-member? o)) 'Page (pagination (count-members o) size at 5) 'Members (map user-object l) 'Teams (if (ctx-owner? o) (map team-object (ctx-teams o)) []) ; to the others the teams aren't named, not in a hidden window either
       'MembersIsPublicMember (ids->map (map (lambda (u) (cons (id-of u) (and (on? (hash-ref u 'shown)) #t))) l)) 'MembersIsUserOrgOwner (ids->map (map (lambda (u) (cons (id-of u) (org-owner? (id-of u) id))) l))
-      'MembersTwoFaStatus (ids->map (if (ctx-owner? o) (map (lambda (u) (cons (id-of u) (second-factor? u))) l) [])) 'AddMembersByInvitations (setting-on? "service.ADD_MEMBERS_BY_INVITATIONS" #f))
+      'MembersTwoFaStatus (ids->map (if (ctx-owner? o) (map (lambda (u) (cons (id-of u) (second-factor? u))) l) [])) 'AddMembersByInvitations (by-invitation?))
     (page rq 200 "org/member/members")))
-(def (invited-only? o u) (and (setting-on? "service.ADD_MEMBERS_BY_INVITATIONS" #f) (not (eqv? (id-of u) (id-of (ctx-me o)))) (not (member-of? (id-of u) (id-of (ctx-row o))))))
-(def no-invitations "New members have to be invited here, and this server can't send invitations yet. Nobody was added.")
+;; is this one asked first? Who is in the organisation already has agreed to that
+(def (invited-only? o u) (and (by-invitation?) (not (eqv? (id-of u) (id-of (ctx-me o)))) (not (member-of? (id-of u) (id-of (ctx-row o))))))
 (def (somebody f)                           ; the account a form names => a row, or words
   (let (u (user-by-name (string-trim (form-value f "uname")))) (cond ((not u) (tr-text "form.user_not_exist")) ((organization? u) (tr-text "form.cannot_add_org_to_team")) ((not (memv (hash-ref u 'type) '(0 4 5))) (tr-text "form.user_not_exist")) (else u))))
 (def (asked rq f name) (let (s (query rq name)) (if (string=? s "") (form-value f name) s)))   ; in the address or the form
@@ -236,9 +237,12 @@
      ((string=? action "remove") (try-to (lambda () (leave! id uid) (go-to list-link)) last-owner))
      (else
       (let ((u (somebody f)) (teams (filter (lambda (t) (yes? (form-value f (string-append "team_" (number->string (id-of t)))))) (ctx-teams o))))
-        (cond ((string? u) (told rq list-link "error" u)) ((member-of? (id-of u) id) (told rq list-link "error" (words "members.user_already_member"))) ((invited-only? o u) (told rq list-link "error" no-invitations))
+        (cond ((string? u) (told rq list-link "error" u)) ((member-of? (id-of u) id) (told rq list-link "error" (words "members.user_already_member")))
+              ((and (invited-only? o u) (open-invitation id u)) (told rq list-link "error" (words "members.user_already_invited_to_org")))
               ((null? teams) (told rq list-link "error" (words "members.no_team_selected")))
-              (else (try-to (lambda () (for-each (cut add-member! <> u) teams) (redirect list-link)) (cut told rq list-link "error" <>)))))))))
+              (else (try-to (lambda ()
+                              (if (invited-only? o u) (begin (for-each (lambda (t) (invite! (ctx-me o) t u)) teams) (flash! rq "info" (words "members.successfully_invited"))) (for-each (cut add-member! <> u) teams))
+                              (redirect list-link)) (cut told rq list-link "error" <>)))))))))
 
 ;;; Teams
 
@@ -254,14 +258,14 @@
   (assign-org! rq o)
   (let (x (team-object t)) (put! rq 'Title (hash-ref t 'name) 'PageIsOrgTeams #t 'Team x 'IsTeamMember (in-team? (id-of (ctx-me o)) t) 'IsTeamAdmin (>= (or (hash-ref t 'authorize) 0) 3) 'Units (units-shown)) x))
 (def (team-members-page rq o t)
-  (let* ((x (assign-team! rq o t)) (size (size-of "ui.MEMBERS_PAGING_NUM" "20")) (at (page-number rq)) (now (current-seconds)))
-    (def (expired? i) (let (at (or (hash-ref i 'expiry_unix #f) 0)) (and (> at 0) (< at now))))
+  (let* ((x (assign-team! rq o t)) (size (size-of "ui.MEMBERS_PAGING_NUM" "20")) (at (page-number rq)))
+    (def (expired? i) (not (live? i)))
     (set-field! x 'Members (map user-object (people-of t size at)))
     (let (l (if (ctx-owner? o) (rows "SELECT * FROM team_invite WHERE team_id = ? ORDER BY id" (id-of t)) []))
-      (put! rq 'PageIsOrgTeamMembers #t 'AddMembersByInvitations (setting-on? "service.ADD_MEMBERS_BY_INVITATIONS" #f) 'Page (pagination (or (hash-ref t 'num_members) 0) size at 5) 'IsEmailInviteEnabled #f
+      (put! rq 'PageIsOrgTeamMembers #t 'AddMembersByInvitations (by-invitation?) 'Page (pagination (or (hash-ref t 'num_members) 0) size at 5) 'IsEmailInviteEnabled (mail-on?)
         'PendingInvites (map invite-object (filter (lambda (i) (not (expired? i))) l)) 'ExpiredInvites (map (lambda (i) (let (x (invite-object i)) (set-field! x 'IsExpired #t) x)) (filter expired? l))))
     (page rq 200 "org/team/members")))
-(def (invite-object i)                      ; one Forgejo sent: it can be seen and taken back
+(def (invite-object i)
   (let ((u (user-by-id (or (hash-ref i 'invited_id #f) 0))) (until (or (hash-ref i 'expiry_unix #f) 0)))
     (new-object 'TeamInvite 'ID (id-of i) 'Email (text (hash-ref i 'email)) 'InvitedUser (if u (user-object u) (void)) 'IsExpired #f 'CreatedUnix (hash-ref i 'created_unix) 'ExpiryUnix (if (> until 0) (new-object 'OptionalTime 'Value until) (void)))))
 (def (team-repos-page rq o t)
@@ -281,9 +285,10 @@
      ((string=? action "join") (try-to (lambda () (add-member! t me) (redirect (let (p (asked rq f "page")) (cond ((string=? p "team") here) ((string=? p "home") (string-append "/" (path-escape (hash-ref r 'name)))) (else list-link))))) (cut told rq here "error" <>)))
      ((string=? action "remove") (if (zero? uid) (redirect list-link) (out! uid here)))
      ((string=? action "add")
-      (let (u (somebody f))
-        (cond ((string? u) (told rq here "error" u)) ((in-team? (id-of u) t) (told rq here "error" (words "org.teams.add_duplicate_users"))) ((invited-only? o u) (told rq here "error" no-invitations))
-              (else (try-to (lambda () (add-member! t u) (redirect here)) (cut told rq here "error" <>))))))
+      (let ((u (somebody f)) (address (string-trim (form-value f "uname"))))
+        (cond ((and (string? u) (mail-on?) (not (user-by-name address)) (address? address)) (try-to (lambda () (invite-address! me t address) (redirect here)) (cut told rq here "error" <>)))
+              ((string? u) (told rq here "error" u)) ((in-team? (id-of u) t) (told rq here "error" (words "org.teams.add_duplicate_users")))
+              (else (try-to (lambda () (if (invited-only? o u) (invite! me t u) (add-member! t u)) (redirect here)) (cut told rq here "error" <>))))))
      ((string=? action "remove_invite") (run! "DELETE FROM team_invite WHERE id = ? AND team_id = ?" (whole (asked rq f "iid")) (id-of t)) (redirect here))
      (else (not-found rq)))))
 (def (team-repo-action rq o t action)

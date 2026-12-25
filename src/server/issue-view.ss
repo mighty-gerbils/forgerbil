@@ -1,6 +1,6 @@
 ;;; issue-view.ss: the page of one issue or pull request: its comments and what is beside them (ViewIssue in routers/web/repo/issue.go).
 (import (only-in "projects" project-by-id project-object deleted-project) :std/string/misc "../text/patterns" :std/encoding/json
-        (only-in "templates" template-choices?) "../template/value" "settings" "locale" "helpers" "db" "files" "model" "git" "web" "repo" "markup" "issues")
+        (only-in "templates" template-choices?) "../template/value" "settings" "locale" "helpers" "db" "files" "model" "reports" "git" "web" "repo" "markup" "issues")
 (export #t)
 
 (def (marked s rq names (comment? #t))                    ; Markdown of an issue; names: what @name, #number and commit ids point at
@@ -171,7 +171,7 @@
       (set-field! issue 'RenderedContent (marked (hash-ref i 'content) rq names)) (set-field! issue 'Attachments (attachments-of id 0)) (set-field! issue 'Reactions (reactions-of id 0))
       (set-field! o 'IsTimetrackerEnabled (lambda _ (and tracking? #t))) (set-field! o 'IsDependenciesEnabled (lambda _ dependencies?)) (set-field! o 'OriginalURL (text (hash-ref repo 'original_url)))
       (upload-context! rq link (hash-ref i 'index))
-      (put! rq 'IssueType (cond ((and pull? (not (can? mode repo 2 1))) "pulls") ((and (not pull?) (not (can? mode repo 3 1))) "issues") (else "all")) 'IsModerationEnabled #f 'IsProjectsEnabled (can? mode repo 8 1)
+      (put! rq 'IssueType (cond ((and pull? (not (can? mode repo 2 1))) "pulls") ((and (not pull?) (not (can? mode repo 3 1))) "issues") (else "all")) 'IsModerationEnabled (moderation?) 'IsProjectsEnabled (can? mode repo 8 1)
         'Title (string-append "#" (number->string (hash-ref i 'index)) " - " (with-aliases title)) 'Participants (participants-of issue all) 'Reference (field issue 'Ref []) 'RefEndName (short-ref (field issue 'Ref []))
         'SignInLink (string-append "/user/login?redirect_to=" (query-escape (data rq 'Link))) 'HasProjectsWritePermission (can? mode repo 8 2) 'IsRepoAdmin (and u (at-least? mode 3)) 'LockReasons (map string-trim (string-split (setting "repository.issue.LOCK_REASONS" "Too heated,Off-topic,Spam,Resolved") #\,))
         'NewIssueChooseTemplate (and (not (on? (hash-ref i 'is_pull))) (template-choices? repo)) 'PinEnabled (not (string=? (setting "repository.issue.MAX_PINNED" "3") "0")) 'NewPinAllowed (or (field issue 'IsPinned []) (< (value "SELECT count(*) FROM issue WHERE repo_id = ? AND is_pull = ? AND pin_order > 0" (hash-ref repo 'id) (if pull? 1 0)) (or (string->number (setting "repository.issue.MAX_PINNED" "3")) 3)))

@@ -9,20 +9,22 @@
 
 ;;; What every one of these pages has
 
-(def (editable? repo mode) (and (can? mode repo 1 2) (not (on? (hash-ref repo 'is_mirror))) (not (on? (hash-ref repo 'is_archived)))))
+(def (editable? u repo mode branch)         ; branch: which one, or #f: any at all
+  (and (or (can? mode repo 1 2) (delegated? u repo branch)) (not (on? (hash-ref repo 'is_mirror))) (not (on? (hash-ref repo 'is_archived)))))
 ;; the branch the address begins with, and the path after it. use: (lambda (branch commit names) …); commit #f: there is nothing in the repository yet
 (def (on-branch rq repo o mode directory rest use)
   (cond
-   ((not (rq-user rq)) (sign-in-first rq)) ((not (editable? repo mode)) (not-found rq))
+   ((not (rq-user rq)) (sign-in-first rq)) ((not (editable? (rq-user rq) repo mode #f)) (not-found rq))
    (else
     (let* ((refs (all-refs directory)) (default (field o 'DefaultBranch [])) (home (ref-commit refs (string-append "refs/heads/" default))) (rest (filter (lambda (n) (not (string=? n ""))) rest)))
       (let-values (((type name id names) (resolve directory refs 'branch rest)))
-        (cond (type (assign-ref! rq repo o mode directory refs 'branch name id names) (put! rq 'TreePath (joined names "/") 'CommitID id) (use name id names))
+        (cond ((and type (not (editable? (rq-user rq) repo mode name))) (not-found rq))
+              (type (assign-ref! rq repo o mode directory refs 'branch name id names) (put! rq 'TreePath (joined names "/") 'CommitID id) (use name id names))
               ((and (not home) (on? (hash-ref repo 'is_empty)))
                (put! rq 'BranchName default 'BranchNameSubURL "" 'TreePath "" 'CommitID "" 'IsViewBranch #t 'BranchLink (string-append (repo-link repo) "/src/branch/" (path-escape-segments default))) (use default #f []))
               (else (not-found rq))))))))
 (def (commit-rights u repo branch)          ; => (values may they commit to it, what the page says of that)
-  (let* ((rule (rule-for (id-of repo) branch)) (push? (or (not rule) (may-push? u repo rule))) (signed? (and rule (on? (hash-ref rule 'require_signed_commits)))))
+  (let* ((rule (rule-for (id-of repo) branch)) (push? (may-push? u repo rule branch)) (signed? (and rule (on? (hash-ref rule 'require_signed_commits)))))
     (values (and push? (not signed?))
             (new-object 'CanCommitToBranchResults 'CanCommitToBranch (and push? (not signed?)) 'EditorEnabled #t 'UserCanPush (and push? #t) 'RequireSigned (and signed? #t) 'WillSign #f 'SigningKey "" 'WontSignReason "nokey"))))
 (def (free-branch-name directory u)
@@ -181,7 +183,7 @@
   (lambda (rq u repo mode)
     (let ((boundary (multipart-boundary (or (header rq "Content-Type") ""))) (most (* 1048576 (upload-setting "FILE_MAX_SIZE" "50"))) (name #f) (parts []) (size 0))
       (cond
-       ((not (and (uploads-on?) (editable? repo mode))) (not-found rq)) ((not boundary) (plain 400 "This has to be a form with a file.\n"))
+       ((not (and (uploads-on?) (editable? u repo mode #f))) (not-found rq)) ((not boundary) (plain 400 "This has to be a form with a file.\n"))
        ((not (let/cc stop
                (with-catch (lambda (e) (raise (if (broken-form? e) (plain 400 (string-append "This form can't be read: " (broken-form-why e) "\n")) e)))
                  (lambda ()
@@ -206,7 +208,7 @@
 (define-form! "upload-remove"
   (lambda (rq u repo o mode directory rest form)
     (let (uuid (form-value form "file"))
-      (if (or (pair? rest) (not (uploads-on?)) (not (editable? repo mode))) (not-found rq)
+      (if (or (pair? rest) (not (uploads-on?)) (not (editable? u repo mode #f))) (not-found rq)
         (begin (when (upload-of u repo uuid) (with-lock uploads-lock (lambda () (hash-remove! uploads uuid)))) (make-answer 204 [] (u8vector)))))))
 (define-form! "_upload"
   (lambda (rq u repo o mode directory rest form)

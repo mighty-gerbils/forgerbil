@@ -60,7 +60,7 @@
           (when (or (= allowed 0) (and (eqv? (hash-ref owner 'type) 0) (not (on? (hash-ref owner 'is_active))))) (gone)) ; the same as for one that isn't there: Forgejo tells the difference
           (when (positive? (or (hash-ref repo 'status) 0)) (no! "Repository is being created or is in a broken state."))
           (when (> need 1)
-            (when (< allowed 2) (no! (if deploy? "Deploy Key: " "Key: ") (number->string (hash-ref key 'id)) ":" (if deploy? (text (hash-ref deploy 'name)) (text (hash-ref key 'name))) " is not authorized to write to " full "."))
+            (when (< allowed (if (or deploy? large? wiki) 2 1)) (no! (if deploy? "Deploy Key: " "Key: ") (number->string (hash-ref key 'id)) ":" (if deploy? (text (hash-ref deploy 'name)) (text (hash-ref key 'name))) " is not authorized to write to " full "."))
             (when (on? (hash-ref repo 'is_mirror)) (no! "Mirror Repository " full " is read-only"))
             (when (on? (hash-ref repo 'is_archived)) (no! "Repo: " full " is archived."))
             (unless (or large? (pushes-checked?)) (no! "This server can't check pushes: its hook can't be run.")))

@@ -14,7 +14,7 @@ asks "read:repository may fetch" 200 "drew:$(t read-repo)" drew/secret upload-pa
 asks "public only: a public one" 200 "drew:$(t public)" drew/sample upload-pack; asks "public only: a private one isn't there" 404 "drew:$(t public)" drew/secret upload-pack
 asks "public only, writing: a public one" 200 "drew:$(t public-write)" drew/sample receive-pack; asks "public only, writing: a private one isn't there" 404 "drew:$(t public-write)" drew/secret receive-pack
 asks "one repository: that one" 200 "drew:$(t one-write)" drew/secret receive-pack; asks "one repository: others can be read" 200 "drew:$(t one-write)" drew/sample upload-pack; asks "but not written" 404 "drew:$(t one-write)" drew/sample receive-pack
-asks "another's token doesn't open drew's" 404 "drew:$(t robin-all)" drew/secret upload-pack; asks "nor may it push" 404 "drew:$(t robin-all)" drew/sample receive-pack
+asks "another's token doesn't open drew's" 404 "drew:$(t robin-all)" drew/secret upload-pack; asks "it may begin a push, for refs/for/" 200 "drew:$(t robin-all)" drew/sample receive-pack
 s=$(curl -s -o /dev/null -w '%{http_code}' "http://$B/drew/secret.git/info/refs?service=git-upload-pack&token=$(t all)"); [ "$s" = 401 ] && echo "ok      a token in git's address counts for nothing" || { echo "FAILED  a token in the address: $s"; bad=1; }
 if git clone -q "http://drew:$(t write-repo)@$B/drew/sample.git" a && cd a && echo t > token.txt && git add . && git commit -qm "By a token" && git push -q origin main; then echo "ok      clone and push with a token"; else echo "FAILED  clone and push with a token"; bad=1; fi
 [ "$(curl -s "http://$B/api/v1/repos/drew/sample/raw/token.txt")" = t ] && echo "ok      it is there" || { echo "FAILED  it isn't there"; bad=1; }

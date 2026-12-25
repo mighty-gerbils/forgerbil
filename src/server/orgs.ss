@@ -2,7 +2,7 @@
 ;;; Who may ask for a change is looked at by the callers, who also hold the transaction. What can't be done is raised as `refusal`.
 ;;; Rights follow at once: `access` is counted anew for each repository, and who can't read one any more stops watching it.
 (import (only-in "projects" delete-projects-of!) (only-in :std/crypto/random random-bytes) :std/encoding/hex :std/encoding/json :std/string/misc "../text/patterns"
-        (only-in :std/crypto/digest md5) "identicon" "../template/value" "settings" "helpers" "db" "model" (only-in "issues" unique append-map*) (only-in "issue-write" insert! id-of assignable?))
+        (only-in :std/crypto/digest md5) "identicon" "../template/value" "settings" "helpers" "db" "model" "reports" (only-in "issues" unique append-map*) (only-in "issue-write" insert! id-of assignable?))
 (export #t)
 
 (defstruct refusal (words) final: #t)
@@ -192,6 +192,7 @@
   (let (id (id-of org))
     (when (value "SELECT id FROM repository WHERE owner_id = ? LIMIT 1" id) (refuse! "This organization still has repositories."))
     (when (value "SELECT id FROM package WHERE owner_id = ? LIMIT 1" id) (refuse! "This organization still has packages."))
+    (keep-copy! of-user id)
     (run! "UPDATE user SET num_following = num_following - 1 WHERE id IN (SELECT user_id FROM follow WHERE follow_id = ?)" id) (delete-projects-of! id)
     (for-each (lambda (t) (run! (string-append "DELETE FROM " t " = ?") id))
               '("team WHERE org_id" "org_user WHERE org_id" "team_user WHERE org_id" "team_unit WHERE org_id" "team_invite WHERE org_id" "secret WHERE owner_id" "action_runner WHERE owner_id" "action_runner_token WHERE owner_id" "forgejo_blocked_user WHERE user_id" "follow WHERE follow_id" "user WHERE id"))))

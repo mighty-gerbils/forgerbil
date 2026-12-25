@@ -1,0 +1,24 @@
+#!/bin/sh
+# proc-receive: git hands over what is pushed to refs/for/ and refs/pull/. It decides nothing: src/server/agit.ss does, asked over HTTP with
+# the push's own name. git and this script speak in packets (gitprotocol-common: four hexadecimal digits say how long one is, 0000 ends a list).
+[ "$1" = 'here?' ] && { echo here; exit 0; }
+umask 077
+f=$(mktemp /tmp/forgerbil-push-XXXXXX) || exit 1
+trap 'rm -f "$f"' EXIT
+bytes() { dd bs=1 count="$1" 2>/dev/null; }
+list() { # one list of packets, as it is
+  while size=$(bytes 4); do
+    printf '%s' "$size"
+    case $size in 0000) return 0 ;; *[!0-9a-fA-F]*) return 1 ;; ????) ;; *) return 1 ;; esac
+    [ $((0x$size)) -gt 4 ] || return 1
+    bytes $((0x$size - 4))
+  done
+  return 1
+}
+list > /dev/null || exit 1
+printf '001aversion=1\000push-options0000'
+{ printf '%s\n' "$FORGERBIL_PUSH"; list && list; } > "$f" || exit 1
+answer=$(wget -q -O - -Y off --post-file "$f" "$FORGERBIL_ADDRESS/api/internal/receive") || exit 1
+printf '%s\n' "$answer" | sed -n 's/^#//p' >&2
+printf '%s\n' "$answer" | grep '^[0-9a-f]'
+printf 0000

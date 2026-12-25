@@ -17,13 +17,13 @@
 | Code | browsing with colours, raw files, history, commits and diffs, archives |
 | Git | clone, fetch and push over HTTP and SSH, deploy keys |
 | Issues | reading, writing, templates and forms, labels, milestones, assignees, reactions, pins, locks |
-| Pull requests | opening, comparing, reviews with remarks on lines, merging, updating, retargeting |
+| Pull requests | opening, comparing, reviews with remarks on lines, by people and teams, CODEOWNERS, merging, updating, retargeting; by pushing to `refs/for/…` without a fork; maintainers may change a fork's branch |
 | Rules | protected branches (who pushes and merges, approvals, checks, files, by pattern) and protected tags, held for pushes, merges, the pages and the API |
 | Releases | releases, tags, their files and feeds |
 | Files shown | Markdown, Org, tables of CSV with their changes, recorded terminals, code in colours |
 | Making repositories | empty, with a first commit (README, licence, .gitignore, labels), from a template with its names filled in, forks; for oneself or an organisation, by page and API |
 | A repository's settings | name, visibility, which parts are on, how to merge, trackers and wikis elsewhere, collaborators and teams, deploy keys, topics, archiving, giving away, deleting; watching and starring; old addresses lead to the new ones |
-| Organisations | their home page with its README, making one, members, teams and their units, repositories, labels, blocked users, following, settings, deleting |
+| Organisations | their home page with its README, making one, members, teams and their units, repositories, labels, inviting people, blocked users, following, settings, deleting |
 | REST API | `/api/v1` for users, repositories, code, issues, pull requests, reviews, releases, notifications, organisations and teams, the settings of repositories, to read and to change |
 | People | their pages, followers, stars, activity; explore; one's own issues, pull requests, milestones and notifications over all repositories; feeds |
 | Work on issues | attached files, dependencies, tracked time, stopwatches |
@@ -38,7 +38,7 @@
 | Actions | workflows as Forgejo's, run by its own `forgejo-runner`: pushes, pull requests, schedules, by hand; matrices, reusable workflows, secrets, variables, artifacts, logs; by page and API |
 | Quota | rules and groups, by the API |
 | Mails | about issues, pull requests, reviews and releases, to who follows them |
-| Administration | accounts, organisations, repositories, webhooks for all, notices, tasks done by themselves; by page and API |
+| Administration | accounts, organisations, repositories, webhooks for all, notices, reported content, tasks done by themselves; by page and API |
 
 **Not there yet:** some kinds of packages (Debian, RPM, Alpine, NuGet, RubyGems and others), issues of repositories brought here from other servers, signing in by other providers, languages other than English. An address it doesn't know is a 404, though Forgejo's pages link to it. [AGENTS.md](AGENTS.md) has the whole list, and every known difference from Forgejo.
 

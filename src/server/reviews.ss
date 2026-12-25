@@ -3,7 +3,7 @@
 ;;; git is asked before a transaction begins.
 (import :std/net/http/server :std/string/misc "../text/patterns"
         "../template/value" "settings" "locale" "helpers" "db" "files" "events" "git" "model" "protection" "web" "repo" "markup" "commits" "issues" "issue-view" "issue-write" "issue-forms" "pulls")
-(export pending-review last-review submit! keep-pending! known-id stale-for? pointed-at add-remark! tell-of-remark! may-ask? may-be-asked? ask! ask-no-more! official?)
+(export pending-review last-review submit! keep-pending! known-id stale-for? pointed-at add-remark! tell-of-remark! may-ask? may-be-asked? ask! ask-no-more! may-ask-team? ask-team! ask-team-no-more! asked-team? official?)
 
 (def (pending-review u i) (row "SELECT * FROM review WHERE issue_id = ? AND reviewer_id = ? AND type = 0 ORDER BY id LIMIT 1" (id-of i) (id-of u)))
 (def (last-review i id types) (row (string-append "SELECT * FROM review WHERE issue_id = ? AND reviewer_id = ? AND original_author_id = 0 AND type IN (" types ") ORDER BY id DESC LIMIT 1") (id-of i) id))
@@ -35,6 +35,7 @@
                      (run! "UPDATE review SET content = ?, type = ?, official = ?, commit_id = ?, stale = ?, updated_unix = ? WHERE id = ?" content type (if official 1 0) commit (if stale? 1 0) (now) (id-of pending))
                      (id-of pending))))
           (let* ((comment (let (comment (add-comment! u repo i 22 'content content 'review_id id)) (take-files! (id-of u) (id-of repo) (id-of i) comment files) comment)) (named (note-mentions! u repo i content)))
+            (when counts? (run! "DELETE FROM review WHERE issue_id = ? AND type = 4 AND reviewer_team_id > 0 AND reviewer_team_id IN (SELECT team_id FROM team_user WHERE uid = ?)" (id-of i) (id-of u))) ; one of a team has answered for it
             (for-each (lambda (l) (feed! u repo #t 23 (feed-text i (abridged (text (hash-ref l 'content)))) (id-of l))) lines)
             (unless (and (eqv? type 2) (blank-text? content)) (feed! u repo #t (case type ((1) 21) ((3) 22) (else 23)) (feed-text i (abridged content)) comment))
             (notify! u repo i comment) (for-each (lambda (to) (notify! u repo i comment to)) named) (post! u repo i 'review comment named)
@@ -176,13 +177,41 @@
       (add-comment! u repo i 27 'removed_assignee 1 'assignee_id (id-of who))
       (unless (eqv? (id-of u) (id-of who)) (tell! u repo 'issue i "review_request_removed" reviewer: who)))
     #t))
+;; A team: of the organisation that owns the repository, and one that sees it (Forgejo asks that of private repositories only)
+(def (may-ask-team? u repo i team add?)
+  (and team (eqv? (hash-ref team 'org_id) (hash-ref repo 'owner_id)) (may-ask? u repo i)
+       (or (not add?) (value "SELECT id FROM team_repo WHERE team_id = ? AND repo_id = ?" (id-of team) (id-of repo))) #t))
+(def (asked-team? i team) (row "SELECT * FROM review WHERE issue_id = ? AND reviewer_team_id = ? ORDER BY id DESC LIMIT 1" (id-of i) (id-of team)))
+(def (official-team? team repo i)
+  (let (rule (rule-for (id-of repo) (text (value "SELECT base_branch FROM pull_request WHERE issue_id = ?" (id-of i)))))
+    (and rule (if (on? (hash-ref rule 'enable_approvals_whitelist)) (memv (id-of team) (ids-in rule 'approvals_whitelist_team_i_ds)) (value "SELECT id FROM team_unit WHERE team_id = ? AND type = 1 AND access_mode >= 2" (id-of team))) #t)))
+(def (ask-team! u repo i team)              ; => did it, or was it asked already
+  (cond
+   ((asked-team? i team) #t) ((or (closed? i) (on? (value "SELECT has_merged FROM pull_request WHERE issue_id = ?" (id-of i)))) #f)
+   (else
+    (let* ((at (now)) (review (insert! "review" 'type 4 'reviewer_id 0 'reviewer_team_id (id-of team) 'original_author "" 'original_author_id 0 'issue_id (id-of i) 'content "" 'official (if (official-team? team repo i) 1 0) 'commit_id "" 'stale 0 'dismissed 0 'created_unix at 'updated_unix at))
+           (comment (add-comment! u repo i 27 'assignee_team_id (id-of team) 'review_id review)))
+      (for-each (lambda (r) (let (who (user-by-id (hash-ref r 'uid)))
+                              (when (and who (can? (mode-of who (id-of repo)) repo 3 1))
+                                (unless (eqv? (id-of who) (id-of u)) (notify! u repo i comment (id-of who)) (post! u repo i 'asked comment [(id-of who)])) (tell! u repo 'issue i "review_requested" reviewer: who))))
+                (rows "SELECT uid FROM team_user WHERE team_id = ? AND uid <> ? ORDER BY id" (id-of team) (hash-ref i 'poster_id)))
+      #t))))
+(def (ask-team-no-more! u repo i team)
+  (let (asked (asked-team? i team))
+    (when asked
+      (run! "DELETE FROM review WHERE id = ?" (id-of asked))
+      (add-comment! u repo i 27 'removed_assignee 1 'assignee_team_id (id-of team)))
+    #t))
 (define-single! "request_review"
   (lambda (rq u repo o mode directory form)
     (let* ((issues (named-issues repo mode form)) (id (whole (form-value form "id"))) (action (form-value form "action")) (who (and (> id 0) (user-by-id id))) (add? (string=? action "attach"))
            (may? (lambda (i) (may-be-asked? u repo i who add?))))
       (cond
        ((or (not issues) (null? issues)) (not-found rq)) ((not (member action '("attach" "detach"))) (forbidden))
-       ((< id 0) (plain 501 "Asking a team for a review is not ported yet.\n"))
+       ((< id 0)
+        (let (team (row "SELECT * FROM team WHERE id = ?" (- id)))
+          (cond ((not (andmap (lambda (i) (and (pull? i) (may-ask-team? u repo i team add?) (not (blocked-here? u repo i)))) issues)) (forbidden))
+                ((in-transaction (lambda () (andmap (lambda (i) (if add? (ask-team! u repo i team) (ask-team-no-more! u repo i team))) issues))) (fine)) (else (forbidden)))))
        ((not (and who (eqv? 0 (hash-ref who 'type)) (andmap pull? issues) (andmap may? issues))) (forbidden)) ((ormap (cut blocked-here? u repo <>) issues) (forbidden))
        ((in-transaction (lambda () (andmap (lambda (i) (if add? (ask! u repo i who) (ask-no-more! u repo i who))) issues))) (fine))
        (else (forbidden))))))

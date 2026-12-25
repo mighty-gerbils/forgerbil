@@ -2,7 +2,7 @@
 ;;; preferences (models/asymkey, models/auth/access_token.go, services/user). Callers know who asks and hold the transaction.
 ;;; What can't be done is raised as a `refusal`; its words are HTML, ready to be shown.
 (import :std/error :std/io :std/os/process :std/string/misc "../text/patterns" :std/encoding/hex :std/encoding/base64 (only-in :std/net/uri uri-encode uri-decode) (only-in :std/crypto/random random-bytes) (only-in :std/crypto/digest sha256 sha1)
-        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "password" "outside" "mail" (only-in "web" good-key log-line cookie set-cookie! new-session! session-cookie) (only-in "orgs" draw-picture! refusal refusal? refusal-words make-refusal) (only-in "issue-write" insert! id-of))
+        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "password" "reports" "outside" "mail" (only-in "web" good-key log-line cookie set-cookie! new-session! session-cookie) (only-in "orgs" draw-picture! refusal refusal? refusal-words make-refusal) (only-in "issue-write" insert! id-of))
 (export #t)
 
 (def (words key . args) (safe-text (apply tr key args)))
@@ -186,14 +186,7 @@
 
 ;;; The profile
 
-;; Whoever was reported can't change what the report is about: how it was then is kept with it (moderation's shadow copy)
-(def (keep-for-reports! u)
-  (when (value "SELECT id FROM abuse_report WHERE content_type = 1 AND content_id = ? AND shadow_copy_id IS NULL LIMIT 1" (id-of u))
-    (let* ((u (user-by-id (id-of u))) (of (lambda (k) (text (hash-ref u k)))) (n (lambda (k) (or (hash-ref u k) 0)))
-           (id (insert! "abuse_report_shadow_copy" 'created_unix (current-seconds) 'raw_value
-                 (go-json (vector "Name" (of 'name) "FullName" (of 'full_name) "Email" (of 'email) "LoginName" (of 'login_name) "Location" (of 'location) "Website" (of 'website) "Pronouns" (of 'pronouns) "Description" (of 'description)
-                                  "CreatedUnix" (n 'created_unix) "UpdatedUnix" (n 'updated_unix) "LastLoginUnix" (n 'last_login_unix) "Avatar" (of 'avatar) "AvatarEmail" (of 'avatar_email))))))
-      (run! "UPDATE abuse_report SET shadow_copy_id = ? WHERE content_type = 1 AND content_id = ? AND shadow_copy_id IS NULL" id (id-of u)))))
+(def (keep-for-reports! u) (keep-copy! of-user (id-of u)))
 (def profile-columns '("full_name" "website" "location" "description" "pronouns"))
 (def (change-user! u . columns+values)      ; the names of columns are ours, never of a form
   (when (let loop ((l columns+values)) (and (pair? l) (or (member (car l) profile-columns) (loop (cddr l))))) (keep-for-reports! u))

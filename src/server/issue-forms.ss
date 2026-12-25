@@ -64,7 +64,6 @@
             ((longer? title 255) (plain 400 "Title cannot be longer than 255 characters\n"))
             ((string=? title (text (hash-ref i 'name))) (json-answer 200 (go-map 'title title)))
             ((blocked-here? u repo i) (forbidden))
-            ((reported? 3 (id-of i)) (plain 501 "This issue was reported; changing it is not ported yet.\n"))
             (else (json-answer 200 (go-map 'title (text (hash-ref (rename! u repo i title) 'name)))))))))
 
 (def (text-answer rq content version attachments)
@@ -73,7 +72,6 @@
 (define-action! "content"
   (lambda (rq u repo o mode directory i form rest)
     (cond ((not (or (mine? u i) (write? mode repo i))) (forbidden))
-          ((reported? 3 (id-of i)) (plain 501 "This issue was reported; changing it is not ported yet.\n"))
           ((rewrite! u repo i (form-value form "content") (whole (form-value form "content_version"))) => (lambda (i) (changed-files! u repo i 0 form) (text-answer rq (text (hash-ref i 'content)) (hash-ref i 'content_version) (attachments-of (id-of i) 0))))
           (else (json-error (if (pull? i) "repo.pulls.edit.already_changed" "repo.issues.edit.already_changed"))))))
 
@@ -106,7 +104,7 @@
           ((pin! u repo i) (go-to (link-to-issue repo i))) (else (plain 500 "There are as many pinned issues as there may be.\n")))))
 (define-action! "delete"
   (lambda (rq u repo o mode directory i form rest)
-    (cond ((not (at-least? mode 3)) (not-found rq)) ((or (reported? 3 (id-of i)) (value "SELECT r.id FROM abuse_report r JOIN comment c ON c.id = r.content_id WHERE r.content_type = 4 AND c.issue_id = ? LIMIT 1" (id-of i))) (plain 501 "This issue was reported; deleting it is not ported yet.\n"))
+    (cond ((not (at-least? mode 3)) (not-found rq))
           (else
            (when (> (pinned i) 0) (after-pin! i "- 1" (pinned i)))
            (delete-issue! i) ((after-delete) directory i) (redirect (string-append (repo-link repo) (if (pull? i) "/pulls" "/issues")))))))
@@ -188,7 +186,6 @@
      ((and (pair? (cdr rest)) (string=? (cadr rest) "reactions")) (if (memv (hash-ref c 'type) '(0 21 22)) (reaction-answer rq u i (id-of c) form (cddr rest) (string-append (repo-link repo) "/comments/" (number->string (id-of c)))) (make-answer 204 [] (u8vector))))
      ((not (or mine? (write? mode repo i))) (forbidden))
      ((not (memv (hash-ref c 'type) '(0 21 22))) (make-answer 204 [] (u8vector)))
-     ((reported? 4 (id-of c)) (plain 501 "This comment was reported; changing it is not ported yet.\n"))
      ((null? (cdr rest))
       (let (new (rewrite-comment! u repo i c (form-value form "content") (whole (form-value form "content_version"))))
         (if new (begin (changed-files! u repo i (id-of c) form) (text-answer rq (text (hash-ref new 'content)) (hash-ref new 'content_version) (attachments-of (id-of i) (id-of c)))) (json-error "repo.comments.edit.already_changed"))))

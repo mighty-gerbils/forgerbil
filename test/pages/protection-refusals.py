@@ -68,7 +68,7 @@ db(f"DELETE FROM protected_branch WHERE id > {rid}; DELETE FROM protected_tag WH
 was = state(); git("checkout", "-q", "-B", "w", "origin/main"); commit("a.txt", "1\n"); no = "protected branch main"
 for who in ("drew", "robin"): refused(who, no, who, "HEAD:main"); refused(who + " by force", no, who, "-f", "HEAD:main"); refused("another case", "protected branch Main", who, "HEAD:Main"); refused("and MAIN", "protected branch MAIN", who, "HEAD:refs/heads/MAIN")
 refused("with a token", no, "drew", "HEAD:main", secret=TOKENS["all"]); refused("one of two takes both", no, "drew", "HEAD:other", "HEAD:main"); refused("without it", "cannot be deleted", "drew", ":main"); refused("all at once", no, "drew", "--atomic", "HEAD:other", "HEAD:main")
-refused("a tag", "Tag v9 is protected", "drew", "HEAD:refs/tags/v9"); refused("for review", "AGit", "drew", "HEAD:refs/for/main"); refused("a pull request's", "", "drew", "HEAD:refs/pull/30/head"); refused("by options", "push options", "drew", "-o", "force-push=true", "HEAD:main"); unchanged("pushes", was)
+refused("a tag", "Tag v9 is protected", "drew", "HEAD:refs/tags/v9"); refused("for review, without a topic", "topic", "drew", "HEAD:refs/for/main"); refused("a pull request's", "", "drew", "HEAD:refs/pull/30/head"); refused("by options", no, "drew", "-o", "force-push=true", "HEAD:main"); refused("the repository's settings by options", "", "drew", "-o", "repo.private=true", "HEAD:other"); unchanged("pushes", was)
 # rewritten or thrown away
 rules = lambda **k: (db(f"DELETE FROM protected_branch", True), is_(f"rule {k}", 201, api("all", "POST", A + "branch_protections", {"enable_push": True, **k})))
 rules(rule_name="k/**"); is_("a new one", 0, push("drew", "HEAD:k/a/b").returncode); was = state()

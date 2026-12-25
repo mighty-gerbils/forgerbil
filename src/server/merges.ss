@@ -3,7 +3,7 @@
 ;;; repository itself, without a checkout, and only then the branch moves: when it moved in between, nothing happened.
 (import (only-in "projects" project-by-id why-not-into) :std/io :std/net/http/server :std/string/misc "../text/patterns"
         "../template/value" "settings" "locale" "helpers" "db" "events" "git" "model" "protection" "web" "repo" "markup" "commits" "issues" "issue-view" "issue-write" "issue-forms" (only-in "templates" pull-places) "pulls" "pushes")
-(export merged-tree with-details compare-names compared-base compared-head with-both branches-of merging git-fed identity commit! new-commit! move-branch! delete-branch! merge! unplan! look-at-plans! delete-merged-branch! update! set-target! compared-between pull-between open-pull! compared-same? compared-base-kind compared-head-kind compared-head-repo)
+(export who-owns let-in! make-compared merged-tree with-details compare-names compared-base compared-head with-both branches-of merging git-fed identity commit! new-commit! move-branch! delete-branch! merge! unplan! look-at-plans! delete-merged-branch! update! set-target! compared-between pull-between open-pull! compared-same? compared-base-kind compared-head-kind compared-head-repo)
 
 (def merging (make-mutex 'merging))         ; one at a time
 
@@ -212,14 +212,14 @@
 ;; may?: of a repository's id, may u write its code. failed is told why it stays: insufficient_branch, is_default or is_protected
 (def (delete-merged-branch! u repo i pr failed may?)
   (let (head (repo-by-id (hash-ref pr 'head_repo_id)))
-    (when (and head (not (other-pulls? pr)))
+    (when (and head (not (agit? pr)) (not (other-pulls? pr)))
       (if (not (may? (id-of head))) (failed "insufficient_branch")
         (begin
           (retarget-others! u pr)
           (case (delete-branch! u head (text (hash-ref pr 'head_branch))) ((#t) (branch-deleted! u repo i pr)) ((default) (failed "is_default")) ((protected) (failed "is_protected")) (else (void))))))))
 (def (cleanup-form rq u repo o mode directory i form rest)
   (let* ((pr (row "SELECT * FROM pull_request WHERE issue_id = ?" (id-of i))) (head (repo-by-id (hash-ref pr 'head_repo_id))) (branch (text (hash-ref pr 'head_branch))))
-    (if (or (pair? rest) (not (or (on? (hash-ref pr 'has_merged)) (closed? i))) (not head) (pair? (open-pulls "head" (id-of head) branch)) (not (may-write-code? u (id-of head)))) (not-found rq)
+    (if (or (pair? rest) (not (or (on? (hash-ref pr 'has_merged)) (closed? i))) (not head) (agit? pr) (pair? (open-pulls "head" (id-of head) branch)) (not (may-write-code? u (id-of head)))) (not-found rq)
       (let* ((at (branch-commit (repo-path head) branch)) (name (string-append (hash-ref head 'owner_name) "/" branch)) (full (string-append (hash-ref head 'owner_name) "/" (hash-ref head 'name) ":" branch)))
         (cond
          ((not at) (flash! rq "error" (safe-text (tr "repo.branch.deletion_failed" name))))
@@ -234,7 +234,7 @@
 
 (def (set-target! u pr branch (told? #t))
   (let* ((i (issue-by-id (hash-ref pr 'issue_id))) (repo (repo-by-id (hash-ref pr 'base_repo_id))) (directory (repo-path repo)) (old (text (hash-ref pr 'base_branch))) (new (branch-commit directory branch))
-         (there (find (lambda (p) (and (eqv? (hash-ref p 'base_repo_id) (id-of repo)) (string=? branch (text (hash-ref p 'base_branch))))) (open-pulls "head" (hash-ref pr 'head_repo_id) (text (hash-ref pr 'head_branch))))))
+         (there (rival pr branch)))
     (cond
      ((string=? old branch) #t) ((on? (hash-ref pr 'has_merged)) 'merged) ((closed? i) 'closed) ((not new) 'gone) ((equal? new (commit-id directory (head-ref pr))) 'equal) (there there)
      (else
@@ -257,8 +257,8 @@
 (def (update! u repo i directory rebase? may?)
   (let* ((pr (row "SELECT * FROM pull_request WHERE issue_id = ?" (id-of i))) (head-repo (repo-by-id (hash-ref pr 'head_repo_id))) (branch (text (hash-ref pr 'head_branch))) (base-branch (text (hash-ref pr 'base_branch))) (there (and head-repo (repo-path head-repo))) (old (and there (branch-commit there branch))))
     (cond
-     ((or (on? (value "SELECT is_closed FROM issue WHERE id = ?" (id-of i))) (on? (hash-ref pr 'has_merged)) (not head-repo) (not old)) 'gone)
-     ((not (and (may? (id-of head-repo)) (let-values (((merging? rebasing?) (may-update-pull? u pr))) (if rebase? rebasing? merging?)))) 'not-allowed)
+     ((or (on? (value "SELECT is_closed FROM issue WHERE id = ?" (id-of i))) (on? (hash-ref pr 'has_merged)) (not head-repo) (not (or old (agit? pr)))) 'gone)
+     ((not (and (not (agit? pr)) (may? (id-of head-repo)) (let-values (((merging? rebasing?) (may-update-pull? u pr))) (if rebase? rebasing? merging?)))) 'not-allowed)
      (else
       (let (base (branch-commit directory base-branch))
         (cond
@@ -271,7 +271,7 @@
   (if (pair? rest) (not-found rq)
     (with-lock merging
       (lambda ()
-        (let* ((style (let (s (query rq "style")) (if (string=? s "") (form-value form "style") s))) (back (lambda () (redirect (link-to-issue repo i)))) (failed (lambda (words) (flash! rq "error" words) (back))) (done (update! u repo i directory (string=? style "rebase") (cut may-write-code? u <>))))
+        (let* ((style (let (s (query rq "style")) (if (string=? s "") (form-value form "style") s))) (back (lambda () (redirect (link-to-issue repo i)))) (failed (lambda (words) (flash! rq "error" words) (back))) (done (update! u repo i directory (string=? style "rebase") true)))
           (cond
            ((string? done) (failed done)) ((pair? done) (conflict! rq (cdr done)) (back))
            (else
@@ -283,10 +283,9 @@
 
 (reopen-pull
  (lambda (u repo i directory)
-   (let* ((pr (row "SELECT * FROM pull_request WHERE issue_id = ?" (id-of i))) (head (repo-by-id (hash-ref pr 'head_repo_id))) (branch (text (hash-ref pr 'head_branch))) (base-branch (text (hash-ref pr 'base_branch)))
-          (there (find (lambda (p) (and (eqv? (hash-ref p 'base_repo_id) (id-of repo)) (string=? base-branch (text (hash-ref p 'base_branch))))) (open-pulls "head" (hash-ref pr 'head_repo_id) branch))))
+   (let* ((pr (row "SELECT * FROM pull_request WHERE issue_id = ?" (id-of i))) (head (repo-by-id (hash-ref pr 'head_repo_id))) (branch (text (hash-ref pr 'head_branch))) (base-branch (text (hash-ref pr 'base_branch))) (there (rival pr base-branch)))
      (cond
-      ((not (branch-commit directory base-branch)) (list "repo.pulls.reopen_failed.base_branch")) ((not (and head (branch-commit (repo-path head) branch))) (list "repo.pulls.reopen_failed.head_branch"))
+      ((not (branch-commit directory base-branch)) (list "repo.pulls.reopen_failed.base_branch")) ((not (and head (head-now pr))) (list "repo.pulls.reopen_failed.head_branch"))
       (there (list "repo.pulls.open_unmerged_pull_exists" (hash-ref there 'index)))
       (else (being-looked-at! pr) (later (lambda () (bring-head! pr) (look-at-pull! (pull-row (id-of pr)) #f))) #t)))))
 (after-delete (lambda (directory i) (when (pull? i) (git-text directory "update-ref" "-d" (string-append "refs/pull/" (number->string (hash-ref i 'index)) "/head")))))
@@ -381,21 +380,32 @@
        ((not (andmap (cut assignable? repo <>) assignees)) (plain 400 "This user can't be assigned.\n")) ((blocked? u (hash-ref repo 'owner_id)) (json-error "repo.pulls.blocked_by_user"))
        ((and project-id (why-not-into u repo mode (project-by-id project-id))) => (cut not-into <> rq))
        (else (go-to (link-to-issue repo (let (i (open-pull! u repo c title (written-text repo form) (chosen "label_ids") assignees (if write? (whole (form-value form "milestone_id")) 0) (yes? (form-value form "allow_maintainer_edit")) files: (sent-files form))) (when project-id (in-transaction (lambda () (set-project! u repo i (project-by-id project-id))))) i))))))))
-(def (open-pull! u repo c title content labels assignees milestone edit? (deadline 0) files: (files []))
+(def (open-pull! u repo c title content labels assignees milestone edit? (deadline 0) files: (files []) agit?: (agit? #f))
   (let* ((directory (repo-path repo)) (made #f)
          (i (in-transaction
              (lambda ()
                (let (i (new-issue! u repo title content milestone labels assignees "" #t deadline files: files))
                  (insert! "pull_request" 'type 0 'status 1 'conflicted_files "null" 'commits_ahead 0 'commits_behind 0 'changed_protected_files "null" 'issue_id (id-of i) 'index (hash-ref i 'index) 'head_repo_id (id-of (compared-head-repo c)) 'base_repo_id (id-of repo)
-                          'head_branch (compared-head-name c) 'base_branch (compared-base-name c) 'merge_base "" 'allow_maintainer_edit (if edit? 1 0) 'has_merged 0 'merged_commit_id "" 'merger_id 0 'merged_unix 0 'flow 0)
-                 (let* ((pr (row "SELECT * FROM pull_request WHERE issue_id = ?" (id-of i))) (head (bring-head! pr)))
+                          'head_branch (compared-head-name c) 'base_branch (compared-base-name c) 'merge_base "" 'allow_maintainer_edit (if edit? 1 0) 'has_merged 0 'merged_commit_id "" 'merger_id 0 'merged_unix 0 'flow (if agit? 1 0))
+                 (let* ((pr (row "SELECT * FROM pull_request WHERE issue_id = ?" (id-of i))) (head (begin (when agit? (git-text directory "update-ref" (head-ref pr) (compared-head c))) (bring-head! pr))))
                    (unless head (error "the commits of a new pull request could not be brought here"))
                    (look-at-pull! pr)
                    (let (l (commits-between directory (or (merge-base directory (compared-base c) head) (compared-base c)) head))
                      (when (pair? l) (push-comment! u repo i #f (reverse l)))))
                  i)))))
-    (in-transaction (lambda () (announce-issue! u repo i)))
+    (let (owners ((who-owns) repo i)) (in-transaction (lambda () (announce-issue! u repo i) (owners))))
     i))
+;; (repo i) => a procedure that asks those for a review whom CODEOWNERS names (code-owners.ss); git is asked before the transaction begins
+(def who-owns (make-parameter (lambda _ void)))
+
+;; may the maintainers of where it goes write its branch: only its poster says so, and only who may write there. => #t, or #f: not for u
+(def (let-in! u pr allow?)
+  (let ((i (issue-by-id (hash-ref pr 'issue_id))) (head (repo-by-id (hash-ref pr 'head_repo_id))))
+    (and u i head (mine? u i) (writes-to? u head) (begin (run! "UPDATE pull_request SET allow_maintainer_edit = ? WHERE id = ?" (if allow? 1 0) (id-of pr)) #t))))
+(define-action! "set_allow_maintainer_edit"
+  (lambda (rq u repo o mode directory i form rest)
+    (let ((pr (and (pull? i) (row "SELECT * FROM pull_request WHERE issue_id = ?" (id-of i)))) (allow? (yes? (form-value form "allow_maintainer_edit"))))
+      (cond ((or (not pr) (pair? rest)) (not-found rq)) ((let-in! u pr allow?) (json-answer 200 (go-map 'allow_maintainer_edit allow?))) (else (forbidden))))))
 
 (define-long-action! "merge" merge-form)
 (define-long-action! "cleanup" cleanup-form)

@@ -1,7 +1,7 @@
 ;;; keeping.ss: the tasks done by themselves (services/cron/tasks_*.go) that this server has; the others of Forgejo have nothing to do
 ;;; here (archives and indexes aren't kept, keys are looked up when they are used) or aren't there yet.
 (import (only-in "packages" packages-on? clean-packages!) (only-in "lfs" lfs-on? sweep-lfs!) :std/string/misc "../text/patterns"
-        "../template/value" "settings" "helpers" "db" "git" "model" "tasks" (only-in "issue-write" id-of now) (only-in "pushes" seconds-of forget-old-branches!) "people-changes" (only-in "orgs" refusal?) (only-in "hook-sender" cleanup!))
+        "../template/value" "settings" "helpers" "db" "git" "model" "reports" "tasks" (only-in "issue-write" id-of now) (only-in "pushes" seconds-of forget-old-branches!) "people-changes" (only-in "orgs" refusal?) (only-in "hook-sender" cleanup!))
 (export #t)
 
 (def (of-task name key default) (setting (string-append "cron." name "." key) default))
@@ -48,3 +48,4 @@
 (when (lfs-on?) (define-task! "gc_lfs" #f "@every 24h" (lambda () (sweep-lfs! (older-than "gc_lfs" "168h") (- (now) (seconds-of (of-task "gc_lfs" "LAST_UPDATED_MORE_THAN_AGO" "72h") 259200))))))
 (when (packages-on?) (define-task! "cleanup_packages" #t "@midnight" (lambda () (clean-packages! (older-than "cleanup_packages" "24h"))) at-start?: #t))
 (define-task! "delete_old_system_notices" #f "@every 168h" (lambda () (run! "DELETE FROM notice WHERE created_unix < ?" (older-than "delete_old_system_notices" "8760h"))))
+(when (moderation?) (define-task! "remove_resolved_reports" #f "@every 24h" (lambda () (let (kept (seconds-of (setting "moderation.KEEP_RESOLVED_REPORTS_FOR" "168h") 604800)) (when (> kept 0) (forget-resolved! (- (now) kept)))))))

@@ -3,21 +3,21 @@
 (import :std/net/http/server :std/string/misc
         (only-in "issue-forms" sign-in-first) "../template/value" "settings" "helpers" "db" "files" "events" "model" "multipart" "web" "issues" "issue-view" "issue-write" "releases" "api" "api-objects"
         (only-in "issue-forms" json-answer)
-        (only-in "api-read" ok the-issue row-id) (only-in "api-releases" number-of) (only-in "api-write" nothing refuse writes? the-comment now-only! unreported! unlocked! unblocked!) (only-in "repo" define-repo-page!))
+        (only-in "api-read" ok the-issue row-id) (only-in "api-releases" number-of) (only-in "api-write" nothing refuse writes? the-comment time-asked change-at unlocked! unblocked!) (only-in "repo" define-repo-page!))
 (export #t)
 
 (def (assets-json issue comment) (map file-brief (files-with issue comment)))
 ;; whoever may change the text may change its files
 (def (may-attach! c i m)
   (unless (or (writes? c i) (eqv? (row-id (call-user c)) (hash-ref (or m i) 'poster_id))) (refuse (if m "user should have permission to edit comment" "user should have permission to write issue")))
-  (unlocked! c i) (unblocked! c i) (unreported! (if m 4 3) (row-id (or m i))))
+  (unlocked! c i) (unblocked! c i))
 (def (the-file c i m id)
   (or (row "SELECT * FROM attachment WHERE id = ? AND issue_id = ? AND coalesce(comment_id, 0) = ? AND coalesce(repo_id, 0) IN (0, ?)" (number-of id) (row-id i) (if m (row-id m) 0) (row-id (call-repo c))) (missing)))
 
 (def (attach c i m)
   (may-attach! c i m)
   (unless (attachments-on?) (missing "Attachment is not enabled"))
-  (let* ((rq (call-rq c)) (boundary (multipart-boundary (or (header rq "Content-Type") ""))) (name (asked c "name")) (sent #f) (kept #f) (done? #f) (time (asked c "updated_at")) (other-time? #f))
+  (let* ((rq (call-rq c)) (boundary (multipart-boundary (or (header rq "Content-Type") ""))) (name (asked c "name")) (sent #f) (kept #f) (done? #f) (time (asked c "updated_at")))
     (unless boundary (stop 400 "This has to be a form with the file as its part 'attachment'."))
     (unwind-protect
       (using (req (rq-raw rq) : Request)
@@ -27,18 +27,17 @@
                                      (multipart-for-each req.body boundary
                                        (lambda (p)
                                          (cond ((and (string=? (part-name p) "attachment") (part-file-name p)) (when sent (stop 400 "One file at a time.")) (set! sent (base-name (part-file-name p))) take)
-                                               ((string=? (part-name p) "updated_at") (set! other-time? #t) #f) (else #f))) most: 20))))))
+                                               ((and (string=? (part-name p) "updated_at") (string=? time "")) (lambda (b from to) (when (> (+ (string-length time) (- to from)) 64) (stop 400 "[updated_at]: this isn't a time")) (set! time (string-append time (with-catch (lambda (_) "?") (lambda () (utf8->string (subu8vector b from to)))))))) (else #f))) most: 20))))))
         (unless kept (stop 413 (string-append "A file may have " (setting "attachment.MAX_SIZE" "2048") " MB at most.")))
-        (now-only! c (lambda (_) (or other-time? (not (string=? time "")))))
-        (let (name (if (string=? name "") (or sent "") name))
+        (let ((at (and (not (string=? time "")) (let (at (or (time-from time) (stop 400 "[updated_at]: this has to be a time like 2026-01-02T03:04:05Z"))) (time-asked c (lambda _ at) i)))) (name (if (string=? name "") (or sent "") name)))
           (unless sent (stop 400 "There is no part 'attachment' with a file.")) (when (or (string=? name "") (not (no-nul? name))) (stop 422 "A file needs a name."))
           (unless (file-allowed? (types-for-issues) name (car kept)) (stop 422 "This file extension or type is not allowed to be uploaded."))
-          (let (a (in-transaction
+          (let (a (change-at at
                    (lambda ()
                      (let (a (add-file! (call-user c) (call-repo c) #f name kept "" (row-id i) (if m (row-id m) 0)))
                        ;; as if the text had been changed, which it wasn't
                        (if m (rewrite-comment! (call-user c) (call-repo c) i m (text (hash-ref m 'content)) (hash-ref m 'content_version)) (rewrite! (call-user c) (call-repo c) i (text (hash-ref i 'content)) (hash-ref i 'content_version)))
-                       a))))
+                       (if at (begin (run! "UPDATE attachment SET created_unix = ? WHERE id = ?" at (row-id a)) (row "SELECT * FROM attachment WHERE id = ?" (row-id a))) a)))))
             (set! done? #t) (json 201 (file-brief a)))))
       (when (and kept (not done?)) (delete-file (file-path (car kept)))))))
 (def (rename c i m id)

@@ -130,9 +130,14 @@
 
 (def (pull-row id) (row "SELECT * FROM pull_request WHERE id = ?" id))
 (def (open-pulls column repo-id branch)     ; column: "head" or "base"
-  (rows (string-append "SELECT p.* FROM pull_request p JOIN issue i ON i.id = p.issue_id WHERE p." column "_repo_id = ? AND p." column "_branch = ? AND p.has_merged = 0 AND i.is_closed = 0 AND p.flow = 0 ORDER BY p.id") repo-id branch))
+  (rows (string-append "SELECT p.* FROM pull_request p JOIN issue i ON i.id = p.issue_id WHERE p." column "_repo_id = ? AND p." column "_branch = ? AND p.has_merged = 0 AND i.is_closed = 0" (if (string=? column "head") " AND p.flow = 0" "") " ORDER BY p.id") repo-id branch))
+;; another open one from the same place into this branch, or #f
+(def (rival pr branch)
+  (row "SELECT p.* FROM pull_request p JOIN issue i ON i.id = p.issue_id WHERE p.head_repo_id = ? AND p.head_branch = ? AND p.base_repo_id = ? AND p.base_branch = ? AND p.flow = ? AND p.id <> ? AND p.has_merged = 0 AND i.is_closed = 0 ORDER BY p.id LIMIT 1"
+       (hash-ref pr 'head_repo_id) (text (hash-ref pr 'head_branch)) (hash-ref pr 'base_repo_id) branch (hash-ref pr 'flow) (id-of pr)))
 ;; the commits of the pull request's branch, brought into the repository it is for; #f when they can't be, or may not
-(def (bring-head! pr)
+(def (bring-head! pr) (if (agit? pr) (head-now pr) (bring-branch! pr)))
+(def (bring-branch! pr)
   (let* ((base (repo-by-id (hash-ref pr 'base_repo_id))) (head (repo-by-id (hash-ref pr 'head_repo_id))) (i (issue-by-id (hash-ref pr 'issue_id))) (poster (and i (user-by-id (hash-ref i 'poster_id)))) (branch (text (hash-ref pr 'head_branch))) (id (and head (branch-commit (repo-path head) branch))))
     (and base id poster (can? (mode-of poster (id-of head)) head 1 1)
          (let (to (repo-path base))
@@ -180,7 +185,11 @@
   (let ((from-here (open-pulls "head" (id-of repo) branch)))
     (for-each
      (lambda (pr)
-       (when (equal? (bring-head! pr) new)
+       (when (equal? (bring-head! pr) new) (head-moved! u pr old new)))
+     from-here)
+    (look-at-pulls-for! repo branch)))
+;; its commits are here, and what it comes from has moved
+(def (head-moved! u pr old new)
          (being-looked-at! pr)
          (let* ((base (repo-by-id (hash-ref pr 'base_repo_id))) (directory (repo-path base)) (i (issue-by-id (hash-ref pr 'issue_id))) (base-id (branch-commit directory (text (hash-ref pr 'base_branch)))) (known? (and old (commit-id directory old))))
            (when known?
@@ -196,9 +205,7 @@
                         (for-each (lambda (r) (dismiss! u base i r "New commits pushed, approval review dismissed automatically according to repository settings" #f)) (rows "SELECT * FROM review WHERE issue_id = ? AND type = 1 AND dismissed = 0 ORDER BY id" (id-of i))))))
                   (run! "UPDATE review SET stale = 0 WHERE issue_id = ? AND commit_id = ?" (id-of i) new)
                   (for-each (lambda (id) (run! "UPDATE comment SET invalidated = 1, updated_unix = ? WHERE id = ?" (now) id)) outdated)))))
-           (look-at-pull! pr) (tell! u base 'issue i "synchronized"))))
-     from-here)
-    (look-at-pulls-for! repo branch)))
+           (look-at-pull! pr) (tell! u base 'issue i "synchronized")))
 (def (look-at-pulls-for! repo branch) (let (l (open-pulls "base" (id-of repo) branch)) (for-each being-looked-at! l) (for-each look-at-pull! l)))
 (def (push-comment! u base i forced? ids) (add-comment! u base i 29 'content (go-json (vector "is_force_push" forced? "commit_ids" ids))))
 

@@ -3,7 +3,7 @@
 ;;; labels; a token for public things stays with public organisations, one for some repositories changes nothing here.
 (import :std/net/http/server :std/string/misc "../text/patterns"
         "../template/value" "settings" "helpers" "db" "model" "web" "issues" "orgs" "api" "api-objects" "api-read"
-        (only-in "issue-sets" colour-of change-label! delete-label!) (only-in "issue-write" insert!) (only-in "issue-forms" blank-text?) (only-in "api-write" nothing colour-asked label-fields))
+        (only-in "issue-sets" colour-of change-label! delete-label!) (only-in "issue-write" insert!) (only-in "invitations" by-invitation? invite! live?) (only-in "issue-forms" blank-text?) (only-in "api-write" nothing colour-asked label-fields))
 (export #t)
 
 (def (change thunk)                         ; all of it or nothing; what can't be done is a 422
@@ -46,6 +46,7 @@
       "units" (if (null? units) null (map name units)) "units_map" (list->vector (append-map* (lambda (p) [(name p) (vector-ref modes (cdr p))]) (list-sort (lambda (a b) (string<? (name a) (name b))) units)))
       "can_create_org_repo" (and (on? (of 'can_create_org_repo)) #t))))
 
+(set-shown-team! team-json)
 (set-transfer-teams! (lambda (t) (map (cut team-json #f <> #f) (filter (lambda (t) t) (map team-by-id (filter number? (json-list (text (hash-ref t 'team_i_ds)))))))))
 
 ;;; Organisations
@@ -192,8 +193,9 @@
   (lambda (c t org name)
     (team-owner! c org)
     (let (u (person c org name))
-      (when (and (setting-on? "service.ADD_MEMBERS_BY_INVITATIONS" #f) (not (eqv? (row-id u) (me c))) (not (member-of? (row-id u) (row-id org)))) (stop 501 "New members have to be invited here, and invitations are not ported yet."))
-      (change (lambda () (add-member! t u))) (nothing 204))))
+      (change (lambda ()
+                (if (and (by-invitation?) (not (eqv? (row-id u) (me c))) (not (member-of? (row-id u) (row-id org))))
+                  (if (let (i (row "SELECT * FROM team_invite WHERE team_id = ? AND invited_id = ?" (row-id t) (row-id u))) (and i (live? i))) (stop 409 "This user is already invited to the team.") (invite! (call-user c) t u)) (add-member! t u)))) (nothing 204))))
 (define-team! "DELETE" "/members/:" (lambda (c t org name) (team-owner! c org) (let (u (person c org name)) (change (lambda () (remove-member! t (row-id u)))) (nothing 204))))
 
 (define-team! "GET" "/repos"

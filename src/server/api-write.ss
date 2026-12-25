@@ -3,7 +3,7 @@
 ;;; What someone may do is always asked of call-mode, which the token has already narrowed.
 (import :std/net/http/server :std/string/misc "../text/patterns"
         "../template/value" "settings" "locale" "helpers" "db" "events" "model" "web" "issues" "issue-view" "issue-write" "issue-sets" "api" "api-objects"
-        (only-in "issue-forms" mine? reported? reopen-pull after-delete allowed-reactions reaction-blocked? blank-text?)
+        (only-in "issue-forms" mine? reopen-pull after-delete allowed-reactions reaction-blocked? blank-text?)
         (only-in "api-read" ok the-issue milestone-named either-unit! row-id page-or-all listed!))
 (export #t)
 
@@ -13,11 +13,15 @@
 (def (writer! c i) (unless (writes? c i) (refuse (if (pull? i) "This needs the right to write pull requests here." "This needs the right to write issues here."))))
 (def (unlocked! c i) (when (and (on? (hash-ref i 'is_locked)) (not (writes? c i))) (refuse "You cannot change a locked issue.")))
 (def (admin! c) (unless (admin? c) (refuse "user should be an owner or a collaborator with admin write of a repository")))
-(def (unreported! kind id) (when (reported? kind id) (stop 501 "This was reported; changing or deleting it is not ported yet.")))
 (def (unblocked! c i) (when (blocked-here? (call-user c) (call-repo c) i) (refuse "You are blocked by who owns the repository or who opened this.")))
-;; a time for a change other than now: only its owner may ask, and it isn't ported
-(def (now-only! c given)
-  (when (given "updated_at") (if (or (at-least? (call-mode c) 4) (site-admin? c)) (stop 501 "updated_at is not ported yet.") (refuse "user needs to have admin or repository owner right to set an update date"))))
+;; the time a change shall have been made at, if not now: only who administers the repository may say
+(def (time-asked c given i)
+  (let (at (given "updated_at"))
+    (when at
+      (unless (or (at-least? (call-mode c) 3) (site-admin? c)) (refuse "user needs to have admin or repository owner right to set an update date"))
+      (unless (<= (hash-ref i 'created_unix) (car at) (current-seconds)) (refuse "unallowed update date, because given date must be between issue creation date and now")))
+    (and at (car at))))
+(def (change-at at thunk) (parameterize ((acting-at at)) (in-transaction thunk)))
 (def (issue-now i) (issue-by-id (row-id i)))
 (def (issue-answer c status i) (json status (issue-json c (issue-now i) (call-repo c))))
 
@@ -51,9 +55,9 @@
     (for-each (lambda (had) (unless (memv (row-id had) (map row-id l)) (detach-label! (call-user c) (call-repo c) i had))) (labels-of-issue i "label.id"))))
 (def (labels-of-issue i order) (rows (string-append "SELECT label.* FROM label JOIN issue_label il ON il.label_id = label.id WHERE il.issue_id = ? ORDER BY " order) (row-id i)))
 (def (retitle! c i title)
-  (unless (or (string=? title "") (string=? title (text (hash-ref i 'name)))) (unblocked! c i) (unreported! 3 (row-id i)) (rename! (call-user c) (call-repo c) i title)))
+  (unless (or (string=? title "") (string=? title (text (hash-ref i 'name)))) (unblocked! c i) (rename! (call-user c) (call-repo c) i title)))
 (def (rewrite-issue! c i content)
-  (when content (unblocked! c i) (unreported! 3 (row-id i)) (rewrite! (call-user c) (call-repo c) i content (hash-ref (issue-now i) 'content_version))))
+  (when content (unblocked! c i) (rewrite! (call-user c) (call-repo c) i content (hash-ref (issue-now i) 'content_version))))
 (def (merged? i) (and (pull? i) (on? (value "SELECT has_merged FROM pull_request WHERE issue_id = ?" (row-id i)))))
 (def (close! c i close?)
   (when (merged? i) (stop 412 "cannot change state of this pull request, it was already merged"))
@@ -83,14 +87,13 @@
   (lambda (c index)
     (let* ((given (body c '(("title" text) ("body" text) ("ref" text) ("assignee" text) ("assignees" texts) ("milestone" number) ("state" text) ("due_date" time) ("unset_due_date" yes) ("updated_at" time)))) (i (the-issue c index)) (writer? (writes? c i))
            (locked? (on? (hash-ref i 'is_locked))) (theirs? (or writer? (and (mine? (call-user c) i) (not locked?)))) (title (title-asked given))
-           (no (append (if (and (given "updated_at") (not (or (at-least? (call-mode c) 4) (site-admin? c)))) ["updated_at"] []) (if (and (given "milestone") (not writer?)) ["milestone"] [])
+           (no (append (if (and (given "updated_at") (not (or (at-least? (call-mode c) 3) (site-admin? c)))) ["updated_at"] []) (if (and (given "milestone") (not writer?)) ["milestone"] [])
                        (if theirs? [] (filter-map (lambda (name) (and (if (string=? name "title") (not (string=? title "")) (given name)) (string-append name (if locked? "(locked)" "")))) '("title" "body" "ref" "state"))))))
       (when (pair? no) (refuse (string-append "No permission to edit the following issue fields: " (joined no ","))))
-      (now-only! c given)
-      (let ((due (due-asked c given writer?)) (close (and (given "state") [(closing-asked (given "state"))])) (milestone (and (given "milestone") (milestone-asked c (given "milestone"))))
+      (let ((at (time-asked c given i)) (due (due-asked c given writer?)) (close (and (given "state") [(closing-asked (given "state"))])) (milestone (and (given "milestone") (milestone-asked c (given "milestone"))))
             ;; who only reads may send these, but they do nothing: as in Forgejo
             (assignees (and writer? (or (given "assignee") (given "assignees")) [(assignees-named c given)])))
-        (in-transaction
+        (change-at at
          (lambda ()
            (change-issue! c i title (given "body") due (and assignees (car assignees)) milestone (given "ref"))
            (when close (close! c i (car close))))))
@@ -107,8 +110,6 @@
   (lambda (c index)
     (admin! c)
     (let (i (the-issue c index))
-      (unreported! 3 (row-id i))
-      (when (value "SELECT r.id FROM abuse_report r JOIN comment c ON c.id = r.content_id WHERE r.content_type = 4 AND c.issue_id = ? LIMIT 1" (row-id i)) (stop 501 "A comment of this was reported; deleting it is not ported yet."))
       (in-transaction
        (lambda ()
          (when (> (pinned i) 0) (after-pin! i "- 1" (pinned i)))
@@ -160,19 +161,18 @@
   (define-repo-change! method "issues/:/labels" ["issue"] #f
     (lambda (c index)
       (let* ((given (body c '(("labels" any) ("updated_at" time)))) (i (the-issue c index)) (ids (labels-named c given)))
-        (writer! c i) (now-only! c given) (in-transaction (lambda () (change! c i ids))) (labels-answer c i)))))
+        (writer! c i) (change-at (time-asked c given i) (lambda () (change! c i ids))) (labels-answer c i)))))
 (define-labels! "POST" (lambda (c i ids) (for-each (cut attach-label! (call-user c) (call-repo c) i <>) (list-sort (lambda (a b) (< (row-id a) (row-id b))) (filter-map (cut label-here (call-repo c) <>) (unique ids)))) (labels-told! c i)))
 (define-labels! "PUT" (lambda (c i ids) (label! c i ids) (labels-told! c i)))
 (def (labels-told! c i) (tell-labels! (call-user c) (call-repo c) i))
-(def (unlabel! c i l action) (in-transaction (lambda () (for-each (cut detach-label! (call-user c) (call-repo c) i <>) l) (tell! (call-user c) (call-repo c) 'issue i action))) (nothing 204))
+(def (unlabel! c i l action at) (change-at at (lambda () (for-each (cut detach-label! (call-user c) (call-repo c) i <>) l) (tell! (call-user c) (call-repo c) 'issue i action))) (nothing 204))
 (define-repo-change! "DELETE" "issues/:/labels" ["issue"] #f
-  (lambda (c index) (let* ((given (body c '(("updated_at" time)))) (i (the-issue c index))) (writer! c i) (now-only! c given) (unlabel! c i (labels-of-issue i "label.name") "label_cleared"))))
+  (lambda (c index) (let* ((given (body c '(("updated_at" time)))) (i (the-issue c index))) (writer! c i) (unlabel! c i (labels-of-issue i "label.name") "label_cleared" (time-asked c given i)))))
 (define-repo-change! "DELETE" "issues/:/labels/:" ["issue"] #f
   (lambda (c index name)
-    (let* ((given (body c '(("updated_at" time)))) (i (the-issue c index)) (repo (call-repo c)) (id (whole-number name)))
-      (writer! c i) (now-only! c given)
+    (let* ((given (body c '(("updated_at" time)))) (i (the-issue c index)) (repo (call-repo c)) (id (whole-number name)) (at (begin (writer! c i) (time-asked c given i))))
       (unlabel! c i [(or (row "SELECT * FROM label WHERE name = ? AND (repo_id = ? OR (org_id <> 0 AND org_id = ?)) ORDER BY repo_id DESC LIMIT 1" name (row-id repo) (hash-ref repo 'owner_id)) (row "SELECT * FROM label WHERE id = ? AND repo_id = ?" id (row-id repo))
-                         (stop 422 (string-append "label does not exist [name: " name "]")))] "label_updated"))))
+                         (stop 422 (string-append "label does not exist [name: " name "]")))] "label_updated" at))))
 
 ;;; Who follows an issue
 
@@ -230,22 +230,19 @@
     (let (i (the-issue c index))
       (unlocked! c i)
       (let (given (body c '(("body" text #t) ("updated_at" time))))
-        (now-only! c given) (unblocked! c i)
-        (let (id (in-transaction (lambda () (comment! (call-user c) (call-repo c) i (given "body"))))) (json 201 (comment-json (row "SELECT * FROM comment WHERE id = ?" id) i (call-repo c))))))))
+        (let* ((at (time-asked c given i)) (id (begin (unblocked! c i) (change-at at (lambda () (comment! (call-user c) (call-repo c) i (given "body"))))))) (json 201 (comment-json (row "SELECT * FROM comment WHERE id = ?" id) i (call-repo c))))))))
 (def (edit-comment c id (index #f))
   (let (given (body c '(("body" text #t) ("updated_at" time))))
     (let-values (((m i) (their-comment c id)))
       (of-issue! i index)
       (if (not (memv (hash-ref m 'type) '(0 21 22))) (nothing 204)
         (begin
-          (now-only! c given) (unreported! 4 (row-id m))
-          (in-transaction (lambda () (rewrite-comment! (call-user c) (call-repo c) i m (given "body") (hash-ref m 'content_version))))
+          (change-at (time-asked c given i) (lambda () (rewrite-comment! (call-user c) (call-repo c) i m (given "body") (hash-ref m 'content_version))))
           (ok (comment-json (row "SELECT * FROM comment WHERE id = ?" (row-id m)) i (call-repo c))))))))
 (def (remove-comment c id kind (index #f))  ; kind: 0 a comment, 21 a remark on lines; any other is left alone, as in Forgejo
   (let-values (((m i) (their-comment c id)))
     (of-issue! i index)
     (when (eqv? (hash-ref m 'type) kind)
-      (unreported! 4 (row-id m))
       (in-transaction (lambda () (delete-comment! (call-user c) (call-repo c) m))))
     (nothing 204)))
 (def (of-issue! i index) (when (and index (not (eqv? (whole-number index) (hash-ref i 'index)))) (missing)))

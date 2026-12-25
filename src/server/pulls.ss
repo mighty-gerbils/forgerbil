@@ -12,10 +12,18 @@
 (def (may-write-code? doer repo-id) (let (r (and doer (repo-by-id repo-id))) (and r (not (on? (hash-ref r 'is_archived))) (can? (mode-of doer repo-id) r 1 2))))
 (def (rule-of pr) (rule-for (hash-ref pr 'base_repo_id) (text (hash-ref pr 'base_branch)))) ; of the branch it is for, or #f
 (def (may-merge? doer pr) (let (r (and doer (repo-by-id (hash-ref pr 'base_repo_id)))) (and r (not (on? (hash-ref r 'is_archived))) (may-merge-into? doer r (rule-of pr)))))
+;; made by pushing to refs/for/…: there is no branch, only refs/pull/N/head
+(def (agit? pr) (eqv? (hash-ref pr 'flow) 1))
+;; where what it comes from is now, or #f
+(def (head-now pr)
+  (if (agit? pr) (let (base (repo-by-id (hash-ref pr 'base_repo_id))) (and base (commit-id (repo-path base) (head-ref pr))))
+    (let (head (repo-by-id (hash-ref pr 'head_repo_id))) (and head (branch-commit (repo-path head) (text (hash-ref pr 'head_branch)))))))
+(def (may-write-head? doer pr)              ; its branch, by oneself or as a maintainer who is let in
+  (let (head (and doer (not (agit? pr)) (repo-by-id (hash-ref pr 'head_repo_id)))) (and head (not (on? (hash-ref head 'is_archived))) (writes-branch? doer head (text (hash-ref pr 'head_branch))))))
 ;; may doer bring its branch up to date: => (values by merging, by rebasing)
 (def (may-update-pull? doer pr)
   (let (head (repo-by-id (hash-ref pr 'head_repo_id)))
-    (if (not (and doer head (not (on? (hash-ref head 'is_archived))))) (values #f #f)
+    (if (not (and doer head (not (agit? pr)) (not (on? (hash-ref head 'is_archived))))) (values #f #f)
       (let-values (((merging? rebasing?) (may-update? doer head (text (hash-ref pr 'head_branch))))) (values merging? (and rebasing? (config-on? (unit-config head 3) 'AllowRebaseUpdate #t)))))))
 
 (def (head-ref pr) (string-append "refs/pull/" (number->string (hash-ref pr 'index)) "/head"))
@@ -32,12 +40,13 @@
 (def (assign-pull! rq repo o mode directory refs i issue)
   (let* ((pr (row "SELECT * FROM pull_request WHERE issue_id = ?" (hash-ref i 'id))) (pull (field issue 'PullRequest [])) (u (rq-user rq)) (merged? (on? (hash-ref pr 'has_merged))) (closed? (on? (hash-ref i 'is_closed))) (base-branch (text (hash-ref pr 'base_branch))) (head-branch (text (hash-ref pr 'head_branch)))
          (head-repo (repo-by-id (hash-ref pr 'head_repo_id))) (same? (eqv? (hash-ref pr 'head_repo_id) (hash-ref pr 'base_repo_id))) (head-owner (if head-repo (hash-ref head-repo 'owner_name) "")) (head (commit-id directory (head-ref pr))) (base (branch-commit directory base-branch))
-         (head-directory (and head-repo (repo-path head-repo))) (branch-at (and head-directory (branch-commit head-directory head-branch))) (target (cond (same? head-branch) ((not head-repo) (string-append ":" head-branch)) (else (string-append head-owner "/" (hash-ref head-repo 'name) ":" head-branch))))
+         (branch-at (head-now pr)) (target (cond (same? head-branch) ((not head-repo) (string-append ":" head-branch)) (else (string-append head-owner "/" (hash-ref head-repo 'name) ":" head-branch))))
          (link-of (lambda (r branch) (string-append (repo-link r) "/src/branch/" (path-escape-segments branch)))) (start (text (hash-ref pr 'merge_base))) (from (and head (if (or merged? (not base)) (and (commit-id directory start) start) (merge-base directory base head)))) (commits (if from (commits-between directory from head) [])) (prefix (work-in-progress (text (hash-ref i 'name)))))
     (put! rq 'PageIsPullList #t 'Issue issue 'Title (string-append "#" (number->string (hash-ref i 'index)) " - " (with-aliases (text (hash-ref i 'name)))) 'EnableFeed #t 'FeedURL (field issue 'HTMLURL []) 'HeadTarget target 'BaseTarget base-branch 'HeadBranchLink (if (and head-repo (not (eqv? (hash-ref pr 'flow) 1))) (link-of head-repo head-branch) "") 'BaseBranchLink (link-of repo base-branch)
       'BaseBranch base-branch 'HeadBranch head-branch 'HeadUserName head-owner 'BaseName (hash-ref repo 'owner_name) 'NumCommits (length commits) 'NumFiles (if from (files-between directory from head) 0)
       'CommitIDs (let (t (make-hash-table)) (for-each (lambda (id) (hash-put! t (string->symbol id) #t)) commits) t) 'Branches (branch-names refs (text (hash-ref repo 'default_branch))) 'IsIssuePoster (and u (eqv? (hash-ref u 'id) (hash-ref i 'poster_id))) 'HasIssuesOrPullsWritePermission (can? mode repo 3 2)
       'PullRequestWorkInProgressPrefixes (map string-trim (string-split (setting "repository.pull-request.WORK_IN_PROGRESS_PREFIXES" "WIP:,[WIP]") #\,)) 'CanReadUnitActions (can? mode repo 10 1) 'CanMarkConversation (and u (or (eqv? (hash-ref u 'id) (hash-ref i 'poster_id)) (can? mode repo 3 2) (counts-in-review? u repo base-branch))))
+    (when (agit? pr) (put! rq 'MadeUsingAGit #t))
     (statuses! rq repo pr head) (for-each (cut <> rq repo mode pr) pull-extras)
     (if merged? (put! rq 'HasMerged #t)
       (let-values (((merging? rebasing?) (if branch-at (may-update-pull? u pr) (values #f #f))))
@@ -158,7 +167,10 @@
          (owner (user-by-id (hash-ref repo 'owner_id))) (single? (not (organization? owner))) (private? (or (on? (hash-ref repo 'is_private)) (eqv? (hash-ref owner 'visibility) 2)))
          (others (if choose? (rows (string-append "SELECT * FROM user WHERE is_active = 1 AND id <> ? AND (id IN (SELECT user_id FROM access WHERE repo_id = ? AND mode >= 1)" (cond ((not private?) " OR id IN (SELECT user_id FROM watch WHERE repo_id = ? AND watch_selection_pull_requests = 1) OR id IN (SELECT uid FROM org_user WHERE org_id = ?)") (single? " OR id = ? OR id = ?") (else " AND ? = ?")) ") ORDER BY name")
                                    poster (hash-ref repo 'id) (if private? (hash-ref repo 'owner_id) (hash-ref repo 'id)) (hash-ref repo 'owner_id)) [])))
-    (put! rq 'CanChooseReviewer choose? 'OriginalReviews [] 'PullReviewers chosen 'TeamReviewers []
+    (put! rq 'CanChooseReviewer choose? 'OriginalReviews [] 'PullReviewers chosen
+      'TeamReviewers (if choose? (append (filter (lambda (r) (field r 'IsTeam [])) chosen)
+                                         (filter-map (lambda (t) (and (not (ormap (lambda (r) (eqv? (field r 'ItemID []) (- (hash-ref t 'id)))) chosen)) (new-object 'Reviewer 'IsTeam #t 'Checked #f 'CanChange #t 'ItemID (- (hash-ref t 'id)) 'User (void) 'Team (new-object 'Team 'ID (hash-ref t 'id) 'Name (hash-ref t 'name)) 'Review (void))))
+                                                     (rows "SELECT DISTINCT team.* FROM team JOIN team_repo ON team_repo.team_id = team.id JOIN user o ON o.id = team.org_id WHERE team.org_id = ? AND o.type = 1 AND team_repo.repo_id = ? AND team.authorize >= 1 ORDER BY team.name" (hash-ref repo 'owner_id) (hash-ref repo 'id)))) [])
       'Reviewers (if choose? (append (filter (lambda (r) (not (field r 'IsTeam []))) chosen)
                                      (filter-map (lambda (o) (and (not (ormap (lambda (r) (eqv? (field r 'ItemID []) (hash-ref o 'id))) chosen)) (new-object 'Reviewer 'IsTeam #f 'Checked #f 'CanChange #t 'ItemID (hash-ref o 'id) 'User (user-object o) 'Team (void) 'Review (void)))) others)) []))))
 
@@ -169,7 +181,7 @@
 
 (def (conversation! rq repo o mode directory refs i issue comments)
   (let* ((found (assign-pull! rq repo o mode directory refs i issue)) (pr (row "SELECT * FROM pull_request WHERE issue_id = ?" (hash-ref i 'id))) (u (rq-user rq)) (owner (user-by-id (hash-ref repo 'owner_id))) (names (reference-names repo u directory)) (config (unit-config repo 3)) (style (default-style config)) (merged? (on? (hash-ref pr 'has_merged)))
-         (home (branch-commit directory (text (hash-ref repo 'default_branch)))) (head-repo (repo-by-id (hash-ref pr 'head_repo_id))) (head-branch (text (hash-ref pr 'head_branch))) (branch-at (and head-repo (branch-commit (repo-path head-repo) head-branch)))
+         (home (branch-commit directory (text (hash-ref repo 'default_branch)))) (head-repo (repo-by-id (hash-ref pr 'head_repo_id))) (head-branch (text (hash-ref pr 'head_branch))) (branch-at (and head-repo (not (agit? pr)) (head-now pr)))
          (deletable? (and u branch-at (not (equal? head-branch (hash-ref head-repo 'default_branch))) (may-write-code? u (hash-ref head-repo 'id)) (not (rule-for (hash-ref head-repo 'id) head-branch))
                           (or (not merged?) (not (value "SELECT p.id FROM pull_request p JOIN issue i ON i.id = p.issue_id WHERE p.head_repo_id = ? AND p.head_branch = ? AND p.has_merged = 0 AND i.is_closed = 0 LIMIT 1" (hash-ref head-repo 'id) head-branch))))))
     (for-each (lambda (c)
@@ -322,7 +334,7 @@
       'PendingCodeCommentNumber (if pending (value "SELECT count(*) FROM comment WHERE type = 21 AND review_id = ?" (hash-ref pending 'id)) 0) 'Participants (participants-of issue (map (lambda (c) (new-object 'Comment 'Type 0 'Poster (user-or-ghost (hash-ref c 'poster_id)))) (rows "SELECT poster_id FROM comment WHERE issue_id = ? AND type IN (0, 21, 22, 29, 32) GROUP BY poster_id ORDER BY min(id)" (hash-ref i 'id)))))
     (put! rq 'NumParticipants (length (data rq 'Participants))) (team-mentions! rq repo)
     (let (head-repo (repo-by-id (hash-ref pr 'head_repo_id)))
-      (when (and u head-repo (not (on? (hash-ref pr 'has_merged)))) (put! rq 'HeadBranchIsEditable (may-write-code? u (hash-ref head-repo 'id)) 'SourceRepoLink (repo-link head-repo))))
+      (when (and u head-repo (not (on? (hash-ref pr 'has_merged)))) (put! rq 'HeadBranchIsEditable (may-write-head? u pr) 'SourceRepoLink (repo-link head-repo))))
     (upload-context! rq (repo-link repo) (hash-ref i 'index))
     (let (seen (mark-seen! rq u pr directory to files (not one?)))
       (set-field! (data rq 'DiffMetadata) 'NumberOfViewedFiles seen)

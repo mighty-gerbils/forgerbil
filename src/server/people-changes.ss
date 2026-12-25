@@ -23,6 +23,8 @@
            (run! "UPDATE user SET name = ?, lower_name = ?, updated_unix = ? WHERE id = ?" name low (current-seconds) id)
            (run! "UPDATE repository SET owner_name = ? WHERE owner_id = ?" name id)
            (rename-images! id low)
+           (for-each (lambda (p) (let (b (text (hash-ref p 'head_branch))) (when (string-prefix? (string-append was "/") b) (run! "UPDATE pull_request SET head_branch = ? WHERE id = ?" (string-append low (substring b (string-length was) (string-length b))) (id-of p)))))
+                     (rows "SELECT p.id, p.head_branch FROM pull_request p JOIN issue i ON i.id = p.issue_id WHERE i.poster_id = ? AND p.flow = 1 AND p.has_merged = 0" id)) ; AGit's topics begin with the name
            (run! "DELETE FROM user_redirect WHERE lower_name IN (?, ?)" was low)
            (insert! "user_redirect" 'lower_name was 'redirect_user_id id 'created_unix (current-seconds))
            (let (most (most-redirects)) (when (> most 0) (run! "DELETE FROM user_redirect WHERE redirect_user_id = ? AND id NOT IN (SELECT id FROM user_redirect WHERE redirect_user_id = ? ORDER BY created_unix DESC, id DESC LIMIT ?)" id id most)))

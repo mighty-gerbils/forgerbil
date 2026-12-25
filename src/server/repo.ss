@@ -1,7 +1,7 @@
 ;;; repo.ss: a repository's code pages, and git over HTTP.
 (import (only-in "webauthn" url-base64) (only-in "lfs" lfs-path pointed-to lock-on first-of-file file-answer) :std/error :std/io :std/net/http/server :std/string/misc :std/encoding/zlib :std/crypto/digest "../text/patterns"
-        "../template/value" "settings" "locale" "helpers" "db" "model" (only-in "signatures" verification-of-row signed-commit?) "git" "web" "mirror-rows" "language" "colours" "markup" "renderers" "odd" "protection" (only-in "editorconfig" parse-editorconfig editorconfig-for tab-width-of) (only-in "api" git-caller git-allowed? call-user mode-by))
-(export media-file lines-of plain-status editorconfig-in no-such-path sections-of fork-state status-object statuses-said put-statuses! pull-statuses! seen-elsewhere watching text? proposals! can-propose? raw-headers named-inline after-push follower with-repo assign-repo! reference-names anywhere no-such-page repo-page git-request define-repo-page! assign-ref! resolve ref-commit known-commit commit-object author first-line take lines-of raw-file without-git natural<? plain-status init-wiki! wiki-name)
+        "../template/value" "settings" "locale" "helpers" "db" "model" (only-in "signatures" verification-of-row signed-commit?) "reports" "git" "web" "mirror-rows" "language" "colours" "markup" "renderers" "odd" "protection" (only-in "editorconfig" parse-editorconfig editorconfig-for tab-width-of) (only-in "api" git-caller git-allowed? call-user call-only mode-by reach))
+(export file-warnings media-file lines-of plain-status editorconfig-in no-such-path sections-of fork-state status-object statuses-said put-statuses! pull-statuses! seen-elsewhere watching text? proposals! can-propose? raw-headers named-inline after-push follower with-repo assign-repo! reference-names anywhere no-such-page repo-page git-request define-repo-page! assign-ref! resolve ref-commit known-commit commit-object author first-line take lines-of raw-file without-git natural<? plain-status init-wiki! wiki-name)
 
 ;; the pages other modules serve below a repository: the first name after it => (rq repo o mode directory refs home rest)
 (def repo-pages (make-hash-table-string))
@@ -58,7 +58,7 @@
       'RepoLink link 'RepoRelPath full 'EnableFeed #t 'FeedURL link 'NumTags (value "SELECT count(*) FROM release WHERE repo_id = ? AND sha1 <> ''" id)
       'NumReleases (value "SELECT count(*) FROM release WHERE repo_id = ? AND is_tag = 0 AND (is_draft = 0 OR ? = 1)" id (if (can 4) 1 0)) 'NumPackages (value "SELECT count(*) FROM package WHERE repo_id = ?" id)
       'NumOpenActionRuns (value "SELECT count(*) FROM action_run WHERE repo_id = ? AND status IN (4, 5, 6, 7)" id) 'Title full 'Repository o 'Owner (field o 'Owner []) 'IsRepositoryOwner (at-least? mode 4) 'IsRepositoryAdmin (at-least? mode 3)
-      'RepoOwnerIsOrganization (eqv? (hash-ref owner 'type) 1) 'CanWriteCode (can 1) 'CanWriteIssues (can 2) 'CanWritePulls (can 3) 'CanWriteActions (can 10) 'IsModerationEnabled #f
+      'RepoOwnerIsOrganization (eqv? (hash-ref owner 'type) 1) 'CanWriteCode (can 1) 'CanWriteIssues (can 2) 'CanWritePulls (can 3) 'CanWriteActions (can 10) 'IsModerationEnabled (moderation?)
       'CanSignedUserFork can-fork? 'UserAndOrgForks forks 'ShowForkModal (or (> (length forks) 1) (and can-fork? (pair? forks))) 'RepoCloneLink (field o 'CloneLink []) 'CloneButtonShowHTTPS #t
       'CloneButtonShowSSH (and (not (setting-on? "server.DISABLE_SSH" #f)) (or u (setting-on? "server.SSH_EXPOSE_ANONYMOUS" #f)) #t) 'CloneButtonOriginLink (field o 'CloneLink []) 'RepoSearchEnabled #f
       'OpenGraphTitle (hash-ref repo 'name) 'OpenGraphURL (field o 'HTMLURL []) 'OpenGraphType "object" 'OpenGraphDescription about 'OpenGraphImageURL (string-append (field o 'HTMLURL []) "/-/summary-card") 'OpenGraphImageWidth 1200 'OpenGraphImageHeight 600
@@ -170,7 +170,7 @@
     (put! rq 'RepositoryUploadEnabled #t 'Topics (repo-topics repo)
       'IsViewBranch (eq? type 'branch) 'IsViewTag (eq? type 'tag) 'IsViewCommit (eq? type 'commit) 'CanCreateBranch (and (>= (unit-mode mode 1) 2) (not (on? (hash-ref repo 'is_mirror))) (not (on? (hash-ref repo 'is_archived)))) 'BranchName (if (eq? type 'branch) name (field o 'DefaultBranch [])) 'RefName name 'TagName (if (eq? type 'tag) name "") 'BranchNameSubURL sub 'CommitID id 'TreePath path 'TreeNames names 'Paths paths
       'BranchLink branch-link 'TreeLink (if (null? names) branch-link (string-append branch-link "/" (path-escape-segments path))) 'CommitsCount (commit-count directory id) 'BranchesCount (length (ref-names refs "refs/heads/"))
-      'Branches (ref-names refs "refs/heads/") 'Tags (ref-names refs "refs/tags/") 'CanEditReadmeFile (and (eq? type 'branch) (>= (unit-mode mode 1) 2) (field o 'CanEnableEditor []))
+      'Branches (ref-names refs "refs/heads/") 'Tags (ref-names refs "refs/tags/") 'CanEditReadmeFile (and (eq? type 'branch) (or (>= (unit-mode mode 1) 2) (delegated? (rq-user rq) repo name)) (not (on? (hash-ref repo 'is_archived))) (field o 'CanEnableEditor []))
       'OpenWithEditorApps (map (lambda (a) (go-map 'DisplayName (car a) 'OpenURL (cadr a) 'IconHTML (svg (caddr a) 16 "tw-mr-2")))
                                '(("VS Code" "vscode://vscode.git/clone?url={url}" "gitea-open-with-vscode") ("VSCodium" "vscodium://vscode.git/clone?url={url}" "gitea-open-with-vscodium") ("Intellij IDEA" "jetbrains://idea/checkout/git?idea.required.plugins.id=Git4Idea&checkout.repo={url}" "gitea-open-with-jetbrains"))))))
 
@@ -334,6 +334,8 @@
       'RawFileLink (if lfs (string-append (repo-link* rq) ".git/info/lfs/objects/" lfs "/" (url-base64 (string->utf8 (entry-name e)))) ""))
     (when (text? bytes) (if (< size 8388608) (show-text! rq (entry-name e) bytes folder) (put! rq 'IsFileTooLarge #t 'IsTextFile #t 'FileSize size)))))
 
+;; what is wrong with a file, said above it: (lambda (path text) …) => words, or #f
+(def file-warnings (make-parameter []))
 ;; one file: Markdown rendered, text line by line with its colours, pictures shown, the rest to download
 ;; => (values its bytes, how many there are, its name in LFS or #f); of a large one in LFS only how it begins
 (def (what-it-holds repo-id bytes)
@@ -350,6 +352,7 @@
     (put! rq 'IsViewFile #t 'HideRepoInfo #t 'Title title 'OpenGraphTitle title 'OpenGraphURL (string-append (app-url) (hash-ref data 'Link)) 'OpenGraphNoDescription #t 'FileName name 'FileIsSymlink (equal? (entry-mode e) "120000") 'RawFileLink raw 'FileSize size 'IsLFSFile (and lfs #t)
       'IsTextFile text? 'IsRepresentableAsText text? 'IsDisplayingSource source? 'IsDisplayingRendered (not source?) 'IsTextSource text? 'CanCopyContent text? 'IsExecutable (equal? (entry-mode e) "100755") 'EscapeStatus plain-status 'HasSourceRenderedToggle markup?
       'CanEditFile (and text? may-edit? (not lfs) (not locked?)) 'CanDeleteFile (and may-edit? (not locked?)) 'EditFileTooltip (if lfs (tr "repo.editor.cannot_edit_lfs_files") (if text? (tip "repo.editor.edit_this_file" "repo.editor.fork_before_edit") (tr "repo.editor.cannot_edit_non_text_files"))) 'DeleteFileTooltip (tip "repo.editor.delete_this_file" "repo.editor.must_have_write_access"))
+    (when (and text? (not large?)) (let (l (filter-map (lambda (look) (look path (text-of bytes))) (file-warnings))) (unless (null? l) (put! rq 'FileWarning (joined l "\n")))))
     (cond
      ((not text?) (cond ((image-type name) (put! rq 'IsImageFile #t 'CanCopyContent #t)) (large? (put! rq 'IsFileTooLarge #t))))
      (large? (put! rq 'IsFileTooLarge #t))
@@ -385,7 +388,7 @@
      ((and caller (not (git-allowed? caller push?))) (plain 403 (string-append "This token needs the scope " (if push? "write" "read") ":repository.\n")))
      ((and (not repo) (equal? action "info/refs") (equal? (rq-method rq) "GET") (seen-elsewhere owner-name name (lambda (owner repo) (if caller (mode-by caller owner repo) (access-mode #f owner repo)))))
       => (lambda (to) (moved (string-append (repo-link to) (if wiki ".wiki" "") ".git/info/refs") (string-append "service=" service))))
-     ((or (not repo) (not (can? mode repo unit (if push? 2 1))) (and wiki (not push?) (not (file-exists? (repo-path repo))))) (plain 404 "Repository not found"))
+     ((or (not repo) (not (can? mode repo unit (if (and push? (not (begins? caller owner repo wiki))) 2 1))) (and wiki (not push?) (not (file-exists? (repo-path repo))))) (plain 404 "Repository not found"))
      ((being-made? repo) (plain 503 "Repository is being created, you could retry after it finished\n"))
      ((and push? (on? (hash-ref repo 'is_archived))) (plain 403 "This repo is archived. You can view files and clone it, but cannot push or open issues/pull-requests."))
      ((and push? (on? (hash-ref repo 'is_mirror))) (plain 403 "mirror repository is read-only"))
@@ -393,6 +396,9 @@
      ((equal? action "info/refs") (if (equal? (rq-method rq) "GET") (begin (when (and wiki push?) (init-wiki! repo)) (advertise rq repo service)) (plain 405 "Method not allowed")))
      ((not (and (equal? (rq-method rq) "POST") (equal? (header rq "Content-Type") (string-append "application/x-" service "-request")))) (plain 401 ""))
      (else (make-answer 200 [] (lambda (req res) (serve rq req res repo doer service push?)))))))
+;; who only reads the code may begin to push as well: a pull request for refs/for/…, or a branch they are let into. What moves is asked by the hook,
+;; so a token that can't write there must not get that far
+(def (begins? caller owner repo wiki) (and (not wiki) (>= (reach (call-only caller) owner repo) 2) (not (hash-get (call-user caller) 'task_reads_only))))
 (def (without-git s) (if (string-suffix? ".git" s) (substring s 0 (- (string-length s) 4)) s))
 (def (protocol rq) (let (p (header rq "Git-Protocol")) (if (and p (rx-find "^[0-9a-zA-Z]+=[0-9a-zA-Z]+(:[0-9a-zA-Z]+=[0-9a-zA-Z]+)*$" p)) [(string-append "GIT_PROTOCOL=" p)] [])))
 (def no-cache '(("Expires" . "Fri, 01 Jan 1980 00:00:00 GMT") ("Pragma" . "no-cache") ("Cache-Control" . "no-cache, max-age=0, must-revalidate")))

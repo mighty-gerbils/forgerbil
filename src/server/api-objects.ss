@@ -127,7 +127,7 @@
 (def (branch-json c repo name id)
   (let* ((rule (rule-for (hash-ref repo 'id) name)) (u (call-user c)) (writes? (and u (can? (call-mode c) repo 1 2) #t)) (of (lambda (column none) (if rule (hash-ref rule column) none))))
     (vector "name" name "commit" (payload-commit repo id) "protected" (and rule #t) "required_approvals" (or (of 'required_approvals 0) 0) "enable_status_check" (on? (of 'enable_status_check 0)) "status_check_contexts" (if (member (of 'status_check_contexts "[]") '(#f "" "null")) null (contexts-of (or rule (hash (status_check_contexts "[]")))))
-      "user_can_push" (and writes? (may-push? u repo rule) #t) "user_can_merge" (and writes? (may-merge-into? u repo rule) #t) "effective_branch_protection_name" (if (and rule (at-least? (call-mode c) 3)) (rule-name rule) ""))))
+      "user_can_push" (and (or writes? (and u (at-least? (call-mode c) 1) (>= (reach (call-only c) (call-owner c) repo) 2))) (may-push? u repo rule name) #t) "user_can_merge" (and writes? (may-merge-into? u repo rule) #t) "effective_branch_protection_name" (if (and rule (at-least? (call-mode c) 3)) (rule-name rule) ""))))
 
 ;;; Tags: (name kind object id person message signature)
 
@@ -178,6 +178,9 @@
 
 ;;; Pull requests
 
+(def shown-team* void)                      ; api-orgs has it
+(def (set-shown-team! f) (set! shown-team* f))
+(def (shown-team c t) (shown-team* c t #f))
 (def (pull-json c pr i repo)
   (let* ((of (cut hash-ref pr <>)) (id (of 'id)) (issue-id (hash-ref i 'id)) (directory (repo-path repo)) (title (text (hash-ref i 'name))) (draft? (and (work-in-progress title) #t)) (merged? (and (on? (of 'has_merged)) #t)) (url (issue-url repo i)) (base (text (of 'base_branch))) (branch (text (of 'head_branch)))
          (agit? (eqv? (of 'flow) 1)) (same? (eqv? (of 'head_repo_id) (of 'base_repo_id))) (head-row (and (not agit?) (repo-by-id (of 'head_repo_id)))) (head-mode (cond ((not head-row) 0) (same? (call-mode c)) (else (mode-by c (user-by-id (hash-ref head-row 'owner_id)) head-row)))) (head-repo (and head-row (or same? (shown-repo? (user-by-id (hash-ref head-row 'owner_id)) head-row head-mode)) head-row))
@@ -186,7 +189,8 @@
          (reviewers (rows "SELECT reviewer_id FROM review WHERE id IN (SELECT max(id) FROM review WHERE issue_id = ? AND reviewer_team_id = 0 AND type IN (1, 3, 4) AND dismissed = 0 AND original_author_id = 0 GROUP BY issue_id, reviewer_id) ORDER BY updated_unix" issue-id)))
     (let-values (((first all) (assignees-json issue-id)))
       (vector "id" id "url" (issue-api-url repo i) "number" (of 'index) "user" (user-for c (writer (hash-ref i 'poster_id))) "title" title "body" (text (hash-ref i 'content)) "labels" (labels-json issue-id repo) "milestone" (milestone-of i) "assignee" first "assignees" all
-        "requested_reviewers" (map (lambda (r) (plain-user (writer (hash-ref r 'reviewer_id)))) (filter (lambda (r) (on? (hash-ref r 'reviewer_id))) reviewers)) "requested_reviewers_teams" [] "state" (if (on? (hash-ref i 'is_closed)) "closed" "open") "draft" draft? "is_locked" (and (on? (hash-ref i 'is_locked)) #t)
+        "requested_reviewers" (map (lambda (r) (plain-user (writer (hash-ref r 'reviewer_id)))) (filter (lambda (r) (on? (hash-ref r 'reviewer_id))) reviewers)) "requested_reviewers_teams" (filter-map (lambda (r) (let (t (row "SELECT * FROM team WHERE id = ?" (hash-ref r 'reviewer_team_id))) (and t (shown-team* c t #t))))
+                                               (rows "SELECT reviewer_team_id FROM review WHERE id IN (SELECT max(id) FROM review WHERE issue_id = ? AND reviewer_team_id <> 0 AND original_author_id = 0 GROUP BY issue_id, reviewer_team_id) ORDER BY updated_unix" issue-id)) "state" (if (on? (hash-ref i 'is_closed)) "closed" "open") "draft" draft? "is_locked" (and (on? (hash-ref i 'is_locked)) #t)
         "comments" (number (hash-ref i 'num_comments)) "review_comments" (value "SELECT count(*) FROM comment WHERE issue_id = ? AND type = 22" issue-id) "additions" (cadr stat) "deletions" (caddr stat) "changed_files" (car stat) "html_url" url "diff_url" (string-append url ".diff") "patch_url" (string-append url ".patch")
         "mergeable" (and (not draft?) (not (memv (number (of 'status)) '(0 1 4)))) "merged" merged? "merged_at" (if merged? (time-of (of 'merged_unix)) null) "merge_commit_sha" (if merged? (text (of 'merged_commit_id)) null)
         "merged_by" (let (u (and merged? (writer (of 'merger_id)))) (if u (plain-user u) null)) "allow_maintainer_edit" (and (on? (of 'allow_maintainer_edit)) #t)

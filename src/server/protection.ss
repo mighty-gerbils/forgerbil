@@ -42,9 +42,19 @@
   (let ((id (hash-ref u 'id)) (teams (ids-in r teams)))
     (or (and (memv id (ids-in r users)) #t)
         (and (pair? teams) (value (string-append "SELECT id FROM team_user WHERE uid = ? AND team_id IN (" (joined (map number->string teams) ", ") ") LIMIT 1") id) #t))))
-;; rule: #f where none is
-(def (may-push? u repo rule)
-  (and (writes-to? u repo) (or (not rule) (and (on? (hash-ref rule 'can_push)) (or (not (on? (hash-ref rule 'enable_whitelist))) (listed? u rule 'whitelist_user_i_ds 'whitelist_team_i_ds))))))
+;; an open pull request from this branch (#f: from any), whose poster lets maintainers edit it and may write it themselves: then who may write
+;; where it goes may write the branch too (CanMaintainerWriteToBranch), but nothing else here
+(def (delegated? u repo branch)
+  (and u (not (actions-user? u)) (not (wiki? repo)) (can? (mode-of u (hash-ref repo 'id)) repo 1 1)
+       (ormap (lambda (r)
+                (let ((base (repo-by-id (hash-ref r 'base_repo_id))) (poster (user-by-id (hash-ref r 'poster_id))))
+                  (and base poster (not (on? (hash-ref base 'is_archived))) (writes-to? poster repo) (writes-to? u base))))
+              (apply rows (string-append "SELECT p.base_repo_id, i.poster_id FROM pull_request p JOIN issue i ON i.id = p.issue_id WHERE p.head_repo_id = ? AND p.base_repo_id <> p.head_repo_id AND p.flow = 0 AND p.allow_maintainer_edit = 1 AND p.has_merged = 0 AND i.is_closed = 0" (if branch " AND p.head_branch = ?" ""))
+                     (hash-ref repo 'id) (if branch [branch] [])))))
+(def (writes-branch? u repo branch) (or (writes-to? u repo) (delegated? u repo branch)))
+;; rule: #f where none is; branch: which one is meant, for who writes only that
+(def (may-push? u repo rule (branch #f))
+  (and (or (writes-to? u repo) (and (not rule) branch (delegated? u repo branch))) (or (not rule) (and (on? (hash-ref rule 'can_push)) (or (not (on? (hash-ref rule 'enable_whitelist))) (listed? u rule 'whitelist_user_i_ds 'whitelist_team_i_ds))))))
 (def (key-may-push? rule) (or (not rule) (and (on? (hash-ref rule 'can_push)) (or (not (on? (hash-ref rule 'enable_whitelist))) (on? (hash-ref rule 'whitelist_deploy_keys))))))
 (def (may-merge-into? u repo rule)
   (and (writes-to? u repo) (or (not rule) (not (on? (hash-ref rule 'enable_merge_whitelist))) (listed? u rule 'merge_whitelist_user_i_ds 'merge_whitelist_team_i_ds))))
@@ -54,7 +64,7 @@
     (if (and rule (on? (hash-ref rule 'enable_approvals_whitelist))) (listed? u rule 'approvals_whitelist_user_i_ds 'approvals_whitelist_team_i_ds) (and (writes-to? u repo) #t))))
 ;; may u bring a branch up to date with another: => (values by merging, by rebasing); rebasing needs a forced push
 (def (may-update? u repo branch)
-  (let* ((rule (rule-for (hash-ref repo 'id) branch)) (merging? (and (may-push? u repo rule) (may-merge-into? u repo rule) #t))) (values merging? (and merging? (not rule)))))
+  (let* ((rule (rule-for (hash-ref repo 'id) branch)) (merging? (and (may-push? u repo rule branch) (or (may-merge-into? u repo rule) (and (not rule) (delegated? u repo branch))) #t))) (values merging? (and merging? (not rule)))))
 
 ;;; Files
 
@@ -94,7 +104,7 @@
             (else (string-append "Not allowed to push to protected branch " branch)))))))
 ;; the same for a change that u makes with a page or the API
 (def (change-refusal u repo branch old new)
-  (let (rule (rule-for (hash-ref repo 'id) branch)) (branch-refusal (repo-path repo) rule branch old new (may-push? u repo rule))))
+  (let (rule (rule-for (hash-ref repo 'id) branch)) (branch-refusal (repo-path repo) rule branch old new (may-push? u repo rule branch))))
 
 ;;; Tags. A pattern, or /a regular expression/. One of several rules that fit is enough to let someone; one that can't be read lets nobody.
 
@@ -150,43 +160,88 @@
 (def (push-begins! u repo key?)             ; => its name
   (let ((name (hex-encode (random-bytes 16))) (p (make-push u repo key? (all-refs (repo-path repo)) (current-seconds) #f)))
     (with-lock push-lock (lambda () (hash-put! under-way name p))) name))
+(def (push-named name) (with-lock push-lock (lambda () (hash-ref under-way name #f))))
 (def (push-ended! name) (with-lock push-lock (lambda () (let (p (hash-ref under-way name #f)) (when p (hash-remove! under-way name)) p))))
+;; whoever pushes, as they are now; a job is known by its token only
+(def (pusher p) (if (actions-user? (push-user p)) (push-user p) (user-by-id (hash-ref (push-user p) 'id))))
 ;; did it move anything: a refused one leaves the repository as it was
 (def (push-moved? p) (not (equal? (push-before p) (all-refs (repo-path (push-repo p))))))
 (def (forgotten-pushes age)                 ; names of those that began so many seconds ago
   (let (now (current-seconds)) (with-lock push-lock (lambda () (filter (lambda (name) (> (- now (push-since (hash-ref under-way name))) age)) (hash-keys under-way))))))
 
-;; lines: the push's name, the folder git keeps the new objects in until they are let in, then "old new ref" for each. => "ok", or why not
+;; lines: the push's name, the folder git keeps the new objects in until they are let in, "option …" for each of the push's options, then "old new ref" for each. => "ok", or why not
 (def (push-answer lines)
   (let* ((l (string-split lines #\newline)) (p (and (pair? l) (with-lock push-lock (lambda () (hash-ref under-way (car l) #f))))))
     (if (or (not p) (null? (cdr l))) "This push can't be checked."
-      (let* ((folder (path-strip-directory (cadr l))) (repo (let (r (repo-by-id (hash-ref (push-repo p) 'id))) (if (and r (wiki? (push-repo p))) (as-wiki r) r))) (user (user-by-id (hash-ref (push-user p) 'id))) (directory (and repo (repo-path repo)))
-             (changes (map (lambda (s) (let (m (rx-find "^([0-9a-f]{40,64}) ([0-9a-f]{40,64}) (refs/.+)$" s)) (and m (cdr m)))) (filter (lambda (s) (not (string=? s ""))) (cddr l)))))
+      (let* ((folder (path-strip-directory (cadr l))) (repo (let (r (repo-by-id (hash-ref (push-repo p) 'id))) (if (and r (wiki? (push-repo p))) (as-wiki r) r))) (user (pusher p)) (directory (and repo (repo-path repo)))
+             (changes (map (lambda (s) (let (m (rx-find "^([0-9a-f]{40,64}) ([0-9a-f]{40,64}) (refs/.+)$" s)) (and m (cdr m)))) (filter (lambda (s) (not (or (string=? s "") (string-prefix? "option " s)))) (cddr l)))))
         (set! (push-asked? p) #t)
         (cond
          ((or (not repo) (not user) (null? changes) (not (andmap values changes)) (not (or (string=? folder "") (rx-find "^tmp_objdir-incoming-[A-Za-z0-9]+$" folder)))) "This push can't be read.")
-         ((or (on? (hash-ref repo 'is_archived)) (not (or (push-key? p) (writes-to? user repo)))) "You may no longer push to this repository.")
+         ((on? (hash-ref repo 'is_archived)) "You may no longer push to this repository.")
+         ((ormap (lambda (s) (rx-find "^option (repo\\.private|repo\\.template)(=|$)" s)) (cddr l)) "Whether a repository is private or a template can't be set by pushing here: use its settings.")
          ((and (not (wiki? (push-repo p))) (ormap (lambda (c) (none-as-false (cadr c))) changes) (not (room-for? (hash-ref repo 'owner_id) "size:repos:all"))) "Quota exceeded")
          (else
           (parameterize ((more-environment (if (string=? folder "") [] [(string-append "GIT_OBJECT_DIRECTORY=" directory "/objects/" folder) (string-append "GIT_ALTERNATE_OBJECT_DIRECTORIES=" directory "/objects")])))
             (or (ormap (lambda (c) (ref-refusal user repo directory (push-key? p) (caddr c) (none-as-false (car c)) (none-as-false (cadr c)))) changes) "ok"))))))))
 (def (none-as-false id) (and (not (rx-find "^0+$" id)) id))
 (def (ref-refusal u repo directory key? ref old new)
-  (let (below (lambda (prefix) (and (string-prefix? prefix ref) (substring ref (string-length prefix) (string-length ref)))))
+  (let ((below (lambda (prefix) (and (string-prefix? prefix ref) (substring ref (string-length prefix) (string-length ref))))) (writes? (or key? (writes-to? u repo))) (here (string-append (hash-ref repo 'owner_name) "/" (hash-ref repo 'name))))
     (cond
-     ((and (wiki? repo) (or (below "refs/heads/") (below "refs/tags/"))) #f) ; rules are for the code
+     ((wiki? repo) (cond ((below "refs/for/") "Pull requests are not supported on the wiki.") ((below "refs/pull/") (string-append "Invalid ref: " ref)) (writes? #f) (else (not-to here u)))) ; rules are for the code
      ((below "refs/heads/")
       => (lambda (branch)
-           (if (and (not new) (string=? branch (text (hash-ref repo 'default_branch)))) (string-append "branch " branch " is the default branch and cannot be deleted")
-             (let (rule (rule-for (hash-ref repo 'id) branch)) (branch-refusal directory rule branch old new (if key? (key-may-push? rule) (may-push? u repo rule)))))))
+           (let (rule (rule-for (hash-ref repo 'id) branch))
+             (cond
+              ((not (or writes? (and new (delegated? u repo branch))))
+               (string-append "User '" (hash-ref u 'name) "' is not allowed to push to branch '" branch "' in '" here "'."
+                              (if (can? (mode-of u (hash-ref repo 'id)) repo 3 1) (string-append "\nIf you instead wanted to create a pull request to the branch '" branch "', please use:\ngit push origin HEAD:refs/for/" branch "/choose-a-descriptor\nYou might want to replace 'origin' with the name of your Git remote if it is different from origin. You can freely choose the descriptor to set it to a topic.\nYou can learn about creating pull requests with AGit in the documentation: https://forgejo.org/docs/v17.0/user/git-cli/agit-support/") "")))
+              ((and (not new) (string=? branch (text (hash-ref repo 'default_branch)))) (string-append "branch " branch " is the default branch and cannot be deleted"))
+              (else (branch-refusal directory rule branch old new (if key? (key-may-push? rule) (may-push? u repo rule branch))))))))
+     ((below "refs/for/") => (lambda (rest) (agit-refusal u repo directory key? ref rest new)))
+     ((below "refs/pull/") (pull-refusal u repo directory key? ref new writes?))
+     ((not writes?) (not-to here u))
      ((below "refs/tags/") => (lambda (name) (and (not (may-tag? (hash-ref u 'id) repo name)) (string-append "Tag " name " is protected"))))
-     ((below "refs/pull/") (string-append "Pull requests can't be changed by pushing to " ref ": push to their branch instead."))
-     ((or (below "refs/for/") (below "refs/drafts/") (below "refs/for-review/")) "Making pull requests by pushing (AGit) isn't possible on this server yet: push a branch and open one there.")
+     (else #f))))
+(def (not-to here u) (string-append "User '" (hash-ref u 'name) "' is not allowed to push to repository '" here "'."))
+
+;;; AGit: pull requests made by pushing to refs/for/<branch>/<topic>, without a fork; agit.ss does it, after this was asked. Who may read
+;;; the code and the pull requests may open one, as with a fork; who posted one, or may write, may push to it.
+
+(def (agit-refusal u repo directory key? ref rest new)
+  (cond
+   ((or key? (actions-user? u)) "Only people can make pull requests by pushing.")
+   ((let (mode (mode-of u (hash-ref repo 'id))) (not (and (can? mode repo 1 1) (can? mode repo 3 1)))) "User permission denied for creating pull-request.")
+   ((value "SELECT id FROM forgejo_blocked_user WHERE user_id = ? AND block_id = ?" (hash-ref repo 'owner_id) (hash-ref u 'id)) "You are blocked by who owns this repository.")
+   ((on? (hash-ref repo 'is_empty)) "Can't create pull request for an empty repository.")
+   ((not new) "Cannot delete a non-existent branch.")
+   ((not (agit-target directory rest)) (string-append "Unexpected ref: " ref)) (else #f)))
+;; "<branch>" or "<branch>/<topic>", both may have slashes in them: the whole if there is such a branch, else the shortest. => (branch . topic or #f), or #f
+(def (agit-target directory rest)
+  (if (branch-commit directory rest) (cons rest #f)
+    (let (n (string-length rest))
+      (let loop ((i 0)) (cond ((>= i (- n 1)) #f) ((and (char=? #\/ (string-ref rest i)) (> i 0) (branch-commit directory (substring rest 0 i))) (cons (substring rest 0 i) (substring rest (+ i 1) n))) (else (loop (+ i 1))))))))
+(def (pull-of-ref repo ref)                 ; refs/pull/N/head => its rows (pull request . issue), #f: there is none; or 'invalid
+  (let (m (rx-find "^refs/pull/([1-9][0-9]{0,14})/head$" ref))
+    (if (not m) 'invalid
+      (let (pr (row "SELECT * FROM pull_request WHERE base_repo_id = ? AND \"index\" = ?" (hash-ref repo 'id) (string->number (cadr m))))
+        (and pr (let (i (row "SELECT * FROM issue WHERE id = ?" (hash-ref pr 'issue_id))) (and i (cons pr i))))))))
+(def (pull-refusal u repo directory key? ref new writes?)
+  (let (found (pull-of-ref repo ref))
+    (cond
+     ((eq? found 'invalid) (string-append "Invalid ref: " ref))
+     ((not new) (and (not writes?) "Pull-requests cannot be deleted via git push.")) ; passed over, or git push --mirror would never work
+     ((not (and found (or writes? (let (mode (mode-of u (hash-ref repo 'id))) (and (can? mode repo 1 1) (can? mode repo 3 1)))))) (string-append "Unable to get pull request " (cadr (string-split (substring ref 5 (string-length ref)) #\/))))
+     ((or key? (actions-user? u)) "Only people can change pull requests by pushing.")
+     ((not (eqv? (hash-ref (car found) 'flow) 1))
+      (string-append "Only AGit pull-requests can be pushed via " ref (if (eqv? (hash-ref (car found) 'head_repo_id) (hash-ref repo 'id)) (string-append "\nPush to branch \"" (text (hash-ref (car found) 'head_branch)) "\" instead") "\nPush to the fork it comes from instead")))
+     ((or (on? (hash-ref (car found) 'has_merged)) (on? (hash-ref (cdr found) 'is_closed))) "This pull request is closed.")
+     ((not (or writes? (eqv? (hash-ref u 'id) (hash-ref (cdr found) 'poster_id)))) (string-append "User '" (hash-ref u 'name) "' is not allowed to push to pull request " (number->string (hash-ref (cdr found) 'index)) " of repository '" (hash-ref repo 'owner_name) "/" (hash-ref repo 'name) "'."))
      (else #f))))
 
 ;; how git is started for a push: with these arguments before "receive-pack", and these variables
 (def hooks (getenv "FORGERBIL_HOOKS" "/usr/local/lib/forgerbil/hooks"))
-(def push-arguments ["-c" (string-append "core.hooksPath=" hooks) "-c" "receive.hideRefs=refs/pull"])
+(def push-arguments ["-c" (string-append "core.hooksPath=" hooks) "-c" "receive.advertisePushOptions=true" "-c" "receive.procReceiveRefs=refs/for" "-c" "receive.procReceiveRefs=refs/pull"])
 (def address "")                            ; of this server, for the hook
 (def (server-address) address)
 (def (push-environment name) [(string-append "FORGERBIL_PUSH=" name) (string-append "FORGERBIL_ADDRESS=" address)])
@@ -195,5 +250,5 @@
 (def (pushes-checked?) hooks-work?)
 (def (start-hooks! listen)
   (set! address (string-append "http://" (rx-replace "^0\\.0\\.0\\.0:" (rx-replace "^inet[46]:" listen "") "127.0.0.1:")))
-  (set! hooks-work? (with-catch false (lambda () (string=? (string-trim (hook-says)) "here")))))
-(def (hook-says) (let (port (open-process [path: (string-append hooks "/pre-receive") arguments: ["here?"] stderr-redirection: #t])) (let (s (read-line port #f)) (close-port port) (if (string? s) s ""))))
+  (set! hooks-work? (andmap (lambda (name) (with-catch false (lambda () (string=? (string-trim (hook-says name)) "here")))) '("pre-receive" "proc-receive"))))
+(def (hook-says name) (let (port (open-process [path: (string-append hooks "/" name) arguments: ["here?"] stderr-redirection: #t])) (let (s (read-line port #f)) (close-port port) (if (string? s) s ""))))

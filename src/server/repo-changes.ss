@@ -3,7 +3,7 @@
 ;;; models/asymkey/ssh_key_deploy.go, models/repo/topic.go, star.go). Callers have checked who may. What can't be done is raised as
 ;;; `fault-of-repo` (repositories.ss). Rows and folders change together or not at all: folders move last, and back when anything fails.
 (import :std/string/misc "../text/patterns" :std/encoding/hex :std/encoding/json (only-in :std/crypto/random random-bytes)
-        (only-in "issue-view" issue-by-id) "../template/value" "settings" "helpers" "db" (only-in "quota" enough-room!) "events" "git" "model" "web" "issues" "issue-write" "pushes" (only-in "merges" merging) "orgs" "repositories"
+        (only-in "issue-view" issue-by-id) "../template/value" "settings" "helpers" "db" (only-in "quota" enough-room!) "reports" "events" "git" "model" "web" "issues" "issue-write" "pushes" (only-in "merges" merging) "orgs" "repositories"
         (only-in "accounts" key-line-of fingerprint-of) (only-in "files" file-path) (only-in "git" branch-commit))
 (export #t)
 
@@ -41,6 +41,7 @@
              (lambda (move!)
                (let* ((repo (as-now repo)) (id (id-of repo)) (given (lambda (k now) (let (p (assq k changes)) (if p (cdr p) now)))) (was? (and (on? (hash-ref repo 'is_private)) #t)))
                  (rename-rows! doer repo (given 'name (hash-ref repo 'name)))
+                 (keep-copy! of-repo id)
                  (run! "UPDATE repository SET description = ?, website = ?, is_template = ?, updated_unix = ? WHERE id = ?" (given 'description (text (hash-ref repo 'description))) (given 'website (text (hash-ref repo 'website))) (if (on? (given 'template (hash-ref repo 'is_template))) 1 0) (now) id)
                  (let (private? (let (base (and (on? (hash-ref repo 'is_fork)) (repo-by-id (or (hash-ref repo 'fork_id) 0)))) (if base (hides? base) (and (given 'private was?) #t)))) ; a fork is seen by who sees what it was made from
                    (unless (eq? private? was?)
@@ -52,6 +53,7 @@
   (let ((low (string-downcase name)) (old (hash-ref repo 'lower_name)) (id (id-of repo)) (owner (user-by-id (hash-ref repo 'owner_id))))
     (cond
      ((string=? name (hash-ref repo 'name)))
+     ((begin (keep-copy! of-repo id) #f))
      ((string=? low old) (run! "UPDATE repository SET name = ? WHERE id = ?" name id))
      (else
       (check-repo-name! name) (check-place! owner name)
@@ -243,13 +245,12 @@
    '("lfs_meta_object WHERE repository_id = ?" "issue_index WHERE group_id = ?" "action_run_index WHERE group_id = ?" "repo_redirect WHERE redirect_repo_id = ?" "repository WHERE id = ?")))
 
 (def (delete-repo! doer repo)
-  (when (reported? 2 (id-of repo)) (fault! 'reported (hash-ref repo 'name)))
   (close-pulls-from! doer repo)
   (let* ((id (id-of repo)) (files []) (aside (string-append (repositories) "/.forgerbil-gone-" (hex-encode (random-bytes 12)))) (aside-wiki (string-append aside "-wiki")))
     (with-moves
      (lambda (move!)
        (let ((repo (as-now repo)) (keys (map (cut hash-ref <> 'key_id) (rows "SELECT key_id FROM deploy_key WHERE repo_id = ?" id))))
-         (set! files (files-of repo))
+         (keep-repo! id) (set! files (files-of repo))
          (tell! doer repo 'repository "deleted") ; before its own hooks go
          (run! "UPDATE user SET num_stars = num_stars - 1 WHERE id IN (SELECT uid FROM star WHERE repo_id = ?)" id)
          (run! "UPDATE user SET num_repos = num_repos - 1 WHERE id = ?" (hash-ref repo 'owner_id))

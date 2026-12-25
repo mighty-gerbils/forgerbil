@@ -44,7 +44,6 @@
   (lambda (c pr i)
     (let* ((given (body c '(("title" text) ("body" text) ("base" text) ("assignee" text) ("assignees" texts) ("milestone" number) ("labels" numbers) ("state" text) ("due_date" time) ("unset_due_date" yes) ("allow_maintainer_edit" yes)))) (writer? (writes? c i)) (title (title-asked given)) (u (call-user c)) (repo (call-repo c)))
       (unless (or writer? (mine? u i)) (refuse "This is someone else's pull request."))
-      (when (given "allow_maintainer_edit") (stop 501 "allow_maintainer_edit is not ported yet."))
       (let* ((due (due-asked c given #t)) (close (and (given "state") [(closing-asked (given "state"))])) (base (or (given "base") "")) (milestone (and writer? (not (eqv? 0 (or (given "milestone") 0))) (milestone-asked c (given "milestone"))))
              (assignees (and writer? (or (given "assignees") (not (string=? "" (or (given "assignee") "")))) [(assignees-named c given)])) (labels (and writer? (given "labels"))) (target? (not (member base ["" (text (hash-ref pr 'base_branch))]))))
         (when (and close (merged? i)) (stop 412 "cannot change state of this pull request, it was already merged"))
@@ -56,6 +55,8 @@
         (when (and target? (not (merged? i)))
           (let (r (set-target! u pr base))
             (case r ((#t) (void)) ((closed) (stop 422 "issue is closed")) ((merged) (stop 409 "pull request has merged")) ((equal) (stop 422 "There are no changes between the head and the base")) ((gone) (stop 404 (string-append "new base '" base "' not exist"))) (else (there-already r))))))
+      (unless (eq? 'none (given "allow_maintainer_edit" 'none))
+        (unless (and (writes-code? c (hash-ref pr 'head_repo_id)) (let-in! u pr (given "allow_maintainer_edit"))) (refuse "SetAllowEdits: user not allowed to do this action")))
       (pull-answer c 201 (row-id pr)))))
 
 ;;; Merging, updating
@@ -92,7 +93,7 @@
 (define-pull-change! "POST" "/update"
   (lambda (c pr i)
     (when (or (closed? i) (on? (hash-ref pr 'has_merged))) (stop 422 "This pull request is closed or merged."))
-    (let* ((rebase? (string=? (asked c "style") "rebase")) (done (with-lock merging (lambda () (update! (call-user c) (call-repo c) i (repo-path (call-repo c)) rebase? (cut writes-code? c <>))))))
+    (let* ((rebase? (string=? (asked c "style") "rebase")) (done (with-lock merging (lambda () (update! (call-user c) (call-repo c) i (repo-path (call-repo c)) rebase? (lambda (id) (let (r (repo-by-id id)) (>= (reach (call-only c) (user-by-id (hash-ref r 'owner_id)) r) 2))))))))
       (cond ((string? done) (refuse done)) ((pair? done) (stop 409 (if rebase? "rebase failed because of conflict" "merge failed because of conflict"))) (else
         (case done ((#t up-to-date) (nothing 200)) ((not-allowed) (refuse "This branch can't be updated by you.")) ((gone) (missing "one of the branches isn't there")) (else (stop 409 "the branch moved in the meantime"))))))))
 
@@ -101,7 +102,7 @@
 (def states '((0 . "PENDING") (1 . "APPROVED") (2 . "COMMENT") (3 . "REQUEST_CHANGES") (4 . "REQUEST_REVIEW")))
 (def (review-json c r i)
   (let* ((of (cut hash-ref r <>)) (url (issue-url (call-repo c) i)) (said (value "SELECT id FROM comment WHERE type = 22 AND issue_id = ? AND review_id = ? LIMIT 1" (row-id i) (of 'id))))
-    (vector "id" (of 'id) "user" (if (on? (of 'reviewer_team_id)) null (user-for c (writer (of 'reviewer_id)))) "team" null "state" (cond ((assv (of 'type) states) => cdr) (else "")) "body" (text (of 'content)) "commit_id" (text (of 'commit_id)) "stale" (on? (of 'stale)) "official" (on? (of 'official))
+    (vector "id" (of 'id) "user" (if (on? (of 'reviewer_team_id)) null (user-for c (writer (of 'reviewer_id)))) "team" (let (t (and (on? (of 'reviewer_team_id)) (row "SELECT * FROM team WHERE id = ?" (of 'reviewer_team_id)))) (if t (shown-team c t) null)) "state" (cond ((assv (of 'type) states) => cdr) (else "")) "body" (text (of 'content)) "commit_id" (text (of 'commit_id)) "stale" (on? (of 'stale)) "official" (on? (of 'official))
       "dismissed" (on? (of 'dismissed)) "comments_count" (value "SELECT count(*) FROM comment WHERE type = 21 AND issue_id = ? AND review_id = ?" (row-id i) (of 'id)) "submitted_at" (time-of (of 'created_unix)) "updated_at" (time-of (of 'updated_unix)) "html_url" (if said (comment-link url said) "") "pull_request_url" url)))
 (def (remark-json c m r i)
   (let* ((of (cut hash-ref m <>)) (url (issue-url (call-repo c) i)) (line (number (of 'line))) (patch (text (of 'patch))) (at (text-at patch "\n@@")) (hunk (if at (substring patch (+ at 1) (string-length patch)) "")) (done (of 'resolve_doer_id)))
@@ -170,7 +171,6 @@
       (in-transaction
        (lambda ()
          (for-each (lambda (m)
-                     (unreported! 4 (row-id m))
                      (delete-comment! (call-user c) (call-repo c) m #f)) ; Forgejo tells nobody of a review's end
                    (rows "SELECT * FROM comment WHERE issue_id = ? AND review_id = ? AND type IN (21, 22, 32)" (row-id i) (row-id r)))
          (run! "DELETE FROM review WHERE id = ?" (row-id r))
@@ -197,18 +197,27 @@
 
 (def (requested c pr i add?)
   (let* ((given (body c '(("reviewers" texts) ("team_reviewers" texts)))) (u (call-user c)) (repo (call-repo c))
-         (l (unique (map (lambda (name) (let (who (if (string-index name #\@) (email-owner name) (user-by-name name))) (if who (row-id who) (missing-as (string-append "User '" name "' not exist"))))) (or (given "reviewers") [])))))
-    (when (pair? (or (given "team_reviewers") [])) (stop 501 "Asking a team for a review is not ported yet."))
+         (l (unique (map (lambda (name) (let (who (if (string-index name #\@) (email-owner name) (user-by-name name))) (if who (row-id who) (missing-as (string-append "User '" name "' not exist"))))) (or (given "reviewers") []))))
+         (teams (if (eqv? 1 (hash-ref (call-owner c) 'type)) (unique (map (lambda (name) (or (value "SELECT id FROM team WHERE org_id = ? AND lower_name = ?" (hash-ref repo 'owner_id) (string-downcase name)) (missing-as (string-append "Team '" name "' not exist")))) (or (given "team_reviewers") []))) []))
+         (teams (map (lambda (id) (row "SELECT * FROM team WHERE id = ?" id)) teams)))
+    (for-each (lambda (t) (unless (may-ask-team? u repo i t add?) (stop 422 (string-append (hash-ref t 'name) (if add? " can't be asked for a review by you" " can't be left out by you"))))) teams)
     (for-each (lambda (id) (let (who (user-by-id id)) (unless (and (eqv? 0 (hash-ref who 'type)) (may-be-asked? u repo i who add?)) (stop 422 (string-append (hash-ref who 'name) (if add? " can't be asked for a review by you" " can't be left out by you")))))) l)
     (unblocked! c i)
     (let (made (in-transaction
                 (lambda ()
+                  (append
                   (filter-map
                    (lambda (id)
                      (let* ((who (user-by-id id)) (last (last-review i id "1, 3, 4")) (asked? (and last (eqv? 4 (hash-ref last 'type)))))
                        (unless (if add? (ask! u repo i who) (ask-no-more! u repo i who)) (refuse "can't request a review for a closed or merged PR"))
                        (and add? (not asked?) (row-id (last-review i id "4")))))
-                   l))))
+                   l)
+                  (filter-map
+                   (lambda (t)
+                     (let (asked? (asked-team? i t))
+                       (unless (if add? (ask-team! u repo i t) (ask-team-no-more! u repo i t)) (refuse "can't request a review for a closed or merged PR"))
+                       (and add? (not asked?) (row-id (asked-team? i t)))))
+                   teams)))))
       (if add? (json 201 (map (lambda (id) (review-json c (review-now id) i)) made)) (nothing 204)))))
 (define-pull-change! "POST" "/requested_reviewers" (lambda (c pr i) (requested c pr i #t)))
 (define-pull-change! "DELETE" "/requested_reviewers" (lambda (c pr i) (requested c pr i #f)))

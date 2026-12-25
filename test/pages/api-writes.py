@@ -8,6 +8,8 @@ s = importlib.util.spec_from_file_location("writes", os.path.join(os.path.dirnam
 TOKENS = json.load(open(w.SCRATCH + "/tokens.json")); D, R, N = "all", "robin-all", None; kept = {}
 def tidy(v, reading=False):                                 # times made here; addresses
     if isinstance(v, dict) and "pull_request_review_id" in v: v = {**v, "id": "N"}   # numbers of remarks depend on when what follows a push is done
+    if isinstance(v, dict) and v.get("requested_reviewers_teams"): v = {**v, "requested_reviewers_teams": [x for i, x in enumerate(v["requested_reviewers_teams"]) if x not in v["requested_reviewers_teams"][:i]]}   # Forgejo says one team several times, now and then
+    if isinstance(v, dict) and "units_map" in v and v["units"]: v = {**v, "units": sorted(v["units"])}   # an owner's team: Go goes through a map
     if isinstance(v, dict) and "open_pr_counter" in v: v = {**v, "updated_at": ""}   # after a push, later
     if isinstance(v, dict) and v.get("parent"): v = {**v, "parent": {**v["parent"], "permissions": 0}}   # Forgejo gives the rights in the fork
     if isinstance(v, dict) and "mergeable" in v: v = {**v, "mergeable": "" if v["merged"] or v["state"] == "closed" or not reading else v["mergeable"]}   # the last look at it may still be going on

@@ -179,7 +179,7 @@
                 (run! "DELETE FROM branch WHERE repo_id = ? AND name = ? AND is_deleted = 1" id to)
                 (run! "UPDATE branch SET name = ?, updated_unix = ? WHERE repo_id = ? AND name = ?" to (now) id from)
                 (when home? (run! "UPDATE repository SET default_branch = ?, updated_unix = ? WHERE id = ?" to (now) id))
-                (run! "UPDATE pull_request SET base_branch = ? WHERE base_repo_id = ? AND base_branch = ? AND has_merged = 0" to id from) (run! "UPDATE pull_request SET head_branch = ? WHERE head_repo_id = ? AND head_branch = ? AND has_merged = 0" to id from)
+                (run! "UPDATE pull_request SET base_branch = ? WHERE base_repo_id = ? AND base_branch = ? AND has_merged = 0" to id from) (run! "UPDATE pull_request SET head_branch = ? WHERE head_repo_id = ? AND head_branch = ? AND has_merged = 0 AND flow = 0" to id from)
                 (run! "UPDATE protected_branch SET branch_name = ?, updated_unix = ? WHERE repo_id = ? AND branch_name = ?" to (now) id from)
                 (insert! "renamed_branch" 'repo_id id 'from from 'to to 'created_unix (now))
                 (feed! u repo 'code 17 "" 0 (string-append "refs/heads/" from)) (feed! u repo 'code 5 "" 0 (string-append "refs/heads/" to))

@@ -1,7 +1,7 @@
 ;;; admin-pages.ss: /admin: accounts, organisations, repositories, addresses, webhooks for everybody, notices, tasks and what app.ini says
 ;;; (routers/web/admin/*.go). Everything goes through `admin-page`, which lets only administrators in: a **security boundary**.
 (import (only-in "action-settings" settings-of-actions make-actions-place) (only-in "packages" packages-on?) (only-in "package-pages" admin-packages admin-packages-form) (only-in "lfs" lfs-on? lfs-folder) :std/string/misc "../text/patterns"
-        "pictures" (only-in "oauth" oauth-on? apps-of app-object built-in) (only-in "oauth-pages" apps-page! apps-post!) "../template/value" "settings" "locale" "helpers" "db" "git" "model" "web" "page" "accounts" "orgs" "org-pages" "people-changes" "tasks" "mail" (only-in "language" color) (only-in "issue-write" id-of) (only-in "issues" like set-field!)
+        "pictures" (only-in "oauth" oauth-on? apps-of app-object built-in) (only-in "oauth-pages" apps-page! apps-post!) "../template/value" "settings" "locale" "helpers" "db" "git" "model" "web" "page" "accounts" "orgs" "org-pages" "people-changes" "reports" (only-in "report-pages" reports-page report-details act-on-report!) "tasks" "mail" (only-in "language" color) (only-in "issue-write" id-of) (only-in "issues" like set-field!)
         (only-in "issue-forms" sign-in-first json-answer json-error go-to whole yes? longer?) (only-in "settings-pages" told sent-on) (only-in "signing" fault wrong! typed!) (only-in "people-pages" person-object) (only-in "repo-changes" delete-repo!) (only-in "repositories" try-making)
         (only-in "hook-pages" hooks-page make-hooked hook-shown handler-object types) (only-in "webhooks" hooks-of hook-by delete-hook!))
 (export admin-page)
@@ -13,13 +13,14 @@
      ((not u) (sign-in-first rq))
      ((not (on? (hash-ref u 'is_admin))) (make-answer 403 '(("Content-Type" . "text/plain; charset=utf-8") ("X-Content-Type-Options" . "nosniff")) (string->utf8 "Forbidden\n")))
      (else
-      (put! rq 'PageIsAdmin #t 'EnableOAuth2 (oauth-on?) 'EnablePackages (packages-on?) 'EnableModeration #f 'EnableActions (setting-on? "actions.ENABLED" #t) 'EnableFederation #f 'DatabaseType (new-object 'DatabaseType 'IsMySQL #f))
+      (put! rq 'PageIsAdmin #t 'EnableOAuth2 (oauth-on?) 'EnablePackages (packages-on?) 'EnableModeration (moderation?) 'EnableActions (setting-on? "actions.ENABLED" #t) 'EnableFederation #f 'DatabaseType (new-object 'DatabaseType 'IsMySQL #f))
       (if post? (admin-form rq u rest (form rq))
         (match rest
           ([] (dashboard rq)) (["system_status"] (put! rq 'SysStatus (system-status)) (page rq 200 "admin/system_status"))
           (["users"] (users-page rq)) (["users" "new"] (new-user-page rq)) (["users" id] (with-account rq id (cut account-page rq <>))) (["users" id "edit"] (with-account rq id (cut edit-page rq <>)))
           (["orgs"] (orgs-page rq)) (["repos"] (repos-page rq)) (["emails"] (emails-page rq)) (["notices"] (notices-page rq))
           (["config"] (config-page rq)) (["monitor" "cron"] (titled! rq "admin.monitor.cron" 'PageIsAdminMonitorCron) (put! rq 'Entries (tasks-shown)) (page rq 200 "admin/cron")) (["monitor" "stats"] (stats-page rq))
+          (["moderation" "reports"] (if (moderation?) (reports-page rq) (not-found rq))) (["moderation" "reports" "type" kind "id" id] (if (moderation?) (report-details rq kind id) (not-found rq)))
           (["packages"] (if (packages-on?) (admin-packages rq) (not-found rq)))
           (["applications"] (if (oauth-on?) (begin (apps!) (put! rq 'Applications (map app-object (apps-of 0)) 'BuiltinApplications (let (t (make-hash-table)) (for-each (lambda (b) (hash-put! t (string->symbol (car b)) #t)) built-in) t)) (page rq 200 "admin/applications/list")) (not-found rq)))
           (["applications" "oauth2" . more] (apps!) (if (oauth-on?) (apps-page! rq 0 "/admin/applications" "admin/applications/oauth2_edit" more) (not-found rq)))
@@ -38,6 +39,7 @@
     (["users" id "avatar" "delete"] (with-account rq id (lambda (x) (drop-picture! 'user x) (go-to (user-link x)))))
     (["emails" "activate"] (activate-email! rq u f)) (["emails" "delete"] (remove-email! rq f))
     (["repos" "delete"] (remove-repo! rq u f))
+    (["abuse_reports" "act"] (if (moderation?) (act-on-report! rq u f) (not-found rq)))
     (["notices" "delete"]
      (let (ids (filter-map (lambda (p) (and (equal? (car p) "ids[]") (string? (cdr p)) (rx-find "^[0-9]{1,15}$" (cdr p)) (string->number (cdr p)))) f))
        (for-each (cut run! "DELETE FROM notice WHERE id = ?" <>) ids) (flash! rq "success" (words "admin.notices.delete_success")) (make-answer 200 [] (u8vector))))

@@ -135,7 +135,7 @@
       (lambda (kind what)
         (case kind
           ((public) (again (tr-text "form.repository_force_private"))) ((blocked) (again (tr-text "repo.settings.new_owner_blocked_doer"))) ((waiting) (again (tr-text "repo.settings.transfer_in_progress"))) ((busy) (again "This repository is still being made."))
-          ((gone) (not-found rq)) ((reported) (told rq here "error" "This repository was reported. Deleting it isn't possible on this server until an administrator has dealt with that."))
+          ((gone) (not-found rq))
           (else (say-why! rq u (user-by-id (hash-ref repo 'owner_id)) kind what) (options-page rq repo o mode))))))
   (match action
     ("update"

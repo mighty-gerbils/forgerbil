@@ -8,6 +8,10 @@
 (def (code-writer! c)
   (unless (can? (call-mode c) (call-repo c) 1 2) (refuse "user should have a permission to write to a repo"))
   (when (on? (hash-ref (call-repo c) 'is_mirror)) (refuse "Git Repository is a mirror.")))
+;; as code-writer!, but who is let into this one branch by a pull request may write that; "" is the default one
+(def (branch-writer! c branch)
+  (let ((repo (call-repo c)) (u (call-user c)))
+    (if (and (not (can? (call-mode c) repo 1 2)) (not (on? (hash-ref repo 'is_mirror))) (can? (call-mode c) repo 1 1) (>= (reach (call-only c) (call-owner c) repo) 2) (delegated? u repo (if (string=? branch "") (text (hash-ref repo 'default_branch)) branch))) (void) (code-writer! c))))
 ;; a name for a branch: what git takes, 100 letters at most; "" when it wasn't sent
 (def (branch-asked given name)
   (let (s (given name ""))
@@ -41,7 +45,7 @@
 (def (change-files! c given changes statuses)
   (let* ((u (call-user c)) (repo (call-repo c))
          (branch (branch-asked given "branch")) (new-branch (branch-asked given "new_branch")) (message (given "message" "")))
-    (code-writer! c)
+    (branch-writer! c (if (string=? new-branch "") branch new-branch))
     (let*-values (((author committer author-at committer-at) (named-times u given))
                   ((id made) (write-files! u repo changes branch new-branch (if (string=? message "") (default-message changes) message) author committer author-at committer-at (given "signoff") (given "force_overwrite_new_branch"))))
       (unless id (stop (cond ((assq (car made) statuses) => cdr) (else (cdr (assq (car made) file-statuses)))) (cadr made)))
@@ -72,7 +76,7 @@
 (define-repo-change! "PUT" "contents/*" code 1
   (lambda (c path)
     (let (given (body c (append file-options '(("content" text) ("sha" text #t) ("from_path" text))) limit: largest-body))
-      (code-writer! c) (when (empty? c) (stop 422 "repo is empty"))
+      (branch-writer! c (let (new (branch-asked given "new_branch")) (if (string=? new "") (branch-asked given "branch") new))) (when (empty? c) (stop 422 "repo is empty"))
       (one-file c 200 given (make-file-change "update" path (text-or-none (given "from_path")) (given "sha") (content-of (given "content" ""))) []))))
 (define-repo-change! "DELETE" "contents/*" code 1
   (lambda (c path) (let (given (body c (append file-options '(("sha" text #t))))) (one-file c 200 given (make-file-change "delete" path #f (given "sha") (u8vector)) '((branch-there . 400) (path . 400) (sha . 400))))))

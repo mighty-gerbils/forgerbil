@@ -2,10 +2,12 @@
 ;;; tells of it, references, counts, notifications and the feed (models/issues, services/issue, services/feed,
 ;;; services/uinotification). Whoever calls these has checked that the user may, and is in a transaction.
 (import (only-in "projects" project-of-issue into-project!) :std/string/misc "../text/patterns"
-        "../template/value" "settings" "helpers" "db" "files" "events" "model" "markup" "issues" "issue-view")
+        "../template/value" "settings" "helpers" "db" "files" "events" "model" "markup" "issues" "issue-view" "reports")
 (export #t)
 
-(def now current-seconds)
+;; when a change is made: now, or the time somebody gave with it by the API (updated_at), for the issue and what is written into its history
+(def acting-at (make-parameter #f))
+(def (now) (or (acting-at) (current-seconds)))
 (def (id-of r) (hash-ref r 'id))
 (def (pull? i) (on? (hash-ref i 'is_pull)))
 (def (closed? i) (on? (hash-ref i 'is_closed)))
@@ -21,8 +23,6 @@
   (and (apply value (string-append "SELECT id FROM forgejo_blocked_user WHERE block_id = ? AND user_id IN (" (joined (map (lambda (_) "?") by) ", ") ") LIMIT 1") (id-of u) by) #t))
 (def (blocked-here? u repo i) (blocked? u (hash-ref i 'poster_id) (hash-ref repo 'owner_id)))
 (def (may-write? u repo pull?) (can? (mode-of u (id-of repo)) repo (if pull? 3 2) 2))
-;; someone reported this text, and Forgejo keeps a copy of it before it changes: not ported
-(def (reported? kind id) (and (value "SELECT id FROM abuse_report WHERE content_type = ? AND content_id = ? AND shadow_copy_id IS NULL LIMIT 1" kind id) #t))
 
 ;;; Comments
 
@@ -41,10 +41,10 @@
 (def (touch! issue) (run! "UPDATE issue SET updated_unix = ? WHERE id = ?" (now) issue))
 (def (count-comments! issue) (run! "UPDATE issue SET num_comments = (SELECT count(*) FROM comment WHERE issue_id = ? AND type IN (0, 22)) WHERE id = ?" issue issue))
 (def (count-label! id)
-  (run! "UPDATE label SET num_issues = (SELECT count(*) FROM issue_label WHERE label_id = label.id), num_closed_issues = (SELECT count(*) FROM issue_label JOIN issue ON issue_label.issue_id = issue.id WHERE issue_label.label_id = label.id AND issue.is_closed = 1), updated_unix = ? WHERE id = ?" (now) id))
+  (run! "UPDATE label SET num_issues = (SELECT count(*) FROM issue_label WHERE label_id = label.id), num_closed_issues = (SELECT count(*) FROM issue_label JOIN issue ON issue_label.issue_id = issue.id WHERE issue_label.label_id = label.id AND issue.is_closed = 1), updated_unix = ? WHERE id = ?" (current-seconds) id))
 (def (count-milestone! id)
   (when (and id (> id 0))
-    (run! "UPDATE milestone SET num_issues = (SELECT count(*) FROM issue WHERE milestone_id = milestone.id), num_closed_issues = (SELECT count(*) FROM issue WHERE milestone_id = milestone.id AND is_closed = 1), updated_unix = ? WHERE id = ?" (now) id)
+    (run! "UPDATE milestone SET num_issues = (SELECT count(*) FROM issue WHERE milestone_id = milestone.id), num_closed_issues = (SELECT count(*) FROM issue WHERE milestone_id = milestone.id AND is_closed = 1), updated_unix = CASE WHEN ? = 1 AND updated_unix > ? THEN updated_unix ELSE ? END WHERE id = ?" (if (acting-at) 1 0) (now) (now) id)
     (run! "UPDATE milestone SET completeness = 100 * num_closed_issues / (CASE WHEN num_issues > 0 THEN num_issues ELSE 1 END) WHERE id = ?" id)))
 
 ;;; References: #12 in a text puts a line into issue 12 (models/issues/issue_xref.go). Actions: 0 none, 1 closes, 2 reopens, 3 no longer there.
@@ -98,15 +98,15 @@
          (when (and to (may-read? to repo (pull? i)))
            (let (old (row "SELECT id, status FROM notification WHERE user_id = ? AND issue_id = ?" id issue))
              (cond
-              ((not old) (insert! "notification" 'user_id id 'repo_id (id-of repo) 'status 1 'source (if (pull? i) 2 1) 'issue_id issue 'comment_id comment 'created_unix (now) 'updated_unix (now)))
-              ((eqv? (hash-ref old 'status) 2) (run! "UPDATE notification SET status = 1, comment_id = ?, updated_unix = ? WHERE id = ?" comment (now) (id-of old)))
-              (else (run! "UPDATE notification SET updated_unix = ? WHERE id = ?" (now) (id-of old))))))))
+              ((not old) (insert! "notification" 'user_id id 'repo_id (id-of repo) 'status 1 'source (if (pull? i) 2 1) 'issue_id issue 'comment_id comment 'created_unix (current-seconds) 'updated_unix (current-seconds)))
+              ((eqv? (hash-ref old 'status) 2) (run! "UPDATE notification SET status = 1, comment_id = ?, updated_unix = ? WHERE id = ?" comment (current-seconds) (id-of old)))
+              (else (run! "UPDATE notification SET updated_unix = ? WHERE id = ?" (current-seconds) (id-of old))))))))
      to)))
 
 (def (everyone-watching repo) (map (cut hash-ref <> 'user_id) (rows "SELECT user_id FROM watch WHERE repo_id = ? AND (watch_selection_issues OR watch_selection_pull_requests OR watch_selection_releases)" (id-of repo)))) ; who once said no is still in the table
 ;; an entry of the dashboard, for who did it and who watches. kind: a number of Forgejo's ActionType; pull?: 'code for a push, 'release for a release
 (def (feed! u repo pull? kind content comment (ref ""))
-  (let* ((me (id-of u)) (owner (user-by-id (hash-ref repo 'owner_id))) (away (who-blocked u)) (at (now))
+  (let* ((me (id-of u)) (owner (user-by-id (hash-ref repo 'owner_id))) (away (who-blocked u)) (at (current-seconds))
          (add (lambda (id) (insert! "action" 'user_id id 'op_type kind 'act_user_id me 'repo_id (id-of repo) 'comment_id comment 'ref_name ref 'is_private (if (on? (hash-ref repo 'is_private)) 1 0) 'content content 'created_unix at))))
     (add me)
     (when (and owner (eqv? (hash-ref owner 'type) 1) (not (eqv? me (id-of owner)))) (add (id-of owner)))
@@ -180,18 +180,21 @@
 (def (stop-watch! u repo i)
   (let (w (row "SELECT * FROM stopwatch WHERE user_id = ? AND issue_id = ?" (id-of u) (id-of i)))
     (when w
-      (let* ((seconds (- (now) (hash-ref w 'created_unix))) (time (insert! "tracked_time" 'issue_id (id-of i) 'user_id (id-of u) 'created_unix (now) 'time seconds 'deleted 0)))
+      (let* ((seconds (- (current-seconds) (hash-ref w 'created_unix))) (time (insert! "tracked_time" 'issue_id (id-of i) 'user_id (id-of u) 'created_unix (current-seconds) 'time seconds 'deleted 0)))
         (add-comment! u repo i 13 'content (seconds->text seconds) 'time_id time)
         (run! "DELETE FROM stopwatch WHERE id = ?" (id-of w))))))
 
+(def draft-no-more (make-parameter void))   ; (repo i): code-owners.ss
 (def (rename! u repo i title)
   (let ((title (cut-at title 255)) (old (text (hash-ref i 'name))))
+    (keep-copy! of-issue (id-of i))
     (run! "UPDATE issue SET name = ? WHERE id = ?" title (id-of i))
     (add-comment! u repo i 10 'old_title old 'new_title title)
     (let (i (issue-by-id (id-of i)))
       (add-references! u repo i 0 (issue-texts i) #t)
       (when (and (pull? i) (work-in-progress old) (not (work-in-progress title))) (notify! u repo i 0) (post! u repo i 'ready))
       (tell! u repo 'issue i "edited" from: (cons "title" old))
+      (when (and (pull? i) (work-in-progress old) (not (work-in-progress title))) ((draft-no-more) repo i))
       i)))
 
 ;; the versions of a text that people can look at: the first, the last, and at most 18 others
@@ -206,6 +209,7 @@
 (def (rewrite! u repo i content version)    ; => the issue as it is now, or #f: someone else changed it in the meantime
   (and (eqv? version (value "SELECT content_version FROM issue WHERE id = ?" (id-of i)))
        (let (id (id-of i))
+         (keep-copy! of-issue id)
          (unless (versions? id 0) (keep-version! (hash-ref i 'poster_id) id 0 (hash-ref i 'created_unix) (text (hash-ref i 'content)) #t))
          (run! "UPDATE issue SET content = ?, content_version = ?, updated_unix = ? WHERE id = ?" content (+ version 1) (now) id)
          (keep-version! (id-of u) id 0 (now) content #f)
@@ -214,6 +218,7 @@
 (def (rewrite-comment! u repo i c content version)
   (and (eqv? version (hash-ref c 'content_version))
        (let* ((id (id-of c)) (issue (id-of i)) (kept? (and (not (string=? content (text (hash-ref c 'content)))) (not (pending-comment? c)))))
+         (keep-copy! of-comment id)
          (when (and kept? (not (versions? issue id))) (keep-version! (hash-ref c 'poster_id) issue id (hash-ref c 'created_unix) (text (hash-ref c 'content)) #t))
          (run! "UPDATE comment SET content = ?, content_version = ?, updated_unix = ? WHERE id = ?" content (+ version 1) (now) id)
          (when (memv (hash-ref c 'type) '(0 21)) (add-references! u repo i id [content] #t))
@@ -222,6 +227,7 @@
 (def (delete-comment! u repo c (told? #t))
   (let ((id (id-of c)) (review (or (hash-ref c 'review_id) 0)) (pending? (pending-comment? c)))
     (when (and told? (not pending?)) (tell! u repo 'comment (issue-by-id (hash-ref c 'issue_id)) c "deleted"))
+    (keep-copy! of-comment id)
     (run! "DELETE FROM comment WHERE id = ?" id) (drop-files! (rows "SELECT * FROM attachment WHERE comment_id = ?" id)) (run! "DELETE FROM issue_content_history WHERE comment_id = ?" id)
     (when (memv (hash-ref c 'type) '(0 22)) (count-comments! (hash-ref c 'issue_id)))
     (run! "DELETE FROM action WHERE comment_id = ?" id)
@@ -271,8 +277,8 @@
     (run! "UPDATE issue SET ref = ? WHERE id = ?" ref (id-of i)) (add-comment! u repo i 33 'old_ref (short old) 'new_ref (short ref))))
 (def (set-locked! u repo i lock? reason) (run! "UPDATE issue SET is_locked = ? WHERE id = ?" (if lock? 1 0) (id-of i)) (add-comment! u repo i (if lock? 23 24) 'content reason))
 (def (watch! u i on?*)
-  (if (value "SELECT id FROM issue_watch WHERE user_id = ? AND issue_id = ?" (id-of u) (id-of i)) (run! "UPDATE issue_watch SET is_watching = ?, updated_unix = ? WHERE user_id = ? AND issue_id = ?" (if on?* 1 0) (now) (id-of u) (id-of i))
-    (insert! "issue_watch" 'user_id (id-of u) 'issue_id (id-of i) 'is_watching (if on?* 1 0) 'created_unix (now) 'updated_unix (now))))
+  (if (value "SELECT id FROM issue_watch WHERE user_id = ? AND issue_id = ?" (id-of u) (id-of i)) (run! "UPDATE issue_watch SET is_watching = ?, updated_unix = ? WHERE user_id = ? AND issue_id = ?" (if on?* 1 0) (current-seconds) (id-of u) (id-of i))
+    (insert! "issue_watch" 'user_id (id-of u) 'issue_id (id-of i) 'is_watching (if on?* 1 0) 'created_unix (current-seconds) 'updated_unix (current-seconds))))
 
 (def (pins i) (or (value "SELECT max(pin_order) FROM issue WHERE repo_id = ? AND is_pull = ?" (hash-ref i 'repo_id) (hash-ref i 'is_pull)) 0))
 (def (pinned i) (or (hash-ref i 'pin_order) 0))
@@ -293,7 +299,7 @@
 ;; an issue and all that belongs to it
 (def (delete-issue! i)
   (let (id (id-of i))
-         (drop-files! (rows "SELECT * FROM attachment WHERE issue_id = ?" id))
+         (keep-issue! id) (drop-files! (rows "SELECT * FROM attachment WHERE issue_id = ?" id))
          (let (labels (rows "SELECT label_id FROM issue_label WHERE issue_id = ?" id))
            (run! "DELETE FROM action WHERE comment_id IN (SELECT id FROM comment WHERE issue_id = ?)" id)
            (run! "DELETE FROM action WHERE repo_id = ? AND op_type IN (6, 7) AND (content LIKE ? OR content LIKE ?)" (hash-ref i 'repo_id) (string-append (number->string (hash-ref i 'index)) "|%") (string-append "[\"" (number->string (hash-ref i 'index)) "\",%"))

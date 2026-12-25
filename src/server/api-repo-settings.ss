@@ -24,7 +24,6 @@
         ((exists) (stop 422 (string-append "repo name is already taken [name: " what "]"))) ((reserved) (stop 422 (string-append "repo name is reserved [name: " what "]"))) ((pattern) (stop 422 (string-append "repo name's pattern is not allowed [name: " what "]")))
         ((files) (stop 409 "There are files of a repository by this name already. An administrator has to look at them.")) ((public) (stop 422 "cannot change private repository to public")) ((blocked) (stop 403 "user is blocked by the new owner"))
         ((waiting) (stop 409 "repository is already being transferred")) ((busy) (stop 409 "This repository is still being made.")) ((team) (stop 403 (string-append "team " what " belongs not to this organization"))) ((gone) (missing))
-        ((reported) (stop 409 "This repository was reported. Deleting it isn't possible on this server until an administrator has dealt with that."))
         ((key-here) (stop 422 "This key has already been added to this repository")) ((key-taken) (stop 422 "Key content has been used as non-deploy key")) ((key-named) (stop 422 "A key with the same name already exists"))
         ((limit) (stop 409 "The new owner may not have more repositories.")) (else (stop 422 "[Name]: AlphaDashDot"))))))
 

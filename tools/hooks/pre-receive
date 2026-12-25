@@ -5,6 +5,7 @@ no() { printf '%s\n' "$1" >&2; exit 1; }
 umask 077
 f=$(mktemp /tmp/forgerbil-push-XXXXXX) || no "This push can't be checked."
 trap 'rm -f "$f"' EXIT
-{ printf '%s\n%s\n' "$FORGERBIL_PUSH" "$GIT_QUARANTINE_PATH"; cat; } > "$f" || no "This push can't be checked."
+options() { i=0; while [ "$i" -lt "${GIT_PUSH_OPTION_COUNT:-0}" ]; do eval "printf 'option %s\\n' \"\$GIT_PUSH_OPTION_$i\""; i=$((i + 1)); done; }
+{ printf '%s\n%s\n' "$FORGERBIL_PUSH" "$GIT_QUARANTINE_PATH"; options; cat; } > "$f" || no "This push can't be checked."
 answer=$(wget -q -O - -Y off --post-file "$f" "$FORGERBIL_ADDRESS/api/internal/push") || no "This push can't be checked."
 [ "$answer" = ok ] || no "Forgejo: ${answer:-This push can't be checked.}"
