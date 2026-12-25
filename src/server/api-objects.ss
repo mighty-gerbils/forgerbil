@@ -32,7 +32,7 @@
       "starred_repos_count" (number (of 'num_stars)) "username" (of 'name))))
 (def (user-for c u) (let (me (call-user c)) (user-json u (and me #t) (and me (not (outward)) (or (eqv? (hash-ref me 'id) (hash-ref u 'id)) (on? (hash-ref me 'is_admin))) #t))))
 (def (plain-user u) (user-json u #f #f))
-(def (writer id) (or (and id (> id 0) (user-by-id id)) ghost-row))
+(def (writer id) (or (and id (> id 0) (user-by-id id)) (if (eqv? id -2) actions-row ghost-row)))
 (def (email-owner email) (owner-of-address email))
 
 ;;; Repositories. A parent they may not read isn't shown, and the rights in it are theirs in it (Forgejo gives those in the fork).

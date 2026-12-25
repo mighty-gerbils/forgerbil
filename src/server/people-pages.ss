@@ -3,7 +3,7 @@
 ;;; routers/web/feed/profile.go). Whom somebody may see is asked of sees-owner?, a hidden one is a 404 like one that isn't there.
 (import :std/net/http/server :std/string/misc "../text/patterns"
         (only-in "issues" data) "../template/value" "settings" "locale" "helpers" "db" "model" (only-in "gpg-keys" exported-keys) "web" "page" "sanitize" "markup" "repo" "activity" "org-pages" "orgs"
-        (only-in "issues" set-field! like ghost-row) (only-in "issue-write" id-of) (only-in "issue-forms" sign-in-first json-answer yes?) (only-in "accounts" keys-of) (only-in "release-pages" feed-answer))
+        (only-in "issues" set-field! like ghost-row actions-row) (only-in "issue-write" id-of) (only-in "issue-forms" sign-in-first json-answer yes?) (only-in "accounts" keys-of) (only-in "release-pages" feed-answer))
 (export name-page name-form explore-page avatar-by-name avatar-by-hash whole-sitemap person-object feed-item feeds? from-follow with-person counts! assign-card!)
 
 (def (admin? u) (and u (on? (hash-ref u 'is_admin))))
@@ -144,7 +144,7 @@
         (filter-map (cut feed-item <> me) (apply rows (string-append "SELECT action.*" from " ORDER BY action.created_unix DESC LIMIT ?") (append given [30]))) atom?))))
 (def (after s p) (if (string-prefix? p s) (substring s (string-length p) (string-length s)) s))
 (def (feed-item a me)
-  (let* ((of (cut hash-ref a <>)) (u (or (user-by-id (of 'act_user_id)) ghost-row)) (repo (repo-by-id (of 'repo_id))) (base (string-append (app-url) (after (repo-link repo) "/"))) (short (string-append (ellipsis (hash-ref repo 'owner_name) 20) "/" (ellipsis (hash-ref repo 'name) 33)))
+  (let* ((of (cut hash-ref a <>)) (u (or (user-by-id (of 'act_user_id)) (if (eqv? (of 'act_user_id) -2) actions-row ghost-row))) (repo (repo-by-id (of 'repo_id))) (base (string-append (app-url) (after (repo-link repo) "/"))) (short (string-append (ellipsis (hash-ref repo 'owner_name) 20) "/" (ellipsis (hash-ref repo 'name) 33)))
          (content (text (of 'content))) (ref (text (of 'ref_name))) (branch (after ref "refs/heads/")) (tag (after ref "refs/tags/")) (info (infos content)) (nth (lambda (n) (if (> (length info) n) (list-ref info n) ""))) (k (kind (of 'op_type)))
          (issue (string-append base "/issues/" (path-escape (nth 0)))) (pull (string-append base "/pulls/" (path-escape (nth 0)))) (comment (and (on? (of 'comment_id)) (row "SELECT c.*, i.\"index\" AS number, i.is_pull AS pull FROM comment c JOIN issue i ON i.id = c.issue_id WHERE c.id = ?" (of 'comment_id))))
          (at-comment (and comment (string-append base (if (on? (hash-ref comment 'pull)) "/pulls/" "/issues/") (number->string (hash-ref comment 'number)) "#issuecomment-" (number->string (id-of comment)))))

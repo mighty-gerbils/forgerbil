@@ -83,7 +83,7 @@
   (in-transaction
    (lambda ()
      (run! "UPDATE repository SET is_archived = ?, archived_unix = ? WHERE id = ?" (if archived? 1 0) (if archived? (now) 0) (id-of repo))
-     (when archived? (forget-schedules! (id-of repo))))))
+     (if archived? (forget-schedules! (id-of repo)) (tell! #f (repo-by-id (id-of repo)) 'default-branch)))))
 (def (forget-schedules! id) (run! "DELETE FROM action_schedule_spec WHERE repo_id = ?" id) (run! "DELETE FROM action_schedule WHERE repo_id = ?" id))
 (def (convert-fork! repo)                   ; it stands for itself from now on
   (in-transaction

@@ -10,7 +10,7 @@ def is_(name, want, got):
     found[0] += 1
     if want != got: found[1] += 1; print(f"FAILED {name}: {str(got)[:400]}, not {str(want)[:300]}", flush=True)
 def done(): print(f"{found[0]} tried, {found[1]} failed"); sys.exit(1 if found[1] else 0)
-def db(sql, write=False): return subprocess.run(["podman", "unshare", "sqlite3", *([] if write else ["-readonly"]), "-cmd", ".timeout 5000", f"{ROOT}/data/forgejo.db", sql], capture_output=True, text=True, check=True).stdout.strip()
+def db(sql, write=False): return subprocess.run(["podman", "unshare", "sqlite3", *([] if write else ["-readonly"]), "-cmd", ".timeout 5000", f"{ROOT}/data/forgejo.db", sql], capture_output=True, text=True, errors="backslashreplace", check=True).stdout.strip()
 def sh(script, where="git/repositories"): return subprocess.run(["podman", "unshare", "sh", "-c", f"cd {ROOT}/{where} && {script}"], capture_output=True, text=True).stdout
 def start(ini=""):
     openers.clear(); openers[None] = urllib.request.build_opener(w.Stay())

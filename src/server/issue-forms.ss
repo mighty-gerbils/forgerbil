@@ -152,7 +152,7 @@
   (lambda (rq u repo o mode directory issues form)
     (let ((action (form-value form "action")) (l (label-here repo (whole (form-value form "id")))))
       (cond
-       ((string=? action "clear") (for-each (lambda (i) (for-each (lambda (l) (detach-label! u repo i l)) (rows "SELECT label.* FROM label JOIN issue_label il ON il.label_id = label.id WHERE il.issue_id = ?" (id-of i))) (tell! u repo 'issue i "label_cleared")) issues) (fine))
+       ((string=? action "clear") (for-each (lambda (i) (let (l (rows "SELECT label.* FROM label JOIN issue_label il ON il.label_id = label.id WHERE il.issue_id = ?" (id-of i))) (for-each (cut detach-label! u repo i <>) l) (tell! u repo 'issue i "label_cleared" removed: l))) issues) (fine))
        ((not (member action '("attach" "detach" "toggle" "toggle-alt"))) (plain 400 "No such action.\n")) ((not l) (plain 404 "GetLabelByID\n"))
        (else
         (let (attach? (or (string=? action "attach") (and (string=? action "toggle") (or (scope-of-label l) (not (ormap (cut labelled? <> l) issues))))))
@@ -252,6 +252,8 @@
 (def forms (make-hash-table-string))        ; the first name below a repository => (rq u repo o mode directory rest form)
 (def (define-form! name handler) (hash-put! forms name handler))
 ;; one that reads what is sent by itself, a file say: the whole path below the repository => (rq u repo mode)
+;; one that changes nothing for some addresses below it: who isn't signed in may send it, and in an archived repository it works too; open?: (lambda (rest) …)
+(def open-forms (make-hash-table-string)) (def (define-open-form! name open?) (hash-put! open-forms name open?))
 (def raw-forms (make-hash-table-string))
 (def (define-raw-form! name handler) (hash-put! raw-forms name handler))
 (def (repo-form rq owner-name repo-name rest)
@@ -259,7 +261,9 @@
     (lambda (owner repo mode)
       (let ((u (rq-user rq)) (handler (and (pair? rest) (or (hash-get forms (car rest)) (hash-get raw-forms (joined rest "/"))))))
         (cond
-         ((not handler) (not-found rq)) ((not u) (redirect "/user/login")) ((and (or (on? (hash-ref repo 'is_archived)) (eqv? 1 (hash-ref repo 'status))) (not (member (car rest) '("settings" "action")))) (not-found rq)) ; those two look at it themselves
+         ((not handler) (not-found rq))
+         ((let (open? (hash-get open-forms (car rest))) (and open? (open? (cdr rest)))) (let ((form (form rq)) (o (assign-repo! rq owner repo mode))) (handler rq u repo o mode (repo-path repo) (cdr rest) form)))
+         ((not u) (redirect "/user/login")) ((and (or (on? (hash-ref repo 'is_archived)) (eqv? 1 (hash-ref repo 'status))) (not (member (car rest) '("settings" "action")))) (not-found rq)) ; those two look at it themselves
          ((begin (when (quota-on?) (let (what (form-takes rest)) (when (and what (or (member (car rest) '("issues" "pulls")) (at-least? mode 2))) (enough-room-at! repo what)))) (hash-get raw-forms (joined rest "/")))
           => (lambda (handler) (handler rq u repo mode)))
          (else

@@ -1,7 +1,7 @@
 ;;; protection-pages.ss: the rules for branches and tags as rows, and the pages of a repository's settings where its
 ;;; administrators change them (models/git/protected_branch.go, routers/web/repo/setting/protected_branch.go, protected_tag.go,
 ;;; default_branch.go). What the rules do is in protection.ss.
-(import :std/string/misc "../text/patterns"
+(import (only-in "events" tell!) :std/string/misc "../text/patterns"
         "../template/value" "settings" "locale" "helpers" "db" "git" "model" "protection" "web" "page" "repo" "issues" "issue-view" "issue-write" "issue-forms" "pulls" "pushes" "merges")
 (export begin-at! rules-page rules-form settings-link rule-readers rule-teams save-rule! drop-rule! look-again-for! save-tag-rule! drop-tag-rule! tag-rule readable? longest-name)
 
@@ -141,7 +141,7 @@
       (let ((directory (repo-path repo)) (none? (on? (hash-ref repo 'is_empty))))
         (and (ref-name? branch) (or none? (branch-commit directory branch))
              (begin
-               (in-transaction (lambda () (run! "UPDATE repository SET default_branch = ?, updated_unix = ? WHERE id = ?" branch (now) (id-of repo)) (or (git-text directory "symbolic-ref" "HEAD" (string-append "refs/heads/" branch)) (error "git can't change the default branch"))))
+               (in-transaction (lambda () (run! "UPDATE repository SET default_branch = ?, updated_unix = ? WHERE id = ?" branch (now) (id-of repo)) (or (git-text directory "symbolic-ref" "HEAD" (string-append "refs/heads/" branch)) (error "git can't change the default branch")) (tell! u (repo-by-id (id-of repo)) 'default-branch)))
                (unless none? (after-push (repo-by-id (id-of repo)) u)) #t))))))
 (def (default-branch-form rq u repo directory form)
   (let (branch (form-value form "branch"))

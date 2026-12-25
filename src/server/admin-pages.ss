@@ -1,6 +1,6 @@
 ;;; admin-pages.ss: /admin: accounts, organisations, repositories, addresses, webhooks for everybody, notices, tasks and what app.ini says
 ;;; (routers/web/admin/*.go). Everything goes through `admin-page`, which lets only administrators in: a **security boundary**.
-(import (only-in "packages" packages-on?) (only-in "package-pages" admin-packages admin-packages-form) (only-in "lfs" lfs-on? lfs-folder) :std/string/misc "../text/patterns"
+(import (only-in "action-settings" settings-of-actions make-actions-place) (only-in "packages" packages-on?) (only-in "package-pages" admin-packages admin-packages-form) (only-in "lfs" lfs-on? lfs-folder) :std/string/misc "../text/patterns"
         "pictures" (only-in "oauth" oauth-on? apps-of app-object built-in) (only-in "oauth-pages" apps-page! apps-post!) "../template/value" "settings" "locale" "helpers" "db" "git" "model" "web" "page" "accounts" "orgs" "org-pages" "people-changes" "tasks" "mail" (only-in "language" color) (only-in "issue-write" id-of) (only-in "issues" like set-field!)
         (only-in "issue-forms" sign-in-first json-answer json-error go-to whole yes? longer?) (only-in "settings-pages" told sent-on) (only-in "signing" fault wrong! typed!) (only-in "people-pages" person-object) (only-in "repo-changes" delete-repo!) (only-in "repositories" try-making)
         (only-in "hook-pages" hooks-page make-hooked hook-shown handler-object types) (only-in "webhooks" hooks-of hook-by delete-hook!))
@@ -13,7 +13,7 @@
      ((not u) (sign-in-first rq))
      ((not (on? (hash-ref u 'is_admin))) (make-answer 403 '(("Content-Type" . "text/plain; charset=utf-8") ("X-Content-Type-Options" . "nosniff")) (string->utf8 "Forbidden\n")))
      (else
-      (put! rq 'PageIsAdmin #t 'EnableOAuth2 (oauth-on?) 'EnablePackages (packages-on?) 'EnableModeration #f 'EnableActions #f 'EnableFederation #f 'DatabaseType (new-object 'DatabaseType 'IsMySQL #f))
+      (put! rq 'PageIsAdmin #t 'EnableOAuth2 (oauth-on?) 'EnablePackages (packages-on?) 'EnableModeration #f 'EnableActions (setting-on? "actions.ENABLED" #t) 'EnableFederation #f 'DatabaseType (new-object 'DatabaseType 'IsMySQL #f))
       (if post? (admin-form rq u rest (form rq))
         (match rest
           ([] (dashboard rq)) (["system_status"] (put! rq 'SysStatus (system-status)) (page rq 200 "admin/system_status"))
@@ -24,9 +24,11 @@
           (["applications"] (if (oauth-on?) (begin (apps!) (put! rq 'Applications (map app-object (apps-of 0)) 'BuiltinApplications (let (t (make-hash-table)) (for-each (lambda (b) (hash-put! t (string->symbol (car b)) #t)) built-in) t)) (page rq 200 "admin/applications/list")) (not-found rq)))
           (["applications" "oauth2" . more] (apps!) (if (oauth-on?) (apps-page! rq 0 "/admin/applications" "admin/applications/oauth2_edit" more) (not-found rq)))
           (["auths"] (titled! rq "admin.authentication" 'PageIsAdminAuthentications) (put! rq 'Sources (sources) 'Total (length (sources))) (page rq 200 "admin/auth/list"))
+          (["actions" . more] (settings-of-actions rq actions-everywhere more #f))
           (["hooks"] (hooks-list rq)) (["hooks" id . more] (hooks-page rq (hook-place rq (kind-of-hook id)) (cons id more) #f))
           ([(? (cut assoc <> hook-kinds) kind) . more] (hooks-page rq (hook-place rq (cdr (assoc kind hook-kinds))) more #f))
           (else (put! rq 'PageIsAdmin #f) (not-found rq))))))))
+(def actions-everywhere (make-actions-place '(0 . 0) 'admin "/admin/actions" void))
 (def (admin-form rq u rest f)
   (def of (cut form-value f <>))
   (match rest
@@ -49,6 +51,7 @@
     (["packages" . what] (if (packages-on?) (admin-packages-form rq what f) (not-found rq)))
     (["hooks" "delete"] (let (h (hook-by '(default) (whole (of "id")))) (if h (begin (delete-hook! h) (sent-on rq "/admin/hooks" "success" (words "repo.settings.webhook_deletion_success"))) (sent-on rq "/admin/hooks" "error" "There is no such webhook."))))
     (["hooks" id . more] (hooks-page rq (hook-place rq (kind-of-hook id)) (cons id more) f))
+    (["actions" . more] (settings-of-actions rq actions-everywhere more f))
     ([(? (cut assoc <> hook-kinds) kind) . more] (hooks-page rq (hook-place rq (cdr (assoc kind hook-kinds))) more f))
     (else (not-found rq))))
 (def (titled! rq title . marks) (put! rq 'Title (tr-text title)) (for-each (cut put! rq <> #t) marks))

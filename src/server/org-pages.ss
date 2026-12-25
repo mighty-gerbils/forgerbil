@@ -1,7 +1,7 @@
 ;;; org-pages.ss: organisations' own pages (routers/web/org, services/context/org.go): /<name>, /org/create, /org/<name>/members, teams,
 ;;; dashboard and settings. What happens is in orgs.ss. Who may is decided here, in `with-org`: a **security boundary**.
 ;;; Not here yet, so left out of the menu of settings: packages, Actions, storage. Nor invitations, pictures, a new name.
-(import (only-in "packages" packages-on?) (only-in "package-rules" rules-page) (only-in "repositories" try-making) :std/net/http/server :std/string/misc "../text/patterns" :std/crypto/digest
+(import (only-in "action-settings" settings-of-actions make-actions-place) (only-in "packages" packages-on?) (only-in "package-rules" rules-page) (only-in "repositories" try-making) :std/net/http/server :std/string/misc "../text/patterns" :std/crypto/digest
         (only-in "pulls" ref-name?) "pictures" (only-in "people-changes" rename-account!) (only-in "oauth" oauth-on? apps-of app-object) (only-in "oauth-pages" apps-page! apps-post!) "../template/value" "settings" "locale" "helpers" "db" (only-in "quota" quota-on?) (only-in "storage-page" storage-overview!) "git" "model" "web" "page" "markup" "language" "activity" "orgs" (only-in "repo" text? lines-of) (only-in "accounts" words site? site-schemes)
         (only-in "issues" set-field! label-object like unique append-map*) (only-in "issue-write" insert! id-of) (only-in "issue-forms" go-to json-answer whole yes? longer? sign-in-first) (only-in "issue-sets" fault colour-of change-label! delete-label! label-sets label-set)
         (only-in "settings-pages" try-to told sent-on wrong!) "hook-pages" (only-in "api" make-call found-page) (only-in "api-orgs" team-json) (only-in "api-objects" null))
@@ -338,7 +338,7 @@
 
 (def (org-settings rq o rest get?)
   (let ((r (ctx-row o)) (f (if get? [] (form rq))) (link (string-append (ctx-link o) "/settings")))
-    (def (start! title . marks) (assign-org! rq o) (put! rq 'Title (tr-text title) 'PageIsOrgSettings #t 'EnableOAuth2 (oauth-on?) 'EnablePackages (packages-on?) 'EnableQuota (quota-on?) 'EnableActions #f) (for-each (cut put! rq <> #t) marks))
+    (def (start! title . marks) (assign-org! rq o) (put! rq 'Title (tr-text title) 'PageIsOrgSettings #t 'EnableOAuth2 (oauth-on?) 'EnablePackages (packages-on?) 'EnableQuota (quota-on?) 'EnableActions (setting-on? "actions.ENABLED" #t)) (for-each (cut put! rq <> #t) marks))
     (def labels (string-append link "/labels")) (def blocked (string-append link "/blocked_users"))
     (match (cons (if get? 'get 'post) rest)
       (['get] (start! "org.settings") (options-page rq o r))
@@ -354,6 +354,7 @@
       ([_ "hooks" . rest]
        (hooks-page rq (make-hooked (cons 'owner (id-of r)) (string-append link "/hooks") "org/settings/hooks" "org/settings/hook_new" (tr-text "org.settings") (tr "org.settings.hooks_desc") #f (lambda () (start! "org.settings"))) rest (and (not get?) f)))
       (['get "repos"] (start! "settings.repos" 'PageIsOrgSettingsRepos) (repos-page rq o))
+      ([_ "actions" . more] (settings-of-actions rq (make-actions-place (cons (id-of r) 0) 'org (string-append link "/actions") (lambda () (start! "org.settings"))) more (and (not get?) f)))
       ([_ "packages" . more] (start! "packages.title" 'PageIsSettingsPackages) (rules-page rq r link "org/settings/packages" more (and (not get?) f)))
       ([_ "applications" . more]
        (let ((base (string-append link "/applications")) (one "org/settings/applications_oauth2_edit"))

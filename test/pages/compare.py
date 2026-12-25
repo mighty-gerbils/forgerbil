@@ -91,11 +91,10 @@ def without_left_out(b):
     t = re.sub(r'<img src="data:image/png;base64,[^"]*" alt="[A-Z2-7]{64}"', '<img alt="SECRET"', re.sub(r'(Or enter the secret: )[A-Z2-7]{64}', r'\1SECRET', t))  # each enrolment its own; the picture is read in factor-writes.py
     return re.sub(r'value="[0-9a-f]{64}"', 'value="TEXT TO SIGN"', t).encode()
 
-def org_left_out(who, path, b):   # applications, packages and Actions aren't there yet; who doesn't own an organisation isn't told its teams in the hidden dialog
+def org_left_out(who, path, b):   # who doesn't own an organisation isn't told its teams in the hidden dialog
     t = b.decode("utf8", "replace")
     if "/-/search" in path and t.startswith("{"):
         d = json.loads(t); [x["units"].sort() for x in d["data"]]; return json.dumps(d).encode()   # Go's maps have no order
-    t = re.sub(r'(?s)<a class="(?:active )?item" href="/org/\w+/settings/(?:applications|packages)">.*?</a>', "", re.sub(r'(?s)<details class="item toggleable-item"[^>]*>\s*<summary>Actions</summary>.*?</details>', "", t))
     return (t if who == "drew" else re.sub(r'(?s)(<div class="team-list">).*?(?=<div class="inline">)', r"\1", t)).encode()
 
 def repo_settings_pages():   # the settings of repositories (-e), who stars and watches them, the box for collaborators
@@ -132,11 +131,10 @@ def wiki_commits():
 def admin_pages():     # administration (-a): only drew may
     at = ["", "/self_check", "/users", "/users?q=ro", "/users?status_filter[is_admin]=1", "/users?status_filter[is_2fa_enabled]=0&sort=oldest", "/users?sort=reverselastlogin", "/users?page=9", "/users/new", "/users/1", "/users/2", "/users/2/edit", "/users/1/edit", "/users/8", "/users/999", "/orgs", "/orgs?q=gu", "/orgs?sort=newest", "/repos", "/repos?q=sam", "/repos?sort=gitsize", "/repos/unadopted", "/emails", "/emails?q=ro", "/emails?is_primary=true&sort=reverseemail", "/notices", "/hooks", "/system-hooks/forgejo/new", "/default-hooks/slack/new", "/system-hooks/999", "/config", "/config/settings", "/monitor/cron", "/monitor/stats", "/monitor/queue", "/monitor/stacktrace", "/auths", "/packages", "/applications", "/actions/runners", "/nothing"]
     return ["/admin" + p for p in at]
-def admin_left_out(b):   # packages, applications and Actions aren't there yet; how the servers do and what they are is each its own
+def admin_left_out(b):   # the applications aren't there yet; how the servers do and what they are is each its own
     t = b.decode("utf8", "replace")
     t = re.sub(r'(?s)<details class="item toggleable-item"[^>]*>\s*<summary>Integrations</summary>.*?(<a class="(?:active )?item" href="/admin/hooks">.*?</a>).*?</details>', r"\1", t)
     t = re.sub(r'(?s)<a class="item" href="/admin/(?:system|default)-hooks/sourcehut_builds/new">.*?</a>', "", t)
-    t = re.sub(r'(?s)<details class="item toggleable-item"[^>]*>\s*<summary>Actions</summary>.*?</details>', "", re.sub(r'(?s)<a class="(?:active )?item" href="/admin/packages">.*?</a>', "", t))
     t = re.sub(r'(<absolute-date date="[^"]{11})[^"]*', r"\1", t)                             # signing in for this very test
     return re.sub(r'(?s)<dl class="admin-dl-horizontal".*?</dl>', "", t).encode()
 

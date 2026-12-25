@@ -1,7 +1,7 @@
 ;;; webhooks.ss: webhooks as rows, which of them want what has happened, and what they are told (models/webhook, services/webhook/notifier.go).
 ;;; It hears of everything through events.ss, inside the transaction of the change: what is to be sent is written there as rows of hook_task,
 ;;; so it stays or goes with the change. A fault here never harms the change (attempt). hook-sender.ss sends, afterwards.
-(import :std/string/misc :std/encoding/json
+(import  :std/string/misc :std/encoding/json
         "../template/value" "settings" "helpers" "db" "events" "git" "model" "glob" "sealed" (only-in "factors" secret-key) (only-in "web" log-line) (only-in "issue-view" issue-by-id unit-config config-on?) (only-in "issue-write" insert! id-of now)
         (only-in "pulls" text-of-config) (only-in "git" branch-commit) (only-in "files" new-uuid) (only-in "api" make-call call-repo call-owner call-mode call-user) "api-objects" (only-in "api-releases" release-json))
 (export #t)
@@ -84,7 +84,7 @@
 (def (fits-branch? pattern branch) (or (not branch) (member pattern '("" "*")) (let (m (glob pattern)) (and m (m branch) #t))))
 
 (def (hear! u repo kind more)
-  (unless (webhooks-off?)
+  (unless (or (eq? kind 'default-branch) (webhooks-off?))
     (attempt
      (lambda ()
        (let (hooks (listening repo))

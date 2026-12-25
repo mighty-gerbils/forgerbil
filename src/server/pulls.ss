@@ -38,7 +38,7 @@
       'BaseBranch base-branch 'HeadBranch head-branch 'HeadUserName head-owner 'BaseName (hash-ref repo 'owner_name) 'NumCommits (length commits) 'NumFiles (if from (files-between directory from head) 0)
       'CommitIDs (let (t (make-hash-table)) (for-each (lambda (id) (hash-put! t (string->symbol id) #t)) commits) t) 'Branches (branch-names refs (text (hash-ref repo 'default_branch))) 'IsIssuePoster (and u (eqv? (hash-ref u 'id) (hash-ref i 'poster_id))) 'HasIssuesOrPullsWritePermission (can? mode repo 3 2)
       'PullRequestWorkInProgressPrefixes (map string-trim (string-split (setting "repository.pull-request.WORK_IN_PROGRESS_PREFIXES" "WIP:,[WIP]") #\,)) 'CanReadUnitActions (can? mode repo 10 1) 'CanMarkConversation (and u (or (eqv? (hash-ref u 'id) (hash-ref i 'poster_id)) (can? mode repo 3 2) (counts-in-review? u repo base-branch))))
-    (statuses! rq repo pr head)
+    (statuses! rq repo pr head) (for-each (cut <> rq repo mode pr) pull-extras)
     (if merged? (put! rq 'HasMerged #t)
       (let-values (((merging? rebasing?) (if branch-at (may-update-pull? u pr) (values #f #f))))
         (put! rq 'HeadBranchMovedOn (not (equal? branch-at head)) 'HeadBranchCommitID (or branch-at "") 'PullHeadCommitID (or head "") 'GetCommitMessages (if (and branch-at from) (squash-messages directory i pr commits) "")
@@ -332,3 +332,6 @@
         (put! rq 'CommitID to 'Commit (known-commit to c repo) 'Author (or (author c) (void)) 'Verification (verification-of-row repo c)) (put-statuses! rq to 'CommitStatus 'CommitStatuses)
         (when previous (put! rq 'PrevCommitLink (string-append link "/commits/" previous))) (when next (put! rq 'NextCommitLink (string-append link "/commits/" next))) (note! rq directory to)))
     (page rq 200 "repo/pulls/files")))
+
+;; what modules above this one put on the page of a pull request: (rq repo mode pr)
+(def pull-extras []) (def (on-pull-page! f) (set! pull-extras (cons f pull-extras)))

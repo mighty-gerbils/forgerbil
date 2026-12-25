@@ -100,9 +100,9 @@
 (def (take l n) (if (zero? n) [] (cons (car l) (take (cdr l) (- n 1)))))
 
 ;; these check the rights to their own part of a repository; everything else needs those to its code
-(def without-code '("projects" "packages" "issues" "pulls" "labels" "milestones" "milestone" "releases" "releases.rss" "releases.atom" "settings" "stars" "watchers" "activity" "badges" "activity_author_data" "wiki"))
+(def without-code '("projects" "packages" "issues" "pulls" "labels" "milestones" "milestone" "releases" "releases.rss" "releases.atom" "settings" "stars" "watchers" "activity" "badges" "activity_author_data" "wiki" "actions"))
 ;; these are there before the first commit is
-(def without-commits '("projects" "packages" "settings" "stars" "watchers" "issues" "labels" "milestones" "milestone" "_new" "_upload" "badges" "activity" "wiki"))
+(def without-commits '("projects" "packages" "settings" "stars" "watchers" "issues" "labels" "milestones" "milestone" "_new" "_upload" "badges" "activity" "wiki" "actions"))
 (def (repo-page rq owner-name repo-name rest)
   (with-repo rq owner-name repo-name
     (lambda (owner repo mode)

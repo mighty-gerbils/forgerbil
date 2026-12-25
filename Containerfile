@@ -5,7 +5,7 @@ FROM codeberg.org/forgejo/forgejo:17.0.4-rootless AS forgejo
 RUN mkdir -p /tmp/x && cd /tmp/x && forgejo embedded extract --destination /tmp/x 'templates/**' 'public/assets/**' 'options/label/**' 'options/gitignore/**' 'options/license/**' 'options/readme/**' 'options/locale/**' 'options/locale_next/**' >/dev/null
 
 FROM docker.io/library/alpine:3.24
-RUN apk add --no-cache git tini sqlite-libs libcrypto3 zlib openssh-server openssh-keygen && rm -rf /etc/ssh && mkdir -p /var/lib/gitea/git && addgroup -g 1000 git && adduser -D -u 1000 -G git -h / git && for u in gitea forgejo gogs; do echo "$u:x:1000:1000::/:/bin/sh" >> /etc/passwd; done && mkdir -p /var/lib/gitea && chown git:git /var/lib/gitea /var/lib/gitea/git
+RUN apk add --no-cache git tini sqlite-libs libcrypto3 zlib openssh-server openssh-keygen tzdata zstd-libs && rm -rf /etc/ssh && mkdir -p /var/lib/gitea/git && addgroup -g 1000 git && adduser -D -u 1000 -G git -h / git && for u in gitea forgejo gogs; do echo "$u:x:1000:1000::/:/bin/sh" >> /etc/passwd; done && mkdir -p /var/lib/gitea && chown git:git /var/lib/gitea /var/lib/gitea/git
 COPY --from=forgejo /tmp/x /usr/share/forgerbil
 COPY data /usr/share/forgerbil/data
 COPY LICENSE LICENSES /usr/share/licenses/forgerbil/

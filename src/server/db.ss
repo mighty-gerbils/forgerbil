@@ -1,7 +1,7 @@
 ;;; db.ss: Forgejo's database, SQLite or PostgreSQL. One connection, one statement at a time. SQLite's calls stop every thread
 ;;; while they run, so a query has to be short. Queries are written as SQLite takes them; postgres.ss makes PostgreSQL's of them.
 (import :std/error :std/io :std/iter :std/db/interface :std/db/sqlite (only-in :std/string/misc string-prefix?) "postgres")
-(export open-database! open-postgres! rows row value run! last-id in-transaction attempt after-commit!)
+(export open-database! open-postgres! rows row value run! last-id in-transaction in-one? attempt after-commit!)
 
 (def driver #f)
 (def lock (make-mutex 'db))

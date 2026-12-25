@@ -70,6 +70,7 @@ def rows(folder, table):
         for k in list(r):
             if k.endswith("_unix") and r[k] and k != "deadline_unix": r[k] = "a time" if r[k] < START else "now"
         if r.get("commit_time", 0) >= START: r["commit_time"] = "now"
+        if (r.get("deleted") or 0) > 10**9: r["deleted"] = "now"
         if "created" in r: r["created"] = "now" if r["created"] > START * 10**9 else "a time"
         if not keep: r.pop("id", None)
         l.append(LABEL(folder, json.dumps(r, sort_keys=True)))
@@ -93,9 +94,7 @@ def answers(base, o, steps):                # what one server says to each; a st
         out.append((st, ct.split(";")[0] if ct else ct, loc, "(a page)" if "<!DOCTYPE" in body else body.strip()))
     return out
 MEANT = lambda who, method, path, fields, ref, ours: False   # a test says here which answers differ on purpose; for a step that is a procedure who is what it says of itself
-def PAGE(path, lines, ours):                # and what of a page isn't compared: the menu for Actions, which aren't there yet
-    if "Actions" not in lines[1:]: return lines
-    t = "\x01".join(lines); return re.sub(r'<details[^\x01]*\x01<summary>\x01Actions\x01</summary>.*?</details>\x01?', "", t).split("\x01")
+def PAGE(path, lines, ours): return lines   # what of a page is compared; tests put their own here
 def main(STEPS=STEPS, TABLES=TABLES, PAGES=PAGES, before=lambda: None):
     global START
     from concurrent.futures import ThreadPoolExecutor

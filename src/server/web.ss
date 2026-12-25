@@ -119,7 +119,7 @@
      (else u))))
 (def (needs-second-factor? u)              ; app.ini says so
   (let (needed (setting "security.GLOBAL_TWO_FACTOR_REQUIREMENT" "none")) (or (string=? needed "all") (and (string=? needed "admin") (on? (hash-ref u 'is_admin))))))
-(def (lacks-second-factor? u) (and (needs-second-factor? u) (not (second-factor? u))))
+(def (lacks-second-factor? u) (and (not (actions-user? u)) (needs-second-factor? u) (not (second-factor? u))))
 (def (has-codes? u) (and (value "SELECT id FROM two_factor WHERE uid = ?" (hash-ref u 'id)) #t))
 (def (has-security-key? u) (and (value "SELECT id FROM webauthn_credential WHERE user_id = ? LIMIT 1" (hash-ref u 'id)) #t))
 (def (second-factor? u) (or (has-codes? u) (has-security-key? u)))

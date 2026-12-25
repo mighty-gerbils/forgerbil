@@ -229,7 +229,7 @@
     (run! "DELETE FROM reaction WHERE comment_id = ?" id)
     (when (and pending? (not (value "SELECT id FROM comment WHERE review_id = ? LIMIT 1" review))) (run! "DELETE FROM review WHERE id = ?" review))))
 
-;; attach-label! and detach-label! don't tell of it: whoever is done with an issue's labels does, once
+;; attach-label! and detach-label! don't tell of it: whoever is done with an issue's labels does, once; which came and went is noted in the issue's row (action-events.ss)
 (def (tell-labels! u repo i) (tell! u repo 'issue i "label_updated"))
 ;; labels: one of this repository or of the organisation that owns it
 (def (label-here repo id) (row "SELECT * FROM label WHERE id = ? AND (repo_id = ? OR (org_id <> 0 AND org_id = ?))" id (id-of repo) (hash-ref repo 'owner_id)))
@@ -239,9 +239,9 @@
   (unless (labelled? i l)
     (let (scope (scope-of-label l))
       (when scope (for-each (lambda (o) (when (equal? (scope-of-label o) scope) (detach-label! u repo i o))) (rows "SELECT label.* FROM label JOIN issue_label il ON il.label_id = label.id WHERE il.issue_id = ?" (id-of i)))))
-    (insert! "issue_label" 'issue_id (id-of i) 'label_id (id-of l)) (add-comment! u repo i 7 'label_id (id-of l) 'content "1") (count-label! (id-of l))))
+    (insert! "issue_label" 'issue_id (id-of i) 'label_id (id-of l)) (add-comment! u repo i 7 'label_id (id-of l) 'content "1") (count-label! (id-of l)) (hash-update! i 'labels-came (cut cons l <>) [])))
 (def (detach-label! u repo i l)
-  (when (labelled? i l) (run! "DELETE FROM issue_label WHERE issue_id = ? AND label_id = ?" (id-of i) (id-of l)) (add-comment! u repo i 7 'label_id (id-of l)) (count-label! (id-of l))))
+  (when (labelled? i l) (run! "DELETE FROM issue_label WHERE issue_id = ? AND label_id = ?" (id-of i) (id-of l)) (add-comment! u repo i 7 'label_id (id-of l)) (count-label! (id-of l)) (hash-update! i 'labels-went (cut cons l <>) [])))
 
 (def (set-milestone! u repo i id)
   (let (old (or (hash-ref i 'milestone_id) 0))

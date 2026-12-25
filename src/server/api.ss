@@ -34,10 +34,15 @@
          (asked (if (setting-on? "security.DISABLE_QUERY_AUTH_TOKEN" #f) "" (let (t (query rq "token")) (if (string=? t "") (query rq "access_token") t))))
          (bearer (cond ((not (string=? asked "")) asked) ((and (= (length words) 2) (member (string-downcase (car words)) '("token" "bearer"))) (cadr words)) (else #f))))
     (cond
-     (bearer (let (t (token-row bearer)) (or (if t (by-token rq t) (by-grant rq bearer)) (refused))))
+     (bearer (let (t (token-row bearer)) (or (if t (by-token rq t) (or (by-task rq bearer) (by-grant rq bearer))) (refused))))
      ((and (pair? words) (string=? (string-downcase (car words)) "basic") (>= (string-length h) 6))
       (let (c (by-basic rq h)) (if (call? c) c (case c ((tries) (stop 429 "Too many wrong passwords. Try again in ten minutes.")) ((factor) (stop 401 "This account has a second factor: a token is needed, or the right one-time code in X-Forgejo-OTP.")) (else (refused))))))
      (else (make-call rq #f #f 'all #f #f #f 0 [])))))
+;; a job of a workflow, by its own token while it runs (action-tasks.ss). It is nobody: no account of its own, no organisations, no administration
+(def task-callers (lambda (token) #f)) (def (set-task-callers! f) (set! task-callers f))
+(def task-scopes '("write:repository" "write:issue" "write:package" "read:organization" "read:user" "read:misc"))
+(def (by-task-number rq id) (let (u (task-callers id)) (and u (make-call rq u task-scopes 'all 'token #f #f 0 []))))
+(def (by-task rq token) (let (u (task-callers token)) (and u (make-call rq u task-scopes 'all 'token #f #f 0 []))))
 (def (refused) (stop 401 "The token or the password is not right.\n"))
 ;; a token an application was given for somebody (oauth.ss); it reaches as far as its grant's scopes
 (def (by-grant rq token)                    ; => a call, or #f
@@ -56,7 +61,7 @@
     (if (not pair) 'wrong
       (let* ((name (car pair)) (password (cdr pair)) (secret (if (member password '("" "x-oauth-basic")) name password)) (t (token-row secret)))
         (cond
-         ((and (not t) (by-grant rq secret)) => identity)
+         ((and (not t) (or (by-task rq secret) (by-grant rq secret))) => identity)
          (t (or (by-token rq t) 'wrong)) ((not (setting-on? "service.ENABLE_BASIC_AUTHENTICATION" #t)) 'wrong) ((too-many-tries? name) 'tries)
          (else (let (u (checked-user name password)) (cond ((not u) (wrong-try! name) 'wrong) ((second-factor-fault rq u) => identity) (else (make-call rq u #f 'all 'password #f #f 0 []))))))))))
 ;; a password isn't enough for who has a second factor: a one-time code has to come with it (X-Forgejo-OTP), and who has security keys needs a token
@@ -173,6 +178,7 @@
     (lambda (c owner name . rest)
       (enter-repo! c owner name) (signed! c)
       (when (< (reach (call-only c) (call-owner c) (call-repo c)) 2) (stop 403 "This token may only read in this repository."))
+      (let (u (call-user c)) (when (and (actions-user? u) (or (hash-get u 'task_reads_only) (not (eqv? (hash-get u 'task_repo_id) (hash-ref (call-repo c) 'id))))) (stop 403 "A job's token changes only its own repository, and nothing when it is a fork's."))) ; Forgejo lets a fork's open issues
       (when (eqv? 1 (hash-ref (call-repo c) 'status)) (stop 409 "This repository is still being made."))
       (when (on? (hash-ref (call-repo c) 'is_archived)) (stop 423 (string-append (hash-ref (call-repo c) 'owner_name) "/" (hash-ref (call-repo c) 'name) " is archived")))
       (when unit (reader! c unit))

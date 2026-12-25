@@ -34,11 +34,12 @@
 | Mirrors | bringing a repository here with its wiki, keeping it up to date, pushing to other servers |
 | Signatures | GPG and SSH keys, signed commits and tags, rules that want them |
 | Signing in elsewhere | an OAuth2 and OpenID Connect provider for other programs |
+| Actions | workflows as Forgejo's, run by its own `forgejo-runner`: pushes, pull requests, schedules, by hand; matrices, reusable workflows, secrets, variables, artifacts, logs; by page and API |
 | Quota | rules and groups, by the API |
 | Mails | about issues, pull requests, reviews and releases, to who follows them |
 | Administration | accounts, organisations, repositories, webhooks for all, notices, tasks done by themselves; by page and API |
 
-**Not there yet:** Actions, some kinds of packages (Debian, RPM, Alpine, NuGet, RubyGems and others), issues of repositories brought here from other servers, signing in by other providers, languages other than English. An address it doesn't know is a 404, though Forgejo's pages link to it. [AGENTS.md](AGENTS.md) has the whole list, and every known difference from Forgejo.
+**Not there yet:** some kinds of packages (Debian, RPM, Alpine, NuGet, RubyGems and others), issues of repositories brought here from other servers, signing in by other providers, languages other than English. An address it doesn't know is a 404, though Forgejo's pages link to it. [AGENTS.md](AGENTS.md) has the whole list, and every known difference from Forgejo.
 
 ## Try it
 
@@ -89,7 +90,7 @@ There is nothing to convert: Forgerbil opens the database, repositories and `app
 
 1. **The version has to be 17.0.4.** If yours is older, or newer than that, Forgerbil says so and stops, and changes nothing. Upgrade Forgejo itself to 17.0.4 first, by Forgejo's own instructions, and let it start once: that changes the tables. It can't be undone without a backup. (In December 2026 git.cons.io runs 16.0.7, so this step comes first there.)
 2. **The database has to be SQLite or PostgreSQL** (`DB_TYPE` in `app.ini`), not MySQL. PostgreSQL without TLS for now: `SSL_MODE` has to be `disable`, `prefer` or `allow`. On another version or database Forgerbil stops at once and changes nothing.
-3. **See what would be missed.** This only reads, and lists what your forge uses and Forgerbil doesn't serve yet: Actions and so on.
+3. **See what would be missed.** This only reads, and lists what your forge uses and Forgerbil doesn't serve yet.
 
    ```sh
    tools/swap-check.sh /path/to/forgejo.db                          # the PATH under [database] in app.ini

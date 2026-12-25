@@ -8,7 +8,7 @@ S="$HOME/.cache/forgerbil-scratch"; I=codeberg.org/forgejo/forgejo:17.0.4-rootle
 case "$1" in
   make)
     podman network exists forgerbil-net || podman network create forgerbil-net >/dev/null
-    podman rm -f -v -t 2 forgerbil-pg >/dev/null 2>&1 || true; podman unshare rm -rf "$S/pg"; mkdir -p "$S/pg/empty/custom/conf" "$S/pg/ref"
+    podman rm -f -v -t 2 forgerbil-pg >/dev/null 2>&1 || true; rm -f "$S"/pg-booleans-*; podman unshare rm -rf "$S/pg"; mkdir -p "$S/pg/empty/custom/conf" "$S/pg/ref"
     podman run -d --name forgerbil-pg --network forgerbil-net -p 127.0.0.1:3432:5432 -e POSTGRES_USER=gitea -e POSTGRES_PASSWORD=test-Pass1 -e POSTGRES_DB=gitea docker.io/library/postgres:17-alpine -c fsync=off -c max_connections=300 >/dev/null
     podman unshare cp -a "$S/ref/data/." "$S/pg/ref/"
     podman unshare cat "$S/ref/data/custom/conf/app.ini" | sed 's/^DB_TYPE = sqlite3/DB_TYPE = postgres\nHOST = DBHOST\nNAME = DBNAME\nUSER = gitea\nPASSWD = `test-Pass1`/; /^PATH = .*forgejo.db/d' > "$S/pg/app.ini"

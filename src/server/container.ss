@@ -29,7 +29,7 @@
 (def (image-token rq c)
   (let* ((at (current-seconds)) (u (call-user c)))
     (sign-token (force image-key)
-      (go-map 'exp (+ at 86400) 'nbf at 'UserID (if u (id-of u) -1) 'Scope (if (call-scope c) (joined (call-scope c) ",") "") 'By (if u (got-by rq c) 0) 'Proof (if u (proof-of u) "")))))
+      (go-map 'exp (+ at 86400) 'nbf at 'UserID (if u (id-of u) -1) 'Scope (if (call-scope c) (joined (call-scope c) ",") "") 'By (cond ((not u) 0) ((actions-user? u) (hash-ref u 'task_id)) (else (got-by rq c))) 'Proof (if u (proof-of u) "")))))
 ;; => a call, or #f: this isn't one, or it has ended
 (def (by-image-token rq s)
   (let* ((h (read-token (force image-key) s)) (id (and h (hash-get h "UserID"))) (from (and h (hash-get h "nbf"))) (by (and h (hash-get h "By"))))
@@ -38,6 +38,7 @@
            (let (u (user-by-id id))
              (and u (not (barred? u))
                   (cond
+                   ((actions-user? u) (by-task-number rq by)) ; while that job runs
                    ((> by 0) (let (t (row "SELECT * FROM access_token WHERE id = ? AND uid = ?" by id)) (and t (by-token rq t))))
                    ((and (zero? by) (equal? (hash-get h "Proof") (proof-of u))) (make-call rq u #f 'all 'password #f #f 0 [])) ; what an application was given (-1) is sent each time instead
                    (else #f))))))))

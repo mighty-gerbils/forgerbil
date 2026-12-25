@@ -170,6 +170,7 @@
 ;;; A new one. given: a procedure, (given "name") => a text, #t or #f: description private template init gitignores license readme labels branch format trust
 
 (def (make-repo! doer owner name given)
+  (when (actions-user? doer) (fault! 'limit 0)) ; a workflow makes none
   (check-repo-name! name) (enough-room! owner "size:repos:all")
   (unless (or (on? (hash-ref doer 'is_admin)) (room-for-repo? owner)) (fault! 'limit (most-repos owner)))
   (let* ((of (lambda (k) (or (given k) ""))) (yes (lambda (k) (and (given k) #t))) (branch (if (string=? (of "branch") "") (usual-branch) (of "branch"))) (format (if (string=? (of "format") "") "sha1" (of "format"))) (private? (or (yes "private") (always-private?)))
@@ -201,6 +202,7 @@
 ;;; From a template. given: description private branch, and what to take along: content topics hooks webhooks avatar labels protected
 
 (def (make-from-template! doer owner name template given)
+  (when (actions-user? doer) (fault! 'limit 0)) ; a workflow makes none
   (enough-room! owner "size:repos:all")
   (check-repo-name! name)
   (unless (or (on? (hash-ref doer 'is_admin)) (room-for-repo? owner)) (fault! 'limit (most-repos owner)))
@@ -277,6 +279,7 @@
 (def (fork-of owner repo) (row "SELECT * FROM repository WHERE fork_id = ? AND owner_id = ? LIMIT 1" (id-of repo) (id-of owner)))
 (def (origins repo) (let loop ((r repo) (n 0)) (if (or (not r) (= n 50)) [] (cons r (loop (and (on? (hash-ref r 'is_fork)) (repo-by-id (hash-ref r 'fork_id))) (+ n 1)))))) ; itself, what it is a fork of, and so on
 (def (make-fork! doer owner base name description only-branch)
+  (when (actions-user? doer) (fault! 'limit 0)) ; a workflow makes none
   (enough-room! owner "size:repos:all")
   (check-repo-name! name)
   (unless (or (on? (hash-ref doer 'is_admin)) (room-for-fork? owner)) (fault! 'limit (most-repos owner)))

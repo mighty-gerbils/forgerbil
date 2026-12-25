@@ -17,9 +17,10 @@
 
 ;; someone who has written: a user, or what is left of one
 (def ghost-row (hash (id -1) (name "Ghost") (lower_name "ghost") (full_name "") (avatar "") (type 0) (visibility 0) (is_admin 0) (is_active 1) (theme "") (email "") (num_repos 0) (keep_email_private 0) (allow_create_organization 0) (enable_repo_unit_hints 0)))
+(def actions-row (let (u (hash-copy ghost-row)) (for-each (lambda (p) (hash-put! u (car p) (cdr p))) '((id . -2) (name . "forgejo-actions") (lower_name . "forgejo-actions") (login_name . "forgejo-actions") (full_name . "Forgejo Actions") (email . "noreply@forgejo.org") (keep_email_private . 1))) u))
 (def (user-or-ghost id)
   (or (and id (> id 0) (let (u (user-by-id id)) (and u (user-object u))))
-      (let (o (user-object ghost-row)) (when (eqv? id -2) (for-each (lambda (k) (set-field! o k "forgejo-actions")) '(Name DisplayName GetDisplayName)) (set-field! o 'ID -2)) o)))
+      (user-object (if (eqv? id -2) actions-row ghost-row))))
 
 ;;; Colours and labels (modules/util/color.go, modules/templates/util_render.go)
 
