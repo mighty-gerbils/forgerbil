@@ -20,6 +20,7 @@
 | Pull requests | opening, comparing, reviews with remarks on lines, merging, updating, retargeting |
 | Rules | protected branches (who pushes and merges, approvals, checks, files, by pattern) and protected tags, held for pushes, merges, the pages and the API |
 | Releases | releases, tags, their files and feeds |
+| Files shown | Markdown, Org, tables of CSV with their changes, recorded terminals, code in colours |
 | Making repositories | empty, with a first commit (README, licence, .gitignore, labels), from a template with its names filled in, forks; for oneself or an organisation, by page and API |
 | A repository's settings | name, visibility, which parts are on, how to merge, trackers and wikis elsewhere, collaborators and teams, deploy keys, topics, archiving, giving away, deleting; watching and starring; old addresses lead to the new ones |
 | Organisations | their home page with its README, making one, members, teams and their units, repositories, labels, blocked users, following, settings, deleting |
@@ -84,11 +85,11 @@ TLS, rate limits and a firewall aren't its work: before it faces the internet, p
 
 ## Replacing a Forgejo
 
-There is nothing to convert: Forgerbil opens the database, repositories and `app.ini` that are there. Stop Forgejo, start Forgerbil in its place; to go back, do the reverse. Forgejo carries on with what was written in between.
+There is nothing to convert by hand: Forgerbil opens the database, repositories and `app.ini` that are there. Stop Forgejo, start Forgerbil in its place; to go back, do the reverse. Forgejo carries on with what was written in between.
 
 ### Before
 
-1. **The version has to be 17.0.4.** If yours is older, or newer than that, Forgerbil says so and stops, and changes nothing. Upgrade Forgejo itself to 17.0.4 first, by Forgejo's own instructions, and let it start once: that changes the tables. It can't be undone without a backup. (In December 2026 git.cons.io runs 16.0.7, so this step comes first there.)
+1. **The version has to be 14.0.2 or newer, up to 17.0.** A database older than 17.0.4 is made into 17.0.4's when Forgerbil first starts, as Forgejo itself would do it, in one step that is done or not done. From then on an older Forgejo can't use it any more: going back means Forgejo 17.0.4, or the database from before. With SQLite Forgerbil keeps that beside the new one (`forgejo.db.before-17.0.4-…`: delete it when all is well); **with PostgreSQL take a `pg_dump` first**. With `AUTO_MIGRATION = false` under `[database]` Forgerbil stops instead. A Forgejo older than 14.0.2 has to be brought to a newer one first, by its own instructions. (In December 2026 git.cons.io runs 16.0.7: that can be swapped directly.)
 2. **The database has to be SQLite or PostgreSQL** (`DB_TYPE` in `app.ini`), not MySQL. PostgreSQL without TLS for now: `SSL_MODE` has to be `disable`, `prefer` or `allow`. On another version or database Forgerbil stops at once and changes nothing.
 3. **See what would be missed.** This only reads, and lists what your forge uses and Forgerbil doesn't serve yet.
 
@@ -143,6 +144,8 @@ Then look: `podman logs forgerbil` says `listening on` and `git over SSH at port
 podman stop forgerbil
 podman start FORGEJO
 ```
+
+If Forgerbil changed the tables of an older Forgejo at its first start, `FORGEJO` has to be a 17.0.4 now. To go back to the older one, put the database from before in its place; what was written since is lost then.
 
 Before `podman start`, delete the folder `indexers/issues.bleve` in Forgejo's data folder (`APP_DATA_PATH`; in the rootless image `/var/lib/gitea/data`): Forgejo makes it anew when it starts. It is the index of its search, which Forgerbil doesn't keep up; with the old one Forgejo doesn't find issues that were written in between. Nothing else is in it.
 

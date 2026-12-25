@@ -6,10 +6,10 @@
     "src/server/locale" "src/server/postgres" "src/server/db" "src/server/events" "src/server/git" "src/server/editorconfig"
     "src/server/graph" (gxc: "src/server/password" "-ld-options" "-lcrypto") (gxc: "src/server/sealed" "-ld-options" "-lcrypto") "src/server/cbor" "src/server/qr" "src/server/png"
     "src/server/identicon" "src/server/helpers" "src/server/model" "src/server/openpgp" "src/server/signatures" "src/server/quota"
-    "src/server/odd" "src/highlight/regex" "src/highlight/lexer" "src/highlight/linguist" "src/server/colours" "src/server/diff"
-    "src/server/protection" "src/server/multipart" "src/server/web" "src/server/tasks" "src/server/files" "src/server/smtp"
+    "src/server/odd" "src/highlight/regex" "src/highlight/lexer" "src/highlight/linguist" "src/server/colours" "src/server/diff" "src/server/csv"
+    "src/server/protection" "src/server/multipart" "src/server/web" "src/server/upgrade" "src/server/tasks" "src/server/files" "src/server/smtp"
     "src/server/outside" "src/server/captcha" "src/server/mail" "src/server/page" "src/server/storage-page" "src/server/language"
-    "src/server/sanitize" "src/server/markup" "src/server/webauthn" "src/server/factors" "src/server/mirror-rows" (gxc: "src/server/jwt" "-ld-options" "-lcrypto")
+    "src/server/sanitize" "src/server/org-entities" "src/server/org" "src/server/markup" "src/server/renderers" "src/server/webauthn" "src/server/factors" "src/server/mirror-rows" (gxc: "src/server/jwt" "-ld-options" "-lcrypto")
     "src/server/lfs" "src/server/oauth" "src/server/api" "src/server/repo" "src/server/activity" "src/server/yaml"
     "src/server/templates" "src/server/commits" "src/server/projects" "src/server/issues" "src/server/issue-view" "src/server/pulls"
     "src/server/issue-write" "src/server/issue-forms" "src/server/issue-work" "src/server/issue-sets" "src/server/pushes" "src/server/merges"

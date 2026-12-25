@@ -124,7 +124,7 @@ def main(STEPS=STEPS, TABLES=TABLES, PAGES=PAGES, before=lambda: None):
             X, Y = ({json.loads(r)["id"]: json.loads(r) for r in l} for l in (x, y))
             for k in sorted(set(X) | set(Y)):
                 p, q = X.get(k), Y.get(k)
-                if p != q and shown < 8: shown += 1; print("   ", k, f"only {'ref' if p else 'ours'} {str(p or q)[:300]}" if not (p and q) else {c: (p[c], q[c]) for c in p if p[c] != q[c]})
+                if p != q and shown < 8: shown += 1; print("   ", k, f"only {'ref' if p else 'ours'} {str(p or q)[:300]}" if not (p and q) else {c: (p.get(c), q.get(c)) for c in {**p, **q} if p.get(c) != q.get(c)})
         else:
             for l, n in ((sorted((Counter(x) - Counter(y)).elements()), "ref "), (sorted((Counter(y) - Counter(x)).elements()), "ours")): [print("   ", n, r[:int(os.environ.get("WIDE") or 420)]) for r in l[:5]]
 

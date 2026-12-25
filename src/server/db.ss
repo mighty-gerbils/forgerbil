@@ -1,7 +1,7 @@
 ;;; db.ss: Forgejo's database, SQLite or PostgreSQL. One connection, one statement at a time. SQLite's calls stop every thread
 ;;; while they run, so a query has to be short. Queries are written as SQLite takes them; postgres.ss makes PostgreSQL's of them.
 (import :std/error :std/io :std/iter :std/db/interface :std/db/sqlite (only-in :std/string/misc string-prefix?) "postgres")
-(export open-database! open-postgres! rows row value run! last-id in-transaction in-one? attempt after-commit!)
+(export open-database! open-postgres! rows row value run! last-id in-transaction in-one? attempt after-commit! look-at-tables-again!)
 
 (def driver #f)
 (def lock (make-mutex 'db))
@@ -27,6 +27,8 @@
   (let loop ((left tries))                  ; it may still be starting
     (with-catch (lambda (e) (if (> left 1) (begin (thread-sleep! 3) (loop (- left 1))) (raise e))) connect)))
 (def (forget-connection!) (let (d driver) (set! driver #f) (set! prepared (make-hash-table-string)) (when d (spawn (lambda () (with-catch void (lambda () (Closer-close d)))))))) ; in its own thread: it may still be busy
+;; after a change of the tables themselves: what was known of their columns is of before
+(def (look-at-tables-again!) (if connect (begin (forget-connection!) (connect)) (begin (hash-for-each (lambda (_ p) (using (stmt (car p) : Statement) (stmt.close))) prepared) (set! prepared (make-hash-table-string)))))
 ;; A connection that has gone (PostgreSQL started again, say) is made anew for the next query. This one is asked again only if it
 ;; just reads, or begins, and nothing went before it: nobody knows how far a change got
 (def (surely sql thunk)

@@ -1,7 +1,12 @@
 ;;; odd.ss: text with the characters marked that can hide what it says: invisible ones, those that turn the direction, and
 ;;; those that look like another (modules/charset/escape_stream.go; data/odd-characters.tsv).
 (import :std/string/misc "../template/value" "settings" "locale" "helpers")
-(export mark-odd escape-status)
+(export mark-odd mark-odd-html escape-status)
+
+;; where the text is shown: "file-view", "diff" or "wiki"; [ui].SKIP_ESCAPE_CONTEXTS leaves some of them alone
+(def (looked-at? where) (and (setting-on? "ui.AMBIGUOUS_UNICODE_DETECTION" #t) (not (member where (map string-trim (string-split (setting "ui.SKIP_ESCAPE_CONTEXTS" "") #\,))))))
+;; within a page made of somebody's words a space that doesn't break is no trick
+(def rendered? (make-parameter #f))
 
 (def odd                                    ; character => what it looks like, or 'hidden
   (delay (let (t (make-hash-table-eqv))
@@ -9,13 +14,13 @@
                      (string-split (read-text (string-append (assets) "/data/odd-characters.tsv")) #\newline)) t)))
 (def (plain? c) (or (char<=? #\space c #\~) (char=? c #\tab) (char=? c #\newline)))
 (def (kind c)
-  (cond ((plain? c) 'basic) ((char=? c #\xfffd) 'broken)
+  (cond ((plain? c) 'basic) ((char=? c #\xfffd) 'broken) ((and (char=? c #\xa0) (rendered?)) 'other)
         (else (let ((k (hash-get (force odd) c)) (n (char->integer c))) (cond ((eq? k 'hidden) k) ((or (< n 32) (<= 127 n 159)) 'hidden) (k k) (else 'other))))))
 (def (between-words? c) (or (memv c (string->list "`~!@#$%^&*()-=+[{]}\\|;:'\",.<>/? \t\r\f")) (char<=? c #\x1f)))
 
 ;; => HTML, and which kinds were in it. Letters that look like others are marked only in a word that has plain letters too.
-(def (mark-odd s)
-  (if (let loop ((i 0)) (or (= i (string-length s)) (and (plain? (string-ref s i)) (loop (+ i 1))))) (values (html-text s) [])
+(def (mark-odd s (where "file-view"))
+  (if (or (all-plain? s) (not (looked-at? where))) (values (html-text s) [])
     (let ((found []) (n (string-length s)))
       (def (note! k) (unless (memq k found) (set! found (cons k found))))
       (def (mark c out)
@@ -36,6 +41,26 @@
                          (for-each (cut mark <> out) word) (display (html-text (list->string word)) out))
                        (loop end))))))))
         (values text found)))))
+;; the same for the words of HTML that the sanitizer wrote: every > within a tag stands for its end, every & begins one of these
+(def (all-plain? s) (let loop ((i 0)) (or (= i (string-length s)) (and (plain? (string-ref s i)) (loop (+ i 1))))))
+(def (words-in s)
+  (if (not (string-index s #\&)) s
+    (let loop ((l '(("&lt;" . "<") ("&gt;" . ">") ("&#34;" . "\"") ("&#39;" . "'") ("&amp;" . "&"))) (s s)) (if (null? l) s (loop (cdr l) (string-subst s (caar l) (cdar l)))))))
+(def (mark-odd-html s (where "file-view"))
+  (if (or (all-plain? s) (not (looked-at? where))) (values s [])
+    (let ((found []) (n (string-length s)))
+      (let (out (call-with-output-string
+                 (lambda (out)
+                   (let loop ((i 0))
+                     (when (< i n)
+                       (if (char=? (string-ref s i) #\<)
+                         (let (end (+ 1 (or (string-index s #\> i) (- n 1)))) (write-string (substring s i end) out) (loop end))
+                         (let* ((end (or (string-index s #\< i) n)) (part (substring s i end)))
+                           (if (all-plain? part) (write-string part out)
+                             (let-values (((h f) (parameterize ((rendered? #t)) (mark-odd (words-in part) where))))
+                               (for-each (lambda (k) (unless (memq k found) (set! found (cons k found)))) f) (write-string h out)))
+                           (loop end))))))))
+        (values out found)))))
 (def (alike-text c like) (tr-text "repo.ambiguous_character" (char->integer c) (char->integer like)))
 
 (def (escape-status found)

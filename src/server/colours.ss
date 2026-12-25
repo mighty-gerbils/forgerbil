@@ -48,7 +48,14 @@
 ;; a block of Markdown: its pieces, or #f when there is no such lexer
 (def (block-tokens language code)
   (force folders)
-  (let (e (and (not (too-large? (string-length code))) (lexer-named language))) (and e (code->tokens e code))))
+  (let (e (and (not (too-large? (string-length code))) (lexer-named language))) (and e (one-of-a-kind (code->tokens e code)))))
+(def (one-of-a-kind tokens)                 ; neighbours of the same class become one
+  (let loop ((l tokens) (out []))
+    (cond ((null? l) (reverse out))
+          ((string=? (cdar l) "") (loop (cdr l) out))
+          (else (let run ((rest (cdr l)) (texts [(cdar l)]))
+                  (if (and (pair? rest) (string=? (caar rest) (caar l))) (run (cdr rest) (cons (cdar rest) texts))
+                    (loop rest (cons (cons (caar l) (string-concatenate (reverse texts))) out))))))))
 
 ;;; Pieces as one text in which a character of its own stands for where a class begins and where it ends, so that texts can be compared or
 ;;; marked with their colours: classes is a table for both directions, shared by all that belong together
@@ -70,7 +77,7 @@
   (let ((n (string-length s)) (found []) (open 0))
     (let (h (call-with-output-string
               (lambda (out)
-                (def (text! a b) (when (< a b) (let-values (((h f) (mark-odd (substring s a b)))) (for-each (lambda (k) (unless (memq k found) (set! found (cons k found)))) f) (write-string h out))))
+                (def (text! a b) (when (< a b) (let-values (((h f) (mark-odd (substring s a b) "diff"))) (for-each (lambda (k) (unless (memq k found) (set! found (cons k found)))) f) (write-string h out))))
                 (let loop ((i 0) (from 0))
                   (cond
                    ((= i n) (text! from n))

@@ -2,7 +2,7 @@
 ;;; back a commit (routers/web/repo/editor.go, patch.go, cherry_pick.go). The commits are code-write.ss's; who may is asked here, and
 ;;; rules of a branch there. Stricter than Forgejo: an upload can be taken in or dropped by its uploader only, into the same repository.
 (import :std/io :std/net/http/server :std/string/misc "../text/patterns"
-        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "protection" "web" "page" "repo" "markup" "diff" "multipart" "issues" "issue-view" "issue-write"
+        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "protection" "web" "page" "repo" "markup" (only-in "renderers" previewable) "diff" "multipart" "issues" "issue-view" "issue-write"
         (only-in "files" new-uuid uploads-in allowed-bytes?) (only-in "commits" set-view!) (only-in "pulls" user-email merge-base) (only-in "merges" with-details git-fed) "code-write" "editorconfig"
         (only-in "issue-forms" define-form! define-raw-form! json-answer html-answer fragment sign-in-first whole yes? longer?) (only-in "settings-pages" wrong!))
 (export #t)
@@ -37,7 +37,7 @@
 (def (editing! rq u repo directory branch id)
   (let-values (((may? said) (commit-rights u repo branch)))
     (put! rq 'CanCommitToBranch said 'CanCreatePullRequest (and (pulls-somewhere repo) #t) 'CommitMails (addresses-of u) 'DefaultCommitMail (user-email u) 'commit_summary "" 'commit_message "" 'commit_choice (if may? "direct" "commit-to-new-branch")
-      'new_branch_name (free-branch-name directory u) 'last_commit (or id "") 'LineWrapExtensions (setting "repository.editor.LINE_WRAP_EXTENSIONS" ".txt,.md,.markdown,.mdown,.mkd,.livemd,") 'PreviewableExtensions ".livemd,.markdown,.md,.mdown,.mkd")
+      'new_branch_name (free-branch-name directory u) 'last_commit (or id "") 'LineWrapExtensions (setting "repository.editor.LINE_WRAP_EXTENSIONS" ".txt,.md,.markdown,.mdown,.mkd,.livemd,") 'PreviewableExtensions previewable)
     may?))
 (def (paths! rq names) (put! rq 'TreeNames names 'TreePaths (let loop ((l names) (before "")) (if (null? l) [] (let (p (string-append before (car l))) (cons p (loop (cdr l) (string-append p "/"))))))))
 

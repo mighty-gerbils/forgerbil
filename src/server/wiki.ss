@@ -2,7 +2,7 @@
 ;;; one Markdown file at its top. Commits are made of git's objects there, as in code-write.ss; rules for branches don't hold in wikis.
 ;;; Who may is asked by the callers. Git access to it is in repo.ss and ssh.ss, `as-wiki` in model.ss.
 (import :std/net/http/server :std/string/misc "../text/patterns"
-        "../template/value" "settings" "locale" "helpers" "db" "events" "git" "model" "web" "page" "repo" "markup" "issues" (only-in "issue-view" unit-config) (only-in "pulls" text-of-config) (only-in "merges" merging git-fed identity new-commit!)
+        "../template/value" "settings" "locale" "helpers" "db" "events" "git" "model" "web" "page" "repo" "markup" "odd" "issues" (only-in "issue-view" unit-config) (only-in "pulls" text-of-config) (only-in "merges" merging git-fed identity new-commit!)
         (only-in "code-write" with-index) (only-in "code-pages" grep) (only-in "commits" listed commit-page raw-diff number-of) (only-in "issue-forms" define-form! go-to longer?))
 (export #t)
 
@@ -112,14 +112,15 @@
                         ((equal? action "_revision") (revisions rq repo directory id e)) (else (view-page rq repo directory id web e)))))))))))))
 
 (def (view-page rq repo directory id web e)
-  (let* ((names (reference-names repo (rq-user rq) (repo-path repo))) (names (make-names (names-site names) (names-base names) (names-user? names) (lambda (_) #f)))
-         (part (lambda (name) (and (not (string=? web name)) (page-here directory id name)))) (side (part "_Sidebar")) (foot (part "_Footer")) (status plain-status)
+  (let* ((names (reference-names repo (rq-user rq) (repo-path repo))) (names (make-names (names-site names) (names-base names) (names-user? names) (lambda (_) #f) #f))
+         (part (lambda (name) (and (not (string=? web name)) (page-here directory id name)))) (side (part "_Sidebar")) (foot (part "_Footer")) 
          (rendered (lambda (e contents) (let* ((s (text-of (blob directory e))) (small? (< (string-length s) 1048576))) (or (and small? (markdown->html s (make-links (go-text (hash-ref (rq-data rq) 'RepoLink)) 'wiki "" #f) names contents)) (html-text s)))))
-         (contents (box "")) (main (rendered e contents)))
-    (put! rq 'Pages (filter-map (lambda (p) (and (not (member (car p) '("_Sidebar" "_Footer"))) (page-object p 0))) (page-files directory id)) 'EscapeStatus status 'content main 'sidebarPresent (and side #t) 'footerPresent (and foot #t)
+         (contents (box "")) (shown! (lambda (e contents text status) (let-values (((s found) (mark-odd-html (go-text (rendered e contents)) "wiki"))) (put! rq text (html s) status (escape-status found))))))
+    (shown! e contents 'content 'EscapeStatus)
+    (put! rq 'Pages (filter-map (lambda (p) (and (not (member (car p) '("_Sidebar" "_Footer"))) (page-object p 0))) (page-files directory id)) 'sidebarPresent (and side #t) 'footerPresent (and foot #t)
       'CommitCount (changes-of directory id (entry-name e)) 'OpenGraphTitle (hash-ref (rq-data rq) 'Title) 'OpenGraphURL (string-append (app-url) (go-text (hash-ref (rq-data rq) 'Link))))
     (unless (string=? (unbox contents) "") (put! rq 'sidebarTocContent (unbox contents)))
-    (when side (put! rq 'sidebarEscapeStatus status 'sidebarContent (rendered side #f))) (when foot (put! rq 'footerEscapeStatus status 'footerContent (rendered foot #f)))
+    (when side (shown! side #f 'sidebarContent 'sidebarEscapeStatus)) (when foot (shown! foot #f 'footerContent 'footerEscapeStatus))
     (page rq 200 "repo/wiki/view")))
 (def (page-object p at) (new-object 'PageMeta 'Name (title-of (car p)) 'SubURL (car p) 'GitEntryName (entry-name (cdr p)) 'UpdatedUnix at))
 (def (list-pages rq directory id)

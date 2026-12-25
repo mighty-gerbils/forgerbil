@@ -1,6 +1,6 @@
 ;;; sealed.ss: what is encrypted in Forgejo's database (modules/keying), one-time codes (RFC 6238), and signatures of security keys. By OpenSSL.
 (import :std/ffi :std/crypto/hmac :std/encoding/base32 (only-in :std/crypto/random random-bytes) "password")
-(export seal unseal one-time-code signed-by? signature-right? der der-number public-key ec rsa)
+(export aes-cfb-decrypt seal unseal one-time-code signed-by? signature-right? der der-number public-key ec rsa)
 (C-ffi-macrology)
 (C-include "<openssl/evp.h>")
 (C-include "<openssl/x509.h>")
@@ -15,6 +15,11 @@ static int fg_chacha (int seal, const unsigned char *key, const unsigned char *n
     && (seal || EVP_CIPHER_CTX_ctrl (c, EVP_CTRL_AEAD_SET_TAG, 16, tag) == 1) && EVP_CipherUpdate (c, NULL, &n, aad, aad_size) == 1 && EVP_CipherUpdate (c, out, &n, in, size) == 1 && EVP_CipherFinal_ex (c, out + n, &n) == 1
     && (!seal || EVP_CIPHER_CTX_ctrl (c, EVP_CTRL_AEAD_GET_TAG, 16, tag) == 1);
   EVP_CIPHER_CTX_free (c); ERR_clear_error (); return ok; }
+static int fg_cfb (const unsigned char *key, const unsigned char *iv, const unsigned char *in, int size, unsigned char *out)
+{ int n = 0, ok; EVP_CIPHER_CTX *c = EVP_CIPHER_CTX_new ();
+  if (!c) return 0;
+  ok = EVP_DecryptInit_ex (c, EVP_aes_256_cfb128 (), NULL, key, iv) == 1 && EVP_DecryptUpdate (c, out, &n, in, size) == 1 && n == size;
+  EVP_CIPHER_CTX_free (c); ERR_clear_error (); return ok; }
 /* 1: right, 0: wrong, -1: this key can't be used. hash: 0 for Ed25519 */
 static int fg_signed (const unsigned char *der, int der_size, int hash, int pss, const unsigned char *data, int size, const unsigned char *sig, int sig_size)
 { int r = -1; const unsigned char *p = der; const EVP_MD *md = hash == 256 ? EVP_sha256 () : hash == 384 ? EVP_sha384 () : hash == 512 ? EVP_sha512 () : hash == 1 ? EVP_sha1 () : NULL;
@@ -28,6 +33,13 @@ END-C
 (def-C (chacha (seal :- :fixnum) (key :- :u8vector) (nonce :- :u8vector) (aad :- :u8vector) (aad-size :- :fixnum) (in :- :u8vector) (size :- :fixnum) (out :- :u8vector) (tag :- :u8vector))
   => :fixnum
   "fg_chacha(___arg1, (unsigned char*)___arg2, (unsigned char*)___arg3, (unsigned char*)___arg4, ___arg5, (unsigned char*)___arg6, ___arg7, (unsigned char*)___arg8, (unsigned char*)___arg9)")
+(def-C (cfb (key :- :u8vector) (iv :- :u8vector) (in :- :u8vector) (size :- :fixnum) (out :- :u8vector))
+  => :fixnum
+  "fg_cfb((unsigned char*)___arg1, (unsigned char*)___arg2, (unsigned char*)___arg3, ___arg4, (unsigned char*)___arg5)")
+;; what Forgejo sealed before 14 (AES-256-CFB): key of 32 bytes, iv of 16
+(def (aes-cfb-decrypt (key : :u8vector) (iv : :u8vector) (in : :u8vector))
+  (unless (and (= 32 (u8vector-length key)) (= 16 (u8vector-length iv))) (error "a key has 32 bytes, its beginning 16"))
+  (let (out (make-u8vector (u8vector-length in))) (if (or (zero? (u8vector-length in)) (= 1 (cfb key iv in (u8vector-length in) out))) out (error "this can't be decrypted"))))
 (def-C (check-signature (der :- :u8vector) (der-size :- :fixnum) (hash :- :fixnum) (pss :- :fixnum) (data :- :u8vector) (size :- :fixnum) (sig :- :u8vector) (sig-size :- :fixnum))
   => :fixnum
   "fg_signed((unsigned char*)___arg1, ___arg2, ___arg3, ___arg4, (unsigned char*)___arg5, ___arg6, (unsigned char*)___arg7, ___arg8)")

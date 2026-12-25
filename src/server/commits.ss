@@ -1,6 +1,6 @@
 ;;; commits.ss: a branch's history and a commit's page (routers/web/repo/commit.go and compare.go).
 (import :std/error :std/io :std/net/http/server :std/string/misc "../text/patterns"
-        "../template/value" "settings" "locale" "helpers" "db" "model" (only-in "signatures" check-commits verdict-reason verification-object verification-of-row) "git" "web" "page" "repo" "diff" "sanitize")
+        "../template/value" "settings" "locale" "helpers" "db" "model" (only-in "signatures" check-commits verdict-reason verification-object verification-of-row) "git" "web" "page" "repo" "diff" "csv" "sanitize")
 (export commit-page listed raw-diff git-answer set-view! show-outdated! assign-diff! totals first-of note! number-of flag-of author named? define-commits-page!)
 
 (def (number-of rq name (otherwise 0)) (let (m (rx-find "^[0-9]{1,9}$" (query rq name))) (if m (string->number (car m)) otherwise)))
@@ -148,7 +148,8 @@
       'Diff (new-object 'Diff 'Files objects 'TotalAddition (car sums) 'TotalDeletion (cdr sums)) 'DiffNotAvailable (null? objects) 'AfterCommitID id 'Username (field (hash-ref (rq-data rq) 'Owner) 'Name []) 'Reponame (hash-ref repo 'name)
       'BeforeCommit (if parent (new-object 'Commit 'id (lambda () parent)) (void)) 'HeadCommit (new-object 'Commit 'id (lambda () id)) 'SourcePath (source "src" id) 'RawPath (source "raw" id)
       'SignInLink (string-append "/user/login?redirect_to=" (query-escape (hash-ref (rq-data rq) 'Link)))
-      'GetBlobByPathForCommit (car pictures) 'GetSniffedTypeForBlob (cadr pictures) 'IsSniffedTypeAnImage (make-func (lambda (t) (string-prefix? "image/" (field t 'GetMimeType [])))) 'IsCsvFile (make-func (lambda (_) #f)))
+      'GetBlobByPathForCommit (car pictures) 'GetSniffedTypeForBlob (cadr pictures) 'IsSniffedTypeAnImage (make-func (lambda (t) (string-prefix? "image/" (field t 'GetMimeType [])))) 'IsCsvFile (make-func (lambda (f) (csv-name? (go-text (field f 'Name [])))))
+      'CreateCsvDiff (make-func (lambda (o before after) (let ((f (find (lambda (f) (string=? (dfile-name f) (go-text (field o 'Name [])))) files)) (held (lambda (b) (and (object? b) (let (e (field b 'entry [])) (if (> (or (entry-size e) 0) 8388608) (make-u8vector 8388609) (blob directory e))))))) (if f (csv-changes f (held before) (held after)) (void))))))
     (when parent (put! rq 'BeforeSourcePath (source "src" parent) 'BeforeRawPath (source "raw" parent)))
     objects))
 (def (commit-page rq repo o mode directory refs home id c)
@@ -184,7 +185,7 @@
 ;; a picture is told by its first bytes; only files git calls binary and .svg are looked at
 (def (picture-functions directory files)
   (let ((looked-at (make-hash-table-string)) (nothing (new-object 'SniffedType 'GetMimeType "")))
-    (for-each (lambda (f) (when (or (dfile-binary? f) (string-suffix? ".svg" (string-downcase (dfile-name f)))) (hash-put! looked-at (dfile-name f) #t) (hash-put! looked-at (dfile-old-name f) #t))) files)
+    (for-each (lambda (f) (when (or (dfile-binary? f) (csv-name? (dfile-name f)) (string-suffix? ".svg" (string-downcase (dfile-name f)))) (hash-put! looked-at (dfile-name f) #t) (hash-put! looked-at (dfile-old-name f) #t))) files)
     [(make-func (lambda (commit path)
                   (let (e (and (object? commit) (hash-get looked-at path) (blob-at directory (field commit 'id []) path))) (if e (new-object 'Blob 'entry (lambda () e) 'Size (or (entry-size e) 0)) (void)))))
      (make-func (lambda (b)

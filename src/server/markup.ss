@@ -1,13 +1,12 @@
 ;;; markup.ss: Markdown as Forgejo shows it (modules/markup/markdown and html.go).
 ;;; Not yet: colours in code, and links for @names, #numbers and commit ids.
 (import (only-in :std/net/uri uri-decode) :std/text/markup/md (only-in :std/text/markup/base/ast markup-container? markup-container-children markup-container-children-set! markup-soft-break?) :std/text/markup/xml :std/text/markup/html "../text/patterns" :std/string/misc
-        (only-in "colours" block-tokens) "../template/value" "settings" "locale" "helpers" "sanitize")
-(export markdown->html markup-type (struct-out links) emoji-html title-html with-aliases emoji-of references-in mentions-in (struct-out names))
+        (only-in "colours" block-tokens) "../template/value" "settings" "locale" "helpers" "sanitize" "org")
+(export markdown->html org-text->html (struct-out links) emoji-html title-html with-aliases emoji-of references-in mentions-in (struct-out names))
 
 ;; base: /owner/repo; branch: "branch/main", "" or, for pages of its wiki, wiki; folder: where the file is; file?: a file of the repository
 (defstruct links (base branch folder file?) final: #t)
 
-(def (markup-type name) (if (rx-find "\\.(?i:md|markdown|mdown|mkd|livemd)$" name) "markdown" ""))
 
 ;;; Addresses
 
@@ -294,6 +293,28 @@
                                                                       (append (front-matter yaml) (if (eq? where 'above) [(contents-of l #f)] []) dressed)))) (parsed (parse-html (html->string nodes))))
        (let (safe (sanitize-nodes (gather (cut finish <> l #f #f) parsed))) (html (with-positions safe text))))))))
 
+;;; Org
+
+(def (org-code s language inline?)
+  (html->string [(element "pre" [] [(element "code" [(cons "class" (string-append "chroma language-" language))] (or (code-pieces language s) [(XMLText s)]))])]))
+(def (org-address l url kind)
+  (let (s (if (string-prefix? "file:" url) (substring url 5 (string-length url)) url))
+    (if (or (string=? s "") (absolute? s) (char=? (string-ref s 0) #\#) (string-prefix? "mailto:" s)) s
+      (let* ((root? (string-prefix? "/" s)) (file-root? (and root? (links-file? l))) (s (if (or file-root? (and root? (eq? (links-branch l) 'wiki))) (without-slashes s) s))
+             (search (and (eq? kind 'regular) (rx-find "^(.*?)::(.*)$" s))) (s (if search (string-append (cadr search) (if (rx-find "^[0-9]+$" (caddr search)) (string-append "#L" (caddr search)) "")) s)))
+        (url-join (place l (if (eq? kind 'regular) "src" "media") file-root?) s)))))
+(def ((org-link l) protocol url kind file words)
+  (let ((url (escape-html (org-address l url kind))) (file (and file (escape-html (org-address l file 'image)))))
+    (cond ((and file (eq? kind 'video)) (string-append "<a href=\"" url "\"><video src=\"" file "\">" file "</video></a>")) (file (string-append "<a href=\"" url "\"><img src=\"" file "\" alt=\"" file "\" /></a>"))
+          ((eq? kind 'video) (string-append "<video src=\"" url "\">" url "</video>")) ((eq? kind 'image) (string-append "<img src=\"" url "\" alt=\"" url "\" />")) (else (string-append "<a href=\"" url "\">" (or words url) "</a>")))))
+;; safe HTML, or #f when it would take too long
+(def (org-text->html text l (names #f))
+  (with-catch
+   (lambda (e) #f)
+   (lambda ()
+     (parameterize ((ids (make-hash-table-string)) (current-names names))
+       (html (sanitize-nodes (gather (cut finish <> l #f #f) (parse-html (org->html text code: org-code link: (org-link l))))))))))
+
 ;; where in the text each box to tick is, for the page's script to change it: "[ ]" counted from the text's start, in
 ;; bytes. None when the text has more or fewer of them than the page.
 (def box "<input type=\"checkbox\" disabled=\"\"")
@@ -316,7 +337,8 @@
 ;;; What a text points at: #12, !12, owner/repo#12, @name and a commit's id (modules/references). user? and commit?
 ;;; say whether there is one; base: the address of the repository, site: that of the server, with a / at the end.
 
-(defstruct names (site base user? commit?) final: #t)
+;; site: before a name or "owner/repository"; base: the repository's own address, or #f: then #1 is only text; commits: the address before /commit/, or #f
+(defstruct names (site base user? commit? commits) final: #t)
 (def current-names (make-parameter #f))
 (def link-patterns
   (list (cons 'issue "(?:\\s|^|\\(|\\[|'|\")([#!][0-9]+)(?:\\s|$|\\)|\\]|'|\"|[:;,.?!]\\s|[:;,.?!]$)")
@@ -330,7 +352,7 @@
 ;; => its link, or #f: it is shown as it is
 (def (slug-of base) (let (m (and base (rx-find "[^/]+/[^/]+$" base))) (and m (car m))))
 (def (whole-address h names)
-  (let ((here (slug-of (names-base names))) (site (app-url)))
+  (let ((here (slug-of (or (names-commits names) (names-base names)))) (site (app-url)))
     (def (placed slug text)                 ; with the repository's name when it is another's, and the server's when that is
       (let* ((at (let find ((i (- (string-length h) (string-length slug)))) (cond ((< i 0) #f) ((string=? slug (substring h i (+ i (string-length slug)))) i) (else (find (- i 1)))))) (there (substring h 0 (or at 0))))
         (cond ((not (string=? there site)) (string-append (rx-replace "^https?://" there "") slug "@" text)) ((equal? slug here) text) (else (string-append slug "@" text)))))
@@ -370,7 +392,7 @@
             ((issue) (and (names-base names) (link-to (string-append (names-base names) (number 0)) "ref-issue" [(XMLText word)])))
             ((other) (link-to (string-append (names-site names) (substring word 0 i) (number i)) "ref-issue" [(XMLText word)]))
             ((user) (let (n (substring word 1 (string-length word))) (and ((names-user? names) n) (link-to (string-append (names-site names) n) "mention" [(XMLText word)]))))
-            (else (and (rx-find "[0-9]" word) ((names-commit? names) word) (link-to (string-append (names-base names) "/commit/" word) #f [(element "code" [["class" . "nohighlight"]] [(XMLText (short-id word))])]))))))
+            (else (and (rx-find "[0-9]" word) ((names-commit? names) word) (link-to (string-append (names-commits names) "/commit/" word) #f [(element "code" [["class" . "nohighlight"]] [(XMLText (short-id word))])]))))))
       (def (first-of from)                  ; the first thing that is a link => (start end node)
         (foldl (lambda (p best)
                  (let look ((at from))
@@ -434,7 +456,7 @@
         (loop (substring s (cdar m) (string-length s))
               (cons (element "code" [["class" . "inline-code-block"]] [(XMLText (substring s (caadr m) (cdadr m)))]) (append (reverse (with-references (substring s 0 (caar m)) names title-patterns)) out)))))))
 ;; a repository's description: a few tags, emoji, addresses as links
-(def nobody (make-names "/" #f (lambda (_) #f) (lambda (_) #f)))
+(def nobody (make-names "/" #f (lambda (_) #f) (lambda (_) #f) #f))
 (def (description-html s)
   (let escaped ((s s) (out ""))
     (let (m (rx-positions "`[^`]+`" s))

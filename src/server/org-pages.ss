@@ -2,7 +2,7 @@
 ;;; dashboard and settings. What happens is in orgs.ss. Who may is decided here, in `with-org`: a **security boundary**.
 ;;; Not here yet, so left out of the menu of settings: packages, Actions, storage. Nor invitations, pictures, a new name.
 (import (only-in "action-settings" settings-of-actions make-actions-place) (only-in "packages" packages-on?) (only-in "package-rules" rules-page) (only-in "repositories" try-making) :std/net/http/server :std/string/misc "../text/patterns" :std/crypto/digest
-        (only-in "pulls" ref-name?) "pictures" (only-in "people-changes" rename-account!) (only-in "oauth" oauth-on? apps-of app-object) (only-in "oauth-pages" apps-page! apps-post!) "../template/value" "settings" "locale" "helpers" "db" (only-in "quota" quota-on?) (only-in "storage-page" storage-overview!) "git" "model" "web" "page" "markup" "language" "activity" "orgs" (only-in "repo" text? lines-of) (only-in "accounts" words site? site-schemes)
+        (only-in "pulls" ref-name?) "pictures" (only-in "people-changes" rename-account!) (only-in "oauth" oauth-on? apps-of app-object) (only-in "oauth-pages" apps-page! apps-post!) "../template/value" "settings" "locale" "helpers" "db" (only-in "quota" quota-on?) (only-in "storage-page" storage-overview!) "git" "model" "web" "page" "markup" (only-in "renderers" shown-as) "language" "activity" "orgs" (only-in "repo" text? lines-of) (only-in "accounts" words site? site-schemes)
         (only-in "issues" set-field! label-object like unique append-map*) (only-in "issue-write" insert! id-of) (only-in "issue-forms" go-to json-answer whole yes? longer? sign-in-first) (only-in "issue-sets" fault colour-of change-label! delete-label! label-sets label-set)
         (only-in "settings-pages" try-to told sent-on wrong!) "hook-pages" (only-in "api" make-call found-page) (only-in "api-orgs" team-json) (only-in "api-objects" null))
 (export filters! list-params repos-found! usual-order orders order-asked show-profile! marked-text page-number size-of following?
@@ -133,7 +133,7 @@
         (when found
           (let (bytes (blob directory (cdr found)))
             (when (and (text? bytes) (< (u8vector-length bytes) 1048576))
-              (let (h (and (string=? (markup-type (entry-name (cdr found))) "markdown") (remembered ['profile (sha256 bytes) (repo-link repo) branch (car found)] (lambda () (markdown->html (utf8->string bytes) (make-links (repo-link repo) (string-append "branch/" (path-escape-segments branch)) (car found) #t))))))
+              (let (h (and (string=? (shown-as (entry-name (cdr found))) "markdown") (remembered ['profile (sha256 bytes) (repo-link repo) branch (car found)] (lambda () (markdown->html (utf8->string bytes) (make-links (repo-link repo) (string-append "branch/" (path-escape-segments branch)) (car found) #t))))))
                 (if h (put! rq 'ProfileReadme h) (put! rq 'ProfileReadme (html-text (utf8->string bytes)) 'IsProfileReadmePlain #t))))))))))
 (def (profile-readme directory id)          ; => (folder . entry), or #f: at the top, then in the folders where one may be
   (def (in folder)

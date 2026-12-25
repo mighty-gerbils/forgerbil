@@ -1,7 +1,7 @@
 ;;; issue-forms.ss: the forms and buttons of issues and pull requests, labels and milestones (routers/web/repo/issue*.go,
 ;;; milestone.go). A handler checks who asks, then changes everything in one transaction.
 (import (only-in "projects" project-by-id why-not-into project-object project-link) :std/net/http/server :std/string/misc "../text/patterns" :std/encoding/json
-        "../template/value" "../template/render" "settings" "locale" "helpers" "db" (only-in "quota" quota-on? enough-room-at! form-takes) "files" "events" "model" "git" "web" "repo" "markup" "issues" "issue-view" "issue-write" "templates")
+        "../template/value" "../template/render" "settings" "locale" "helpers" "db" (only-in "quota" quota-on? enough-room-at! form-takes) "files" "events" "model" "git" "web" "repo" "markup" (only-in "renderers" shown-as file->html) "issues" "issue-view" "issue-write" "templates")
 (export #t)
 
 ;;; Answers of the kind the pages' scripts expect
@@ -299,7 +299,7 @@
   (lambda (rq u repo o mode directory rest form)
     (let ((s (form-value form "text")) (mode (form-value form "mode")))
       (cond ((pair? rest) (not-found rq)) ((member mode '("comment" "gfm" "markdown" "")) (html-answer (go-text (let (names (and (string=? mode "comment") (reference-names repo u directory))) (or (and (yes? (form-value form "wiki")) (markdown->html s (make-links (repo-link repo) 'wiki "" #f) names comment?: (string=? mode "comment"))) (marked s rq names (string=? mode "comment"))))))) ((not (string=? mode "file")) (plain 422 (string-append "Unknown mode: " mode "\n"))) ((string=? s "") (html-answer ""))
-            ((not (string=? (markup-type (form-value form "file_path")) "markdown")) (plain 422 (string-append "Unsupported render extension: " (form-value form "file_path") "\n")))
-            (else (html-answer (go-text (let* ((path (form-value form "file_path")) (cut (string-rindex path #\/))) (or (markdown->html s (make-links (repo-link repo) (form-value form "branch_path") (if cut (substring path 0 cut) "") #t) (reference-names repo u directory)) (html-text s))))))))))
+            ((string=? (shown-as (form-value form "file_path")) "") (plain 422 (string-append "Unsupported render extension: " (form-value form "file_path") "\n")))
+            (else (html-answer (go-text (let* ((path (form-value form "file_path")) (cut (string-rindex path #\/)) (raw (string-append (repo-link repo) "/raw/" (form-value form "branch_path") "/"))) (or (file->html path (string->utf8 s) (make-links (repo-link repo) (form-value form "branch_path") (if cut (substring path 0 cut) "") #t) (string-append raw (path-escape-segments path)) (string-append raw (path-escape path)) (reference-names repo u directory)) (html-text s))))))))))
 
 (define-helper! "ExecuteTemplate" (lambda (ctx name data) (html (render templates name data ctx))))

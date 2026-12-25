@@ -16,7 +16,7 @@
   (apply set-of (words "a abbr acronym article aside b bdi bdo blockquote br button caption center-is-not cite code col colgroup dd del details dfn div dl dt em figcaption figure h1 h2 h3 h4 h5 h6 h7 h8 hgroup hr i img input ins kbd label li mark meter ol p pre progress q rp rt ruby s samp section small span strike strong sub summary sup table tbody td tfoot th thead time tr tt u ul var video wbr svg path")))
 (def dropped (apply set-of (words "script style iframe object embed noscript noembed noframes frame frameset template applet"))) ; with what's in them
 (def childless (apply set-of (words "br hr img input wbr col")))
-(def needs-attributes (set-of "a" "img" "span" "video" "input" "svg"))
+(def needs-attributes (set-of "a" "img" "input"))
 
 ;; for these elements, these attributes, whatever they say
 (def general-elements
@@ -97,7 +97,7 @@
     (if (and (string=? element "a") (assoc "href" l))
       (append (filter (lambda (a) (not (string=? (car a) "rel"))) l)
               (list (cons "rel" (if (assoc "target" l) "nofollow noopener" "nofollow"))))
-      l)))
+      (if (string=? element "button") (append (filter (lambda (a) (not (string=? (car a) "type"))) l) '(("type" . "button"))) l))))
 
 (def (escape-text s (out #f))
   (if out

@@ -1,0 +1,178 @@
+# What Forgejo 14.0.2 to 17.0.4 changed of the tables, by the names it writes down (models/forgejo_migrations). s: for SQLite, p: for PostgreSQL,
+# b: for both, !: done by upgrade.ss. Made from what Forgejo 17.0.4 itself does; test/db/upgrades.sh holds the results against each other.
+-- v14a_ap-change-fedi-handle-structure
+-- v14a_migrate_webhook_authorization
+s ALTER TABLE `webhook` RENAME COLUMN `header_authorization_encrypted` TO `header_authorization_encrypted_backup`
+s ALTER TABLE `webhook` ADD COLUMN `header_authorization_encrypted` BLOB
+s UPDATE `webhook` SET `header_authorization_encrypted` = `header_authorization_encrypted_backup`
+s ALTER TABLE `webhook` DROP COLUMN `header_authorization_encrypted_backup`
+p ALTER TABLE "webhook" ALTER COLUMN "header_authorization_encrypted" SET DATA TYPE bytea USING header_authorization_encrypted::text::bytea
+! webhook-headers
+-- v15a_remove-softdelete-action_runner_token
+b DELETE FROM action_runner_token WHERE deleted IS NOT NULL
+b ALTER TABLE action_runner_token DROP COLUMN deleted
+-- v15b_add-access_token-owned-repos
+s ALTER TABLE `access_token` ADD `resource_all_repos` INTEGER DEFAULT TRUE NOT NULL
+p ALTER TABLE "access_token" ADD "resource_all_repos" BOOL DEFAULT TRUE NOT NULL
+-- v15b_add-access_token_resource
+s CREATE TABLE `access_token_resource_repo` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `token_id` INTEGER NOT NULL, `repo_id` INTEGER NOT NULL, `created_unix` INTEGER NOT NULL, CONSTRAINT `access_token_resource_repo_token_id_fkey` FOREIGN KEY (`token_id`) REFERENCES `access_token` (`id`), CONSTRAINT `access_token_resource_repo_repo_id_fkey` FOREIGN KEY (`repo_id`) REFERENCES `repository` (`id`))
+p CREATE TABLE "access_token_resource_repo" ("id" BIGSERIAL PRIMARY KEY NOT NULL, "token_id" BIGINT NOT NULL, "repo_id" BIGINT NOT NULL, "created_unix" BIGINT NOT NULL, CONSTRAINT "access_token_resource_repo_token_id_fkey" FOREIGN KEY ("token_id") REFERENCES "access_token" ("id"), CONSTRAINT "access_token_resource_repo_repo_id_fkey" FOREIGN KEY ("repo_id") REFERENCES "repository" ("id"))
+b CREATE INDEX "IDX_access_token_resource_repo_token_id_fkey" ON "access_token_resource_repo" ("token_id")
+b CREATE INDEX "IDX_access_token_resource_repo_repo_id_fkey" ON "access_token_resource_repo" ("repo_id")
+-- v15b_add-ephemeral_runner
+s ALTER TABLE `action_runner` ADD `ephemeral` INTEGER DEFAULT 0 NOT NULL
+p ALTER TABLE "action_runner" ADD "ephemeral" BOOL DEFAULT false NOT NULL
+-- v15b_add-foreign-keys-action_runner_token
+b UPDATE action_runner_token SET owner_id = NULL WHERE owner_id = 0
+b UPDATE action_runner_token SET repo_id = NULL WHERE repo_id = 0
+b DELETE FROM action_runner_token WHERE (owner_id IS NOT NULL AND NOT EXISTS (SELECT id FROM "user" WHERE "user".id = action_runner_token.owner_id)) OR (repo_id IS NOT NULL AND NOT EXISTS (SELECT id FROM repository WHERE repository.id = action_runner_token.repo_id))
+s CREATE TABLE `new_action_runner_token` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `token` TEXT NULL, `owner_id` INTEGER NULL, `repo_id` INTEGER NULL, `is_active` INTEGER NULL, `created` INTEGER NULL, `updated` INTEGER NULL, CONSTRAINT `action_runner_token_repo_id_fkey` FOREIGN KEY (`repo_id`) REFERENCES `repository` (`id`), CONSTRAINT `action_runner_token_owner_id_fkey` FOREIGN KEY (`owner_id`) REFERENCES `user` (`id`))
+s INSERT INTO `new_action_runner_token` (`id`, `token`, `owner_id`, `repo_id`, `is_active`, `created`, `updated`) SELECT `id`, `token`, `owner_id`, `repo_id`, `is_active`, `created`, `updated` FROM `action_runner_token`
+s DROP TABLE `action_runner_token`
+s ALTER TABLE `new_action_runner_token` RENAME TO `action_runner_token`
+s CREATE INDEX `IDX_action_runner_token_repo_id` ON `action_runner_token` (`repo_id`)
+s CREATE INDEX `IDX_action_runner_token_owner_id` ON `action_runner_token` (`owner_id`)
+s CREATE UNIQUE INDEX `UQE_action_runner_token_token` ON `action_runner_token` (`token`)
+p ALTER TABLE "action_runner_token" ADD CONSTRAINT "action_runner_token_owner_id_fkey" FOREIGN KEY ("owner_id") REFERENCES "user" ("id"), ADD CONSTRAINT "action_runner_token_repo_id_fkey" FOREIGN KEY ("repo_id") REFERENCES "repository" ("id")
+-- v15b_add-runner_request_key
+s ALTER TABLE `action_task` ADD `runner_request_key` TEXT NULL
+p ALTER TABLE "action_task" ADD "runner_request_key" VARCHAR(255) NULL
+b CREATE INDEX "IDX_action_task_request_key" ON "action_task" ("runner_id","runner_request_key")
+-- v15c_add_job_handle
+s ALTER TABLE `action_run_job` ADD `handle` TEXT NULL
+p ALTER TABLE "action_run_job" ADD "handle" VARCHAR(255) NULL
+b CREATE UNIQUE INDEX "UQE_action_run_job_handle" ON "action_run_job" ("handle")
+-- v15c_add_mirror_remoteaddressauth
+s ALTER TABLE `mirror` ADD `encrypted_remote_address` BLOB NULL
+p ALTER TABLE "mirror" ADD "encrypted_remote_address" BYTEA NULL
+b ALTER TABLE mirror DROP COLUMN remote_address
+-- v15c_add_schedule_spec_time_zones
+s ALTER TABLE `action_schedule_spec` ADD `time_zone` TEXT NULL
+p ALTER TABLE "action_schedule_spec" ADD "time_zone" VARCHAR(255) NULL
+b ALTER TABLE action_schedule DROP COLUMN specs
+-- v15c_fix-project-sorting-unique-constraints
+s UPDATE project_issue SET sorting = (SELECT new_sort FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY project_board_id ORDER BY sorting, id) - 1 AS new_sort FROM project_issue) ranked WHERE ranked.id = project_issue.id)
+p UPDATE project_issue t SET sorting = ranked.new_sort FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY project_board_id ORDER BY sorting, id) - 1 AS new_sort FROM project_issue) ranked WHERE t.id = ranked.id
+s UPDATE project_board SET sorting = (SELECT new_sort FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY project_id ORDER BY sorting, id) - 1 AS new_sort FROM project_board) ranked WHERE ranked.id = project_board.id)
+p UPDATE project_board t SET sorting = ranked.new_sort FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY project_id ORDER BY sorting, id) - 1 AS new_sort FROM project_board) ranked WHERE t.id = ranked.id
+b DELETE FROM project_issue WHERE id NOT IN (SELECT MIN(id) FROM project_issue GROUP BY project_id, issue_id)
+s CREATE TABLE `new_project_issue` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `issue_id` INTEGER NOT NULL, `project_id` INTEGER NOT NULL, `project_board_id` INTEGER NOT NULL, `sorting` INTEGER DEFAULT 0 NOT NULL)
+s INSERT INTO `new_project_issue` (`id`, `issue_id`, `project_id`, `project_board_id`, `sorting`) SELECT `id`, `issue_id`, `project_id`, `project_board_id`, `sorting` FROM `project_issue`
+s DROP TABLE `project_issue`
+s ALTER TABLE `new_project_issue` RENAME TO `project_issue`
+s CREATE INDEX `IDX_project_issue_project_board_id` ON `project_issue` (`project_board_id`)
+s CREATE INDEX `IDX_project_issue_issue_id` ON `project_issue` (`issue_id`)
+s CREATE INDEX `IDX_project_issue_project_id` ON `project_issue` (`project_id`)
+s CREATE UNIQUE INDEX `UQE_project_issue_column_sorting` ON `project_issue` (`project_board_id`,`sorting`)
+s CREATE UNIQUE INDEX `UQE_project_issue_project_issue` ON `project_issue` (`issue_id`,`project_id`)
+p CREATE UNIQUE INDEX UQE_project_issue_column_sorting ON project_issue (project_board_id, sorting)
+p CREATE UNIQUE INDEX UQE_project_issue_project_issue ON project_issue (project_id, issue_id)
+b CREATE UNIQUE INDEX UQE_project_board_project_sorting ON project_board (project_id, sorting)
+p ALTER TABLE project_issue ALTER COLUMN issue_id SET NOT NULL
+p ALTER TABLE project_issue ALTER COLUMN project_id SET NOT NULL
+p ALTER TABLE project_issue ALTER COLUMN project_board_id SET NOT NULL
+-- v16a_add_authorized_integration
+s CREATE TABLE `authorized_integration` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `user_id` INTEGER NOT NULL, `scope` TEXT NOT NULL, `resource_all_repos` INTEGER NOT NULL, `issuer` TEXT NOT NULL, `audience` TEXT NOT NULL, `claim_rules` TEXT NOT NULL, `created_unix` INTEGER NOT NULL, `updated_unix` INTEGER NOT NULL, CONSTRAINT `authorized_integration_user_id_fkey` FOREIGN KEY (`user_id`) REFERENCES `user` (`id`))
+p CREATE TABLE "authorized_integration" ("id" BIGSERIAL PRIMARY KEY NOT NULL, "user_id" BIGINT NOT NULL, "scope" VARCHAR(255) NOT NULL, "resource_all_repos" BOOL NOT NULL, "issuer" VARCHAR(255) NOT NULL, "audience" VARCHAR(255) NOT NULL, "claim_rules" JSON NOT NULL, "created_unix" BIGINT NOT NULL, "updated_unix" BIGINT NOT NULL, CONSTRAINT "authorized_integration_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user" ("id"))
+b CREATE UNIQUE INDEX "UQE_authorized_integration_s" ON "authorized_integration" ("issuer","audience")
+b CREATE INDEX "IDX_authorized_integration_user_id_fkey" ON "authorized_integration" ("user_id")
+s CREATE TABLE `authorized_integ_resource_repo` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `integ_id` INTEGER NOT NULL, `repo_id` INTEGER NOT NULL, `created_unix` INTEGER NOT NULL, CONSTRAINT `authorized_integ_resource_repo_integ_id_fkey` FOREIGN KEY (`integ_id`) REFERENCES `authorized_integration` (`id`), CONSTRAINT `authorized_integ_resource_repo_repo_id_fkey` FOREIGN KEY (`repo_id`) REFERENCES `repository` (`id`))
+p CREATE TABLE "authorized_integ_resource_repo" ("id" BIGSERIAL PRIMARY KEY NOT NULL, "integ_id" BIGINT NOT NULL, "repo_id" BIGINT NOT NULL, "created_unix" BIGINT NOT NULL, CONSTRAINT "authorized_integ_resource_repo_integ_id_fkey" FOREIGN KEY ("integ_id") REFERENCES "authorized_integration" ("id"), CONSTRAINT "authorized_integ_resource_repo_repo_id_fkey" FOREIGN KEY ("repo_id") REFERENCES "repository" ("id"))
+b CREATE INDEX "IDX_authorized_integ_resource_repo_integ_id_fkey" ON "authorized_integ_resource_repo" ("integ_id")
+b CREATE INDEX "IDX_authorized_integ_resource_repo_repo_id_fkey" ON "authorized_integ_resource_repo" ("repo_id")
+-- v16a_add_oidcsubjectformat_actions_unit_config
+! subject-format
+-- v16b_add-login-source-id-to-forgejo-auth-token
+s ALTER TABLE `forgejo_auth_token` ADD `login_source_id` INTEGER NULL
+p ALTER TABLE "forgejo_auth_token" ADD "login_source_id" BIGINT NULL
+s CREATE TABLE `new_forgejo_auth_token` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `uid` INTEGER NULL, `lookup_key` TEXT NULL, `hashed_validator` TEXT NULL, `purpose` TEXT DEFAULT 'long_term_authorization' NOT NULL, `expiry` INTEGER NULL, `login_source_id` INTEGER NULL, CONSTRAINT `forgejo_auth_token_uid_fkey` FOREIGN KEY (`uid`) REFERENCES `user` (`id`), CONSTRAINT `forgejo_auth_token_login_source_id_fkey` FOREIGN KEY (`login_source_id`) REFERENCES `login_source` (`id`))
+s INSERT INTO `new_forgejo_auth_token` (`id`, `uid`, `lookup_key`, `hashed_validator`, `purpose`, `expiry`, `login_source_id`) SELECT `id`, `uid`, `lookup_key`, `hashed_validator`, `purpose`, `expiry`, `login_source_id` FROM `forgejo_auth_token`
+s DROP TABLE `forgejo_auth_token`
+s ALTER TABLE `new_forgejo_auth_token` RENAME TO `forgejo_auth_token`
+s CREATE INDEX `IDX_forgejo_auth_token_uid` ON `forgejo_auth_token` (`uid`)
+s CREATE UNIQUE INDEX `UQE_forgejo_auth_token_lookup_key` ON `forgejo_auth_token` (`lookup_key`)
+p ALTER TABLE "forgejo_auth_token" ADD CONSTRAINT "forgejo_auth_token_login_source_id_fkey" FOREIGN KEY ("login_source_id") REFERENCES "login_source" ("id")
+b CREATE INDEX "IDX_forgejo_auth_token_login_source_id" ON "forgejo_auth_token" ("login_source_id")
+-- v16b_add_comment_line_count
+s ALTER TABLE `comment` ADD `extra_lines_count` INTEGER DEFAULT 0 NOT NULL
+p ALTER TABLE "comment" ADD "extra_lines_count" BIGINT DEFAULT 0 NOT NULL
+-- v16b_authorized_integration_name_description
+s ALTER TABLE `authorized_integration` ADD `name` TEXT NULL
+p ALTER TABLE "authorized_integration" ADD "name" VARCHAR(255) NULL
+s ALTER TABLE `authorized_integration` ADD `description` TEXT NULL
+p ALTER TABLE "authorized_integration" ADD "description" TEXT NULL
+b UPDATE authorized_integration SET name = issuer
+-- v16c_action_run_priority
+s ALTER TABLE `action_run` ADD `priority` INTEGER DEFAULT 0 NOT NULL
+p ALTER TABLE "action_run" ADD "priority" INTEGER DEFAULT 0 NOT NULL
+s ALTER TABLE `action_run` ADD `prioritize` INTEGER DEFAULT 0 NOT NULL
+p ALTER TABLE "action_run" ADD "prioritize" BOOL DEFAULT false NOT NULL
+-- v16c_add_team_invite_invited_id
+s ALTER TABLE `team_invite` ADD `invited_id` INTEGER NULL
+p ALTER TABLE "team_invite" ADD "invited_id" BIGINT NULL
+s CREATE TABLE `new_team_invite` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `token` TEXT DEFAULT '' NOT NULL, `inviter_id` INTEGER DEFAULT 0 NOT NULL, `org_id` INTEGER DEFAULT 0 NOT NULL, `team_id` INTEGER DEFAULT 0 NOT NULL, `email` TEXT DEFAULT '' NOT NULL, `created_unix` INTEGER NULL, `updated_unix` INTEGER NULL, `invited_id` INTEGER NULL, CONSTRAINT `team_invite_invited_id_fkey` FOREIGN KEY (`invited_id`) REFERENCES `user` (`id`))
+s INSERT INTO `new_team_invite` (`id`, `token`, `inviter_id`, `org_id`, `team_id`, `email`, `created_unix`, `updated_unix`, `invited_id`) SELECT `id`, `token`, `inviter_id`, `org_id`, `team_id`, `email`, `created_unix`, `updated_unix`, `invited_id` FROM `team_invite`
+s DROP TABLE `team_invite`
+s ALTER TABLE `new_team_invite` RENAME TO `team_invite`
+s CREATE INDEX `IDX_team_invite_team_id` ON `team_invite` (`team_id`)
+s CREATE UNIQUE INDEX `UQE_team_invite_team_mail` ON `team_invite` (`team_id`,`email`)
+s CREATE INDEX `IDX_team_invite_org_id` ON `team_invite` (`org_id`)
+s CREATE INDEX `IDX_team_invite_token` ON `team_invite` (`token`)
+s CREATE INDEX `IDX_team_invite_updated_unix` ON `team_invite` (`updated_unix`)
+s CREATE INDEX `IDX_team_invite_created_unix` ON `team_invite` (`created_unix`)
+p ALTER TABLE "team_invite" ADD CONSTRAINT "team_invite_invited_id_fkey" FOREIGN KEY ("invited_id") REFERENCES "user" ("id")
+b CREATE INDEX "IDX_team_invite_invited_id" ON "team_invite" ("invited_id")
+-- v16c_authorized_integration_ui
+s ALTER TABLE `authorized_integration` ADD `ui` TEXT DEFAULT 'generic' NOT NULL
+p ALTER TABLE "authorized_integration" ADD "ui" VARCHAR(255) DEFAULT 'generic' NOT NULL
+-- v16c_cleanup_package_blob_indexes
+b DROP INDEX IF EXISTS "IDX_package_blob_hash_blake2b"
+b DROP INDEX IF EXISTS "IDX_package_blob_hash_md5"
+b DROP INDEX IF EXISTS "IDX_package_blob_hash_sha1"
+b DROP INDEX IF EXISTS "IDX_package_blob_hash_sha256"
+b DROP INDEX IF EXISTS "IDX_package_blob_hash_sha512"
+-- v16d_action_run_warnings
+s ALTER TABLE `action_run` ADD `pre_execution_warning_codes` TEXT NULL
+p ALTER TABLE "action_run" ADD "pre_execution_warning_codes" TEXT NULL
+s ALTER TABLE `action_run` ADD `pre_execution_warning_details` TEXT NULL
+p ALTER TABLE "action_run" ADD "pre_execution_warning_details" TEXT NULL
+-- v16e_add-granular-watch
+s ALTER TABLE `watch` ADD `source` INTEGER DEFAULT TRUE NULL
+p ALTER TABLE "watch" ADD "source" BOOL DEFAULT TRUE NULL
+s ALTER TABLE `watch` ADD `watch_selection_issues` INTEGER DEFAULT TRUE NULL
+p ALTER TABLE "watch" ADD "watch_selection_issues" BOOL DEFAULT TRUE NULL
+s ALTER TABLE `watch` ADD `watch_selection_pull_requests` INTEGER DEFAULT TRUE NULL
+p ALTER TABLE "watch" ADD "watch_selection_pull_requests" BOOL DEFAULT TRUE NULL
+s ALTER TABLE `watch` ADD `watch_selection_releases` INTEGER DEFAULT TRUE NULL
+p ALTER TABLE "watch" ADD "watch_selection_releases" BOOL DEFAULT TRUE NULL
+b UPDATE watch SET source = FALSE WHERE mode IN (1, 2)
+b UPDATE watch SET watch_selection_issues = FALSE, watch_selection_pull_requests = FALSE, watch_selection_releases = FALSE WHERE mode IN (0, 2)
+b ALTER TABLE watch DROP COLUMN mode
+-- v17a_add-action-run-workflow-source-commit
+s ALTER TABLE `action_run` ADD `workflow_source_commit` TEXT NULL
+p ALTER TABLE "action_run" ADD "workflow_source_commit" VARCHAR(255) NULL
+-- v17a_add_action_task_step_summary
+s CREATE TABLE `action_task_step_summary` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `step_id` INTEGER NOT NULL, `task_id` INTEGER NOT NULL, `repo_id` INTEGER NOT NULL, `content` TEXT NOT NULL, CONSTRAINT `action_task_step_summary_step_id_fkey` FOREIGN KEY (`step_id`) REFERENCES `action_task_step` (`id`), CONSTRAINT `action_task_step_summary_task_id_fkey` FOREIGN KEY (`task_id`) REFERENCES `action_task` (`id`), CONSTRAINT `action_task_step_summary_repo_id_fkey` FOREIGN KEY (`repo_id`) REFERENCES `repository` (`id`))
+p CREATE TABLE "action_task_step_summary" ("id" BIGSERIAL PRIMARY KEY NOT NULL, "step_id" BIGINT NOT NULL, "task_id" BIGINT NOT NULL, "repo_id" BIGINT NOT NULL, "content" TEXT NOT NULL, CONSTRAINT "action_task_step_summary_step_id_fkey" FOREIGN KEY ("step_id") REFERENCES "action_task_step" ("id"), CONSTRAINT "action_task_step_summary_task_id_fkey" FOREIGN KEY ("task_id") REFERENCES "action_task" ("id"), CONSTRAINT "action_task_step_summary_repo_id_fkey" FOREIGN KEY ("repo_id") REFERENCES "repository" ("id"))
+b CREATE UNIQUE INDEX "UQE_action_task_step_summary_step_id" ON "action_task_step_summary" ("step_id")
+b CREATE INDEX "IDX_action_task_step_summary_repo_id" ON "action_task_step_summary" ("repo_id")
+b CREATE INDEX "IDX_action_task_step_summary_task_id" ON "action_task_step_summary" ("task_id")
+-- v17a_add_invite_expiry_date
+s ALTER TABLE `team_invite` ADD `expiry_unix` INTEGER NULL
+p ALTER TABLE "team_invite" ADD "expiry_unix" BIGINT NULL
+-- v17a_add_job_namespace
+s ALTER TABLE `action_run_job` ADD `job_namespace` TEXT NULL
+p ALTER TABLE "action_run_job" ADD "job_namespace" VARCHAR(255) NULL
+-- v17a_add_package_cleanup_based_on_last_download
+s ALTER TABLE `package_cleanup_rule` ADD `keep_last_download_days` INTEGER DEFAULT 0 NOT NULL
+p ALTER TABLE "package_cleanup_rule" ADD "keep_last_download_days" BIGINT DEFAULT 0 NOT NULL
+s ALTER TABLE `package_cleanup_rule` ADD `remove_last_download_days` INTEGER DEFAULT 0 NOT NULL
+p ALTER TABLE "package_cleanup_rule" ADD "remove_last_download_days" BIGINT DEFAULT 0 NOT NULL
+-- v17a_add_package_version_last_downloaded
+s ALTER TABLE `package_version` ADD `last_download_unix` INTEGER NULL
+p ALTER TABLE "package_version" ADD "last_download_unix" BIGINT NULL
+! last-downloads
+-- v17a_add_package_version_total_size
+s ALTER TABLE `package_version` ADD `total_size` INTEGER DEFAULT 0 NOT NULL
+p ALTER TABLE "package_version" ADD "total_size" BIGINT DEFAULT 0 NOT NULL
+b UPDATE package_version SET total_size = COALESCE((SELECT SUM(package_blob.size) FROM package_file INNER JOIN package_blob ON package_file.blob_id = package_blob.id WHERE package_file.version_id = package_version.id), 0)

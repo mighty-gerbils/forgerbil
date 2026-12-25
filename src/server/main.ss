@@ -1,6 +1,6 @@
 ;;; main.ss: Forgerbil's server. FORGERBIL_LISTEN (inet4:127.0.0.1:3018), FORGERBIL_CONFIG (Forgejo's app.ini), FORGERBIL_ASSETS.
 (import (prefix-in "action-told" told/) (prefix-in "api-actions" acts/) (only-in "runner-api" runner-call artifacts-call artifact-service-call oidc-call) (prefix-in "action-pages" acts-pages/) (prefix-in "action-settings" acts-set/) (only-in "registry" registry-call) (only-in "container" images-call) "npm" "registries" "cargo" (only-in "package-pages" owner-packages owner-packages-form) "api-packages" (only-in "project-pages" owner-projects owner-projects-form) (only-in "lfs-pages" lfs-call) :std/error :std/interface :std/io :std/log :std/net/http/server :std/net/uri :std/string/misc "../text/patterns" :std/time/timeout
-        (only-in "oauth" start-oauth!) (only-in "oauth-pages" oauth-page oauth-call well-known) "../template/value" (only-in "colours" put-data-folders!) "settings" "locale" "helpers" "db" (only-in "quota" over-quota?) "api-quota" "model" "web" "repo" "commits" "issues" "issue-view" "pulls" "issue-forms" "issue-sets" "pushes" "merges" "reviews" "activity" (only-in "api" api api-for-page as-caller!) (only-in "ssh" start-ssh! ssh-call) (only-in "protection" start-hooks! push-answer hooks) (only-in "release-pages" archive-page) (only-in "admin-pages" admin-page) (only-in "tasks" start-tasks!) (prefix-in "keeping" keeping/) (prefix-in "api-admin" admin/) (prefix-in "api-people" people/) (prefix-in "api-read" read/) (prefix-in "api-write" write/) (prefix-in "api-pulls" pulls/) (prefix-in "api-code" code/) (prefix-in "api-releases" releases/) (prefix-in "api-files" files/) (prefix-in "api-notify" notify/) (prefix-in "api-orgs" orgs/) (prefix-in "api-keys" keys/) (prefix-in "api-protection" rules/) (prefix-in "api-repo-settings" set/) (prefix-in "api-wiki" wikis/) (prefix-in "api-pictures" pictures/) (prefix-in "api-hooks" hooks/) (prefix-in "api-git" git/) (prefix-in "editor-pages" editor/) (prefix-in "api-issue-work" work/) (prefix-in "code-pages" more/) (only-in "accounts" session-again!) (only-in "hook-sender" start-sending!) (only-in "protection-pages" save-rule!) (only-in "repo-settings" candidates) "create-pages" (only-in "org-pages" org-page create-org-page) (only-in "own-pages" overview-page org-overview notifications-page notifications-form) (only-in "letters" start-letters!) (only-in "people-pages" name-page name-form explore-page avatar-by-name avatar-by-hash whole-sitemap) (only-in "migrate-pages" migrate-page task-status) (only-in "mirrors" start-mirrors!) "api-mirrors" (only-in "api-repos" taken) (only-in "settings-pages" settings-page) (only-in "releases" attachment-page) (only-in "mail" start-mail!) (only-in "captcha" captcha-page) "signing")
+        (only-in "oauth" start-oauth!) (only-in "oauth-pages" oauth-page oauth-call well-known) "../template/value" (only-in "colours" put-data-folders!) "settings" "locale" "helpers" "db" "upgrade" (only-in "quota" over-quota?) "api-quota" "model" "web" "repo" "commits" "issues" "issue-view" "pulls" "issue-forms" "issue-sets" "pushes" "merges" "reviews" "activity" (only-in "api" api api-for-page as-caller!) (only-in "ssh" start-ssh! ssh-call) (only-in "protection" start-hooks! push-answer hooks) (only-in "release-pages" archive-page) (only-in "admin-pages" admin-page) (only-in "tasks" start-tasks!) (prefix-in "keeping" keeping/) (prefix-in "api-admin" admin/) (prefix-in "api-people" people/) (prefix-in "api-read" read/) (prefix-in "api-write" write/) (prefix-in "api-pulls" pulls/) (prefix-in "api-code" code/) (prefix-in "api-releases" releases/) (prefix-in "api-files" files/) (prefix-in "api-notify" notify/) (prefix-in "api-orgs" orgs/) (prefix-in "api-keys" keys/) (prefix-in "api-protection" rules/) (prefix-in "api-repo-settings" set/) (prefix-in "api-wiki" wikis/) (prefix-in "api-pictures" pictures/) (prefix-in "api-hooks" hooks/) (prefix-in "api-git" git/) (prefix-in "editor-pages" editor/) (prefix-in "api-issue-work" work/) (prefix-in "code-pages" more/) (only-in "accounts" session-again!) (only-in "hook-sender" start-sending!) (only-in "protection-pages" save-rule!) (only-in "repo-settings" candidates) "create-pages" (only-in "org-pages" org-page create-org-page) (only-in "own-pages" overview-page org-overview notifications-page notifications-form) (only-in "letters" start-letters!) (only-in "people-pages" name-page name-form explore-page avatar-by-name avatar-by-hash whole-sitemap) (only-in "migrate-pages" migrate-page task-status) (only-in "mirrors" start-mirrors!) "api-mirrors" (only-in "api-repos" taken) (only-in "settings-pages" settings-page) (only-in "releases" attachment-page) (only-in "mail" start-mail!) (only-in "captcha" captcha-page) "signing")
 (export main)
 
 (def (home rq)
@@ -135,17 +135,19 @@
 (implement ServerMux one-handler (request-handler (lambda (self req) self.it)))
 
 (def hour (IOTimeout 3600))
-;; Another Forgejo's tables aren't touched. Since Forgejo 14 the two numbers stay as they are, and what was changed is written down by
-;; name: every name of 17.0.4 (data/migrations.txt) has to be there, and none it doesn't know.
-(def (check-version!)
-  (def (stop why) (error (string-append "This database isn't Forgejo 17.0's (" why "): start Forgejo 17.0.4 on it once, then Forgerbil. Nothing was changed")))
+;; Since Forgejo 14 the two numbers stay as they are, and what was changed is written down by name. What a Forgejo from 14.0.2 on lacks is
+;; done here (upgrade.ss), as Forgejo 17 would; any other database is refused, and stays as it was. file: SQLite's, or #f
+(def (check-version! file)
+  (def (stop why) (error (string-append "This database isn't one of Forgejo 14.0.2 to 17.0 (" why "): start Forgejo 17.0.4 on it once, then Forgerbil. Nothing was changed")))
   (let ((gitea (value "SELECT version FROM version")) (forgejo (value "SELECT version FROM forgejo_version")))
     (unless (and (eqv? gitea 305) (eqv? forgejo 44)) (stop (string-append "its versions are " (object->string gitea) " and " (object->string forgejo) ", not 305 and 44"))))
-  (let* ((known (filter (lambda (l) (not (string=? l ""))) (string-split (read-text (string-append (assets) "/data/migrations.txt")) #\newline)))
-         (done (map (lambda (r) (hash-ref r 'id)) (rows "SELECT id FROM forgejo_migration")))
-         (lacking (filter (lambda (n) (not (member n done))) known)) (strange (filter (lambda (n) (not (member n known))) done)))
+  (let* ((known (known-changes)) (done (map (lambda (r) (hash-ref r 'id)) (rows "SELECT id FROM forgejo_migration")))
+         (lacking (filter (lambda (n) (not (member n done))) known)) (strange (filter (lambda (n) (not (member n known))) done)) (beyond (filter (lambda (n) (not (assoc n (upgrades)))) lacking)))
     (when (pair? strange) (error (string-append "This database is of a newer Forgejo than 17.0.4 (" (car strange) "): Forgerbil can't use it. Nothing was changed")))
-    (when (pair? lacking) (stop (string-append "it lacks " (number->string (length lacking)) " changes of the tables, first " (car lacking))))))
+    (when (pair? beyond) (stop (string-append "it lacks " (number->string (length beyond)) " older changes of the tables, first " (car beyond))))
+    (when (pair? lacking)
+      (unless (setting-on? "database.AUTO_MIGRATION" #t) (stop (string-append "it lacks " (number->string (length lacking)) " changes of the tables, and app.ini says AUTO_MIGRATION = false")))
+      (upgrade! lacking file))))
 (def (main . args)
   (put-data-folders!)
   (load-settings! (getenv "FORGERBIL_CONFIG" "/etc/gitea/app.ini"))
@@ -154,7 +156,7 @@
     (cond ((member kind '("sqlite3" "sqlite")) (open-database! (of "PATH" (string-append (data-path) "/forgejo.db"))))
           ((member kind '("postgres" "postgresql")) (open-postgres! (of "HOST_PRIMARY" (of "HOST" "")) (of "NAME" "gitea") (of "USER" "root") (secret-setting "database.PASSWD") (of "SCHEMA" "") (of "SSL_MODE" "disable")))
           (else (error "Forgerbil reads SQLite and PostgreSQL; app.ini says DB_TYPE is" kind))))
-  (check-version!)
+  (check-version! (and (member (string-downcase (setting "database.DB_TYPE" "sqlite3")) '("sqlite3" "sqlite")) (setting "database.PATH" (string-append (data-path) "/forgejo.db"))))
   (let ((address (getenv "FORGERBIL_LISTEN" "inet4:127.0.0.1:3018")) (log (console-log-sink)))
     (using (log : LogSink) (log.set-level! WARN))
     (using (server (new-http-server (ServerConfig listen: [address] log: log max-request-line: 16384 max-headers: 65536

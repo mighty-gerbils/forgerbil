@@ -10,10 +10,16 @@ esac
 bad=0; n() { c=$(q "$db" "SELECT count(*) FROM $1") || c="?"; [ "$c" = 0 ] || { bad=$((bad + 1)); printf '%7s  %s\n' "$c" "$2"; }; }
 db=$1; [ "$(q "$db" "SELECT 1")" = 1 ] || { echo "the database can't be read: is the address right, the password in PGPASSWORD, psql or sqlite3 installed?" >&2; exit 2; }
 v=$(q "$db" "SELECT (SELECT version FROM version) || '/' || (SELECT version FROM forgejo_version)")
-[ "$v" = 305/44 ] || { echo "STOP: the tables are version ${v:-unknown}, Forgerbil needs 305/44. Start Forgejo 17.0.4 on it once."; bad=1; }
-# since Forgejo 14 those two stay as they are; the changes are written down by name: 45 up to 17.0.4, of which 7 are 17's
-m=$(q "$db" "SELECT (SELECT count(*) FROM forgejo_migration) || '/' || (SELECT count(*) FROM forgejo_migration WHERE id LIKE 'v17a%')")
-[ "$v" != 305/44 ] || [ "$m" = 45/7 ] || { echo "STOP: the tables aren't Forgejo 17.0.4's (changes of the tables, all and 17's own: ${m:-unknown}, not 45/7). Start Forgejo 17.0.4 on it once."; bad=1; }
+[ "$v" = 305/44 ] || { echo "STOP: the tables are version ${v:-unknown}, Forgerbil needs 305/44. Bring Forgejo to 14.0.2 or newer first."; bad=1; }
+# since Forgejo 14 those two stay as they are; the changes are written down by name. Forgerbil makes those in data/upgrades.txt itself
+here=$(dirname "$0")/../data; ours=$(sed -n 's/^-- //p' "$here/upgrades.txt")
+quoted() { sed "s/.*/'&'/" | paste -sd, -; }
+all=$(grep . "$here/migrations.txt" | quoted); old=$(grep . "$here/migrations.txt" | grep -vxF "$ours")
+if [ "$v" = 305/44 ]; then
+  [ "$(q "$db" "SELECT count(*) FROM forgejo_migration WHERE id NOT IN ($all)")" = 0 ] || { echo "STOP: the tables are of a Forgejo newer than 17.0.4."; bad=1; }
+  if [ "$(q "$db" "SELECT count(*) FROM forgejo_migration WHERE id IN ($(echo "$old" | quoted))")" != "$(echo "$old" | wc -l)" ]; then echo "STOP: the tables are of a Forgejo older than 14.0.2. Bring it to a newer one first."; bad=1
+  else m=$(($(grep -c . "$here/migrations.txt") - $(q "$db" "SELECT count(*) FROM forgejo_migration WHERE id IN ($all)"))); [ $m = 0 ] || echo "The tables are of an older Forgejo: Forgerbil makes $m changes at its first start. Keep a copy of the database."; fi
+fi
 echo "Not served yet, and used here:"
 n "\"user\" WHERE type = 0 AND passwd <> '' AND passwd_hash_algo NOT LIKE 'pbkdf2\$%'" "accounts whose password is kept another way than pbkdf2: can't sign in until they did so once on Forgejo"
 n "login_source WHERE is_active" "other ways to sign in (LDAP, OAuth, ...)"

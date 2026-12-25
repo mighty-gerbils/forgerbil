@@ -105,8 +105,8 @@ was = w.rows
 def kept(folder, table):                     # Forgejo leaves the transfer of what was deleted, and goes on watching for who lost their access
     l = was(folder, table)
     if table == "repo_transfer": there = {w.json.loads(r)["id"] for r in was(folder, "repository")}; return [r for r in l if w.json.loads(r)["repo_id"] in there]
-    if table == "watch": return [r for r in l if (w.json.loads(r)["repo_id"], w.json.loads(r)["user_id"]) != (20, 2)]
-    return [re.sub(r'"num_watches": \d+, ', "", r) if table == "repository" and '"id": 20,' in r else r for r in l]
+    if table == "watch": return [r for r in l if (w.json.loads(r)["repo_id"], w.json.loads(r)["user_id"]) != (22, 2)]
+    return [re.sub(r'"num_watches": \d+, ', "", r) if table == "repository" and '"id": 22,' in r else r for r in l]
 w.rows = kept
 if __name__ == "__main__":
     w.IGNORED = w.IGNORED + ("rands", "salt", "passwd", "last_login_unix", "diff_view_style", "language", "pushed_unix", "last_repo_visibility")

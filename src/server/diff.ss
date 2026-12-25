@@ -2,7 +2,7 @@
 ;;; line, with limits, and made into the objects of the templates. The colours of a line are those it has by itself, as in Forgejo.
 (import :std/error :std/io :std/string/misc :std/text/diff "../text/patterns" :std/encoding/hex :std/crypto/digest
         "../template/value" "settings" "helpers" "db" "git" "odd" "colours")
-(export read-diff read-patch file-object changed-files name-hash section-object make-dline make-expander excerpt-head opens? blob-lines lines-in sniff-image empty-tree make-budget (struct-out dfile))
+(export read-diff read-patch file-object changed-files name-hash section-object (struct-out dline) make-expander excerpt-head opens? blob-lines lines-in sniff-image empty-tree make-budget (struct-out dfile))
 
 ;; type: 1 the same, 2 added, 3 removed, 4 the head of a section; info: an expander, for a head
 (defstruct dline (type left right match text info) final: #t)
@@ -142,7 +142,7 @@
 (def (make-budget seconds) (let (until (+ seconds (time->seconds (current-time)))) (lambda () (- until (time->seconds (current-time))))))
 
 (def (inline-object pieces)                 ; ((class or #f . text) …)
-  (let* ((marked (map (lambda (p) (let-values (((h found) (mark-odd (cdr p)))) (cons (if (car p) (string-append "<span class=\"" (car p) "\">" h "</span>") h) found))) pieces)) (found (apply append (map cdr marked))))
+  (let* ((marked (map (lambda (p) (let-values (((h found) (mark-odd (cdr p) "diff"))) (cons (if (car p) (string-append "<span class=\"" (car p) "\">" h "</span>") h) found))) pieces)) (found (apply append (map cdr marked))))
     (new-object 'DiffInline 'Content (html (if (and (pair? marked) (null? (cdr marked))) (caar marked) (string-concatenate (map car marked)))) 'EscapeStatus (if (null? found) nothing-odd (escape-status found)))))
 (def nothing-odd (escape-status []))
 (def (code-text s) (if (string=? s "") "\n" s))
