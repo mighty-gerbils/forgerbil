@@ -35,7 +35,7 @@
 (def (signed-in! rq u (then (or (kept-for (rq-session rq) 'then) void)))
   (when (kept-for (rq-session rq) 'remember) (remember! rq u))
   (then rq u)
-  (end-session! (rq-session rq)) (set-cookie! rq (session-cookie) (new-session! (id-of u)) #f)
+  (end-session! (rq-session rq)) (set-cookie! rq (session-cookie) (new-session! (id-of u)) #f) (own-language! rq u)
   (run! "UPDATE user SET last_login_unix = ?, updated_unix = ? WHERE id = ?" (current-seconds) (current-seconds) (id-of u)))
 
 ;;; The second factor

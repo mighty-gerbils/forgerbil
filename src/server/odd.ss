@@ -8,15 +8,28 @@
 ;; within a page made of somebody's words a space that doesn't break is no trick
 (def rendered? (make-parameter #f))
 
-(def odd                                    ; character => what it looks like, or 'hidden
-  (delay (let (t (make-hash-table-eqv))
-           (for-each (lambda (l) (let (i (string-index l #\tab)) (when i (hash-put! t (integer->char (string->number (substring l 0 i))) (let (v (substring l (+ i 1) (string-length l))) (if (string=? v "-") 'hidden (integer->char (string->number v))))))))
-                     (string-split (read-text (string-append (assets) "/data/odd-characters.tsv")) #\newline)) t)))
+(def odd                                    ; "" => what is odd in every language, "de" => what is besides in that one: character => what it looks like, or 'hidden
+  (delay (let ((all (make-hash-table)) (t (make-hash-table-eqv)))
+           (hash-put! all "" t)
+           (for-each (lambda (l)
+                       (let ((n (string-length l)) (i (string-index l #\tab)))
+                         (cond (i (hash-put! t (integer->char (string->number (substring l 0 i))) (let (v (substring l (+ i 1) n)) (if (string=? v "-") 'hidden (integer->char (string->number v))))))
+                               ((and (> n 2) (char=? (string-ref l 0) #\[)) (set! t (make-hash-table-eqv)) (hash-put! all (substring l 1 (- n 1)) t)))))
+                     (string-split (read-text (string-append (assets) "/data/odd-characters.tsv")) #\newline))
+           all)))
+;; a Cyrillic letter is nothing odd to who reads Russian
+(def (odd-in all language)
+  (or (let cut ((key language))
+        (and (> (string-length key) 0)
+             (or (hash-get all key) (let (i (string-rindex key #\-)) (and i (cut (substring key 0 i)))))))
+      (hash-get all (cond ((string=? language "zh-CN") "zh-hans") ((string-prefix? "zh" language) "zh-hant") (else "_default")))))
+(def (oddity c) (let (all (force odd)) (or (hash-get (odd-in all (language)) c) (hash-get (hash-ref all "") c))))
 (def (plain? c) (or (char<=? #\space c #\~) (char=? c #\tab) (char=? c #\newline)))
 (def (kind c)
   (cond ((plain? c) 'basic) ((char=? c #\xfffd) 'broken) ((and (char=? c #\xa0) (rendered?)) 'other)
-        (else (let ((k (hash-get (force odd) c)) (n (char->integer c))) (cond ((eq? k 'hidden) k) ((or (< n 32) (<= 127 n 159)) 'hidden) (k k) (else 'other))))))
-(def (between-words? c) (or (memv c (string->list "`~!@#$%^&*()-=+[{]}\\|;:'\",.<>/? \t\r\f")) (char<=? c #\x1f)))
+        (else (let ((k (oddity c)) (n (char->integer c))) (cond ((eq? k 'hidden) k) ((or (< n 32) (<= 127 n 159)) 'hidden) (k k) (else 'other))))))
+(def between (string->list "`~!@#$%^&*()-=+[{]}\\|;:'\",.<>/? \t\r\f"))
+(def (between-words? c) (or (memv c between) (char<=? c #\x1f)))
 
 ;; => HTML, and which kinds were in it. Letters that look like others are marked only in a word that has plain letters too.
 (def (mark-odd s (where "file-view"))

@@ -1,7 +1,7 @@
 ;;; invitations.ss: people invited into an organisation's team (models/organization/team_invite.go, services/org/team_invite.go,
 ;;; services/mailer/mail_team_invite.go): those with an account when app.ini wants them asked first, and anybody by e-mail. Whoever has
 ;;; the link of an invitation by e-mail can take it; one for an account only that account: a **security boundary**.
-(import :std/string/misc (only-in :std/crypto/random random-bytes) :std/encoding/hex "../template/value" "settings" "locale" "helpers" "db" "model" "web" (only-in "mail" mail-on? send-mail! written)
+(import :std/string/misc (only-in :std/crypto/random random-bytes) :std/encoding/hex "../template/value" "settings" "locale" "helpers" "db" "model" "web" (only-in "mail" spoken-for mail-on? send-mail! written)
         (only-in "issue-write" insert! id-of) (only-in "issue-forms" sign-in-first yes?) (only-in "accounts" words) (only-in "orgs" add-member! make-refusal in-team?))
 (export by-invitation? invite! invite-address! open-invitation invited-teams invitation-page live?)
 
@@ -21,7 +21,8 @@
   (let* ((at (current-seconds)) (token (hex-encode (random-bytes 16))) (days (days)))
     (insert! "team_invite" 'token token 'inviter_id (id-of by) 'org_id (hash-ref t 'org_id) 'team_id (id-of t) 'email address 'invited_id (and u (id-of u)) 'created_unix at 'updated_unix at 'expiry_unix (if (zero? days) #f (+ at (* 86400 days))))
     (after-commit! (lambda () (when (mail-on?) (tell-by-mail! by t address u token days))))))
-(def (tell-by-mail! by t address u token days)
+(def (tell-by-mail! by t address u token days) (spoken-for (or u by) (lambda () (tell-in-words! by t address u token days))))
+(def (tell-in-words! by t address u token days)
   (let* ((org (user-by-id (hash-ref t 'org_id))) (known (or u (row "SELECT * FROM user WHERE lower(email) = ? AND type = 0 LIMIT 1" (string-downcase address)))) (name (lambda (x) (field (user-object x) 'DisplayName [])))
          (page (if (or known (setting-on? "service.DISABLE_REGISTRATION" #f) (setting-on? "service.ALLOW_ONLY_EXTERNAL_REGISTRATION" #f)) "login" "sign_up")) (subject (tr-text "mail.team_invite.subject" (name by) (name org))))
     (unless (and known (on? (hash-ref known 'prohibit_login)))

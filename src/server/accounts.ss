@@ -283,10 +283,14 @@
   (and (cookie rq (remember-cookie))
        (let* ((t (remembered-code rq)) (u (and t (user-by-id (hash-ref t 'uid)))))
          (if (not u) (begin (unless (service-remembered rq) (set-cookie! rq (remember-cookie) "" 0)) #f)
-           (let (token (new-session! (id-of u))) (set-cookie! rq (session-cookie) token #f) token)))))
+           (let (token (new-session! (id-of u))) (set-cookie! rq (session-cookie) token #f) (own-language! rq u) token)))))
+;; who signs in goes on in the language of their account; without one that becomes the one spoken now. Till the browser is closed, then the account says it again
+(def (own-language! rq u)
+  (let* ((name (text (hash-ref u 'language))) (name (if (string=? name "") (let (now (language)) (run! "UPDATE user SET language = ? WHERE id = ?" now (id-of u)) now) name)))
+    (set-cookie! rq "lang" name #f)))
 
 ;; The mails about an account that need a code
-(def (mail-code! u purpose template subject . more) (apply mail-user! u template (tr-text subject) 'Code (in-transaction (lambda () (new-code! u purpose))) more))
+(def (mail-code! u purpose template subject . more) (spoken-for u (lambda () (apply mail-user! u template (tr-text subject) 'Code (in-transaction (lambda () (new-code! u purpose))) more))))
 (def (mail-activation! u) (mail-code! u "user_activation" "auth/activate" "mail.activate_account"))
 (def (mail-reset! u) (mail-code! u "password_reset" "auth/reset_passwd" "mail.reset_password"))
 (def (mail-confirmation! u email) (mail-code! u (string-append "email_activation:" email) "auth/activate_email" "mail.activate_email" 'Email email 'to email 'nameless #t))

@@ -147,22 +147,13 @@
 (def (put! rq . pairs) (let loop ((p pairs)) (unless (null? p) (hash-put! (rq-data rq) (car p) (cadr p)) (loop (cddr p)))))
 
 (def (current-url rq) (using (req (rq-raw rq) : Request) (string-append (if (string=? (link rq) "") "/" (link rq)) (if req.url.query (string-append "?" req.url.query) ""))))
-;; the words the pages' scripts say times with: the same on every page
-(def time-words
-  (delay
-   (let ((dates (go-map 'FUTURE (tr-text "relativetime.future") 'NOW (tr-text "relativetime.now"))) (plurals (go-map)))
-    (for-each (lambda (k) (hash-put! plurals (string->symbol k) (field locale 'TrPluralStringAllForms [k])))
-              '("relativetime.mins" "relativetime.hours" "relativetime.days" "relativetime.weeks" "relativetime.months" "relativetime.years" "relativetime.duration.secs" "relativetime.duration.mins"
-                "relativetime.duration.hours" "relativetime.duration.days" "relativetime.duration.weeks" "relativetime.duration.months" "relativetime.duration.years"))
-    (for-each (lambda (k) (when (field locale 'HasKey [k]) (hash-put! dates (string->symbol k) (tr-text k)))) '("relativetime.1day" "relativetime.1week" "relativetime.1month" "relativetime.1year"))
-    (cons plurals dates))))
 (def (prepare! rq)
-  (let* ((u (rq-user rq)) (words (force time-words)) (page (go-map 'PLURAL_RULE_LANG 0 'PLURAL_RULE_FALLBACK 0 'PLURALSTRINGS_FALLBACK (go-map) 'PLURALSTRINGS_LANG (car words) 'DATETIMESTRINGS (cdr words))))
+  (let*-values (((u) (rq-user rq)) ((forms lacking dates) (times-said)) ((page) (go-map 'PLURAL_RULE_LANG (plural-rule) 'PLURAL_RULE_FALLBACK (usual-rule) 'PLURALSTRINGS_FALLBACK lacking 'PLURALSTRINGS_LANG forms 'DATETIMESTRINGS dates)))
     (set! (rq-page-data rq) page)
     (put! rq 'IsLandingPageOrganizations #f 'ShowRegistrationButton (setting-on? "service.SHOW_REGISTRATION_BUTTON" (registration-open?)) 'ShowMilestonesDashboardPage #t
       'ShowFooterVersion (setting-on? "other.SHOW_FOOTER_VERSION" #t) 'DisableDownloadSourceArchives #f 'EnableSwagger (setting-on? "api.ENABLE_SWAGGER" #t) 'EnableOpenIDSignIn #f 'RunModeIsProd #t
       'PageStartTime (milliseconds) 'Context (new-object 'Context) 'CurrentURL (current-url rq) 'Link (link rq) 'PageData page 'DisableMigrations #f 'DisableStars #f 'DisableForks (setting-on? "repository.DISABLE_FORKS" #f) 'EnableActions #t 'EnableFederation #f
-      'UnitWikiGlobalDisabled #f 'UnitIssuesGlobalDisabled #f 'UnitPullsGlobalDisabled #f 'UnitProjectsGlobalDisabled #f 'UnitActionsGlobalDisabled #f 'AllLangs all-languages
+      'UnitWikiGlobalDisabled #f 'UnitIssuesGlobalDisabled #f 'UnitPullsGlobalDisabled #f 'UnitProjectsGlobalDisabled #f 'UnitActionsGlobalDisabled #f 'AllLangs (all-languages)
       'IsSigned (and u #t) 'SignedUserID (if u (hash-ref u 'id) 0) 'IsAdmin (and u (on? (hash-ref u 'is_admin)))
       'NotificationUnreadCount (make-func (lambda () (if u (value "SELECT count(*) FROM notification WHERE user_id = ? AND status = 1" (hash-ref u 'id)) 0))))
     (when u (put! rq 'SignedUser (user-object u)))))
@@ -196,7 +187,7 @@
   (let ((missing (make-hash-table)) (start (milliseconds)))
     (put! rq 'TemplateLoadTimes (make-func (lambda () (since start))))
     (let (bytes (parameterize ((current-missing (if show-missing? (lambda (type name) (hash-put! missing (cons type name) #t)) void)))
-                 (render-bytes templates name (rq-data rq) (new-object 'TemplateContext 'Locale locale 'AvatarUtils avatar-utils 'Data (rq-data rq)))))
+                 (render-bytes templates name (rq-data rq) (new-object 'TemplateContext 'Locale (locale) 'AvatarUtils avatar-utils 'Data (rq-data rq)))))
       (when show-missing? (hash-for-each (lambda (k _) (log-line "missing: " name " " (or (car k) "") "." (cdr k))) missing))
       (make-answer status '(("Content-Type" . "text/html; charset=utf-8") ("Cache-Control" . "max-age=0, private, must-revalidate") ("X-Frame-Options" . "SAMEORIGIN")) bytes))))
 (def (plain status text) (make-answer status '(("Content-Type" . "text/plain;charset=utf-8") ("X-Content-Type-Options" . "nosniff")) (string->utf8 text)))

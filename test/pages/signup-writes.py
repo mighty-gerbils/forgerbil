@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """signup-writes.py [-v]: writes.py for a new account, the mail that confirms it, further addresses, a forgotten password and one that has to be
 changed, with every mail both servers send. After tools/ref-copy.sh and a fresh port, both with FORGERBIL_INI=test/mail/confirm.ini."""
-import email, importlib.util, json, os, re, subprocess, sys, time, urllib.parse, urllib.request
+import email, email.header, importlib.util, json, os, re, subprocess, sys, time, urllib.parse, urllib.request
 sys.dont_write_bytecode = True
 s = importlib.util.spec_from_file_location("rw", os.path.join(os.path.dirname(os.path.abspath(__file__)), "release-writes.py")); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
 w = m.w; D, R, K = m.D, m.R, "kim"; P = "ann-Pass-1"; U = "/user/settings"
@@ -48,7 +48,7 @@ def mails(base):                             # all of them, in the end
         # the bold words of the text part have a space more in Forgejo's
         parts[0] = re.sub(r"\s+", " ", re.sub(r" ?\* ?", "*", parts[0])).strip(); parts[1:] = [w.re.sub(r"\d\d:\d\d:\d\d", "TIME", re.sub(r"\s+", " ", p)).strip() for p in parts[1:]]
         # whose web browser it was isn't said, times are times
-        head = sorted((k.lower(), "…" if k in ("Date", "Message-ID") else re.sub(r"boundary=\S+", "", v)) for k, v in e.items()); out.append("\n".join([first, *map(str, head), *parts]))
+        parts[0] = re.sub(r"\) (?=[,.:])", ")", parts[0]); head = sorted((k.lower(), "…" if k in ("Date", "Message-ID") else re.sub(r"boundary=\S+", "", str(email.header.make_header(email.header.decode_header(v))) if k == "Subject" else v)) for k, v in e.items()); out.append("\n".join([first, *map(str, head), *parts]))
     return (0, None, None, "\n".join(sorted(out)))
 mails.__doc__ = "every mail"
 def sql(*lines):                             # the same change to both databases

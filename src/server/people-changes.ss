@@ -128,4 +128,4 @@
            (when (boolean? restricted?) (run! "UPDATE user SET is_restricted = ? WHERE id = ?" (if restricted? 1 0) id))
            (when created (run! "UPDATE user SET created_unix = ?, updated_unix = ? WHERE id = ?" created created id))
            (user-by-id id))))))
-(def (mail-account-made! u) (when (mail-on?) (mail-user! u "auth/register_notify" (tr-text "mail.register_notify" (setting "APP_NAME" "Forgejo: Beyond coding. We Forge.")))))
+(def (mail-account-made! u) (when (mail-on?) (spoken-for u (lambda () (mail-user! u "auth/register_notify" (tr-text "mail.register_notify" (setting "APP_NAME" "Forgejo: Beyond coding. We Forge.")))))))

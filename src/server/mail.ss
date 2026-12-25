@@ -2,7 +2,7 @@
 ;;; in a thread of their own. What can't be sent is tried twice more, minutes apart, then only said in the log.
 (import :std/error :std/io :std/net/ssl :std/net/smtp :std/os/process :std/string/misc "../text/patterns" :std/encoding/hex :std/encoding/base64 (only-in :std/crypto/random random-bytes)
         "../template/value" "../template/render" "settings" "locale" "helpers" "git" "model" "smtp" (only-in "web" log-line))
-(export mail-on? mail-confirmed? start-mail! send-mail! mail-user! display-name-of letter-name written mail-new-user! mail-limited? mail-limit! friendly-minutes mail-date plain-text letter)
+(export mail-on? mail-confirmed? start-mail! send-mail! mail-user! display-name-of letter-name written spoken-for by-language mail-new-user! mail-limited? mail-limit! friendly-minutes mail-date plain-text letter)
 
 (def (of name (default "")) (setting (string-append "mailer." name) default))
 (def (mail-on?) (setting-on? "mailer.ENABLED" #f))
@@ -146,7 +146,7 @@
 ;;; What is in them
 
 (def mail-templates (make-template-set (lambda (name) (let (path (string-append (assets) "/templates/mail/" name ".tmpl")) (and (file-exists? path) (read-text path)))) helper-functions))
-(def (written template . fields) (render mail-templates template (apply go-map 'locale locale 'Language "en-US" fields) (new-object 'TemplateContext 'Locale locale)))
+(def (written template . fields) (render mail-templates template (apply go-map 'locale (locale) 'Language (language) fields) (new-object 'TemplateContext 'Locale (locale))))
 (def (friendly-minutes n)                   ; 180 => "3 hours"
   (let loop ((left (* 60 n)) (units '((31104000 "tool.1y" "tool.years") (2592000 "tool.1mon" "tool.months") (604800 "tool.1w" "tool.weeks") (86400 "tool.1d" "tool.days") (3600 "tool.1h" "tool.hours") (60 "tool.1m" "tool.minutes"))) (out []))
     (cond ((null? units) (if (null? out) (tr-text "tool.now") (joined (reverse out) ", ")))
@@ -155,6 +155,12 @@
 (def (letter-name u address)                ; "Name <address>", without what could make two of it
   (let (name (list->string (filter (lambda (c) (not (memv c '(#\newline #\return #\< #\> #\, #\: #\;)))) (string->list (display-name-of u))))) (if (string=? name address) address (string-append name " <" address ">"))))
 (def (display-name-of u) (let (full (string-trim (text (hash-ref u 'full_name)))) (if (string=? full "") (hash-ref u 'name) full)))
+;; mails are in their reader's language
+(def (spoken-for u thunk) (spoken-in (text (hash-ref u 'language)) thunk))
+(def (by-language l proc)                   ; proc: gets those of l who read the same one
+  (let (groups [])
+    (for-each (lambda (u) (let* ((name (text (hash-ref u 'language))) (g (assoc name groups))) (if g (set-cdr! g (cons u (cdr g))) (set! groups (cons (list name u) groups))))) l)
+    (for-each (lambda (g) (spoken-in (car g) (lambda () (proc (reverse (cdr g)))))) (reverse groups))))
 ;; to: another address than the account's
 (def (mail-user! u template subject . fields)
   (let* ((table (apply go-map fields)) (to (or (hash-get table 'to) (hash-ref u 'email))))
@@ -163,9 +169,10 @@
                 (string-append template " for " (hash-ref u 'name)))))
 (def (mail-new-user! u admins)              ; to the administrators, if app.ini wants it
   (when (and (mail-on?) (setting-on? "admin.SEND_NOTIFICATION_EMAIL_ON_NEW_USER" #f) (setting-on? "service.ENABLE_NOTIFY_MAIL" #f))
+   (by-language admins (lambda (admins)
     (let* ((subject (tr-text "mail.admin.new_user.subject" (hash-ref u 'name))) (body (tr-text "mail.admin.new_user.text" (string-append (app-url) "admin/users/" (number->string (hash-ref u 'id)))))
            (html (written "notify/admin_new_user" 'NewUser (new-object 'User 'Name (hash-ref u 'name) 'CreatedUnix (hash-ref u 'created_unix)) 'NewUserUrl (string-append (app-url) (path-escape (hash-ref u 'name))) 'Subject subject 'Body body)))
-      (for-each (lambda (a) (send-mail! (hash-ref a 'email) subject html (string-append "new account " (hash-ref u 'name)))) admins))))
+      (for-each (lambda (a) (send-mail! (hash-ref a 'email) subject html (string-append "new account " (hash-ref u 'name)))) admins))))))
 
 ;; One mail of a kind to somebody, then none for three minutes
 (def limits (make-hash-table-string)) (def limit-lock (make-mutex 'mails))

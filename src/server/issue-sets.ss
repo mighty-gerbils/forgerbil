@@ -75,7 +75,7 @@
        ((string=? action "initialize")
         (let (set (form-value form "template_name"))
           (if (member set label-sets) (in-transaction (lambda () (for-each (lambda (l) (new-label! repo (car l) (caddr l) (cadr l) (cadddr l))) (label-set set)) (back)))
-            (failed (tr-text "repo.issues.label_templates.fail_to_load_file" set (string-append "label template \"" set "\" not found"))))))
+            (failed (go-text (tr "repo.issues.label_templates.fail_to_load_file" set (string-append "label template \"" set "\" not found")))))))
        (else (not-found rq))))))
 
 ;;; Milestones

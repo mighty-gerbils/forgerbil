@@ -3,6 +3,7 @@
 As a visitor, and signed in as the test user. Tags and text are compared one by one: only white space between them doesn't count."""
 import concurrent.futures, difflib, html, http.cookiejar, json, os, re, sys, urllib.error, urllib.parse, urllib.request
 from html.parser import HTMLParser
+LANG = next((a[2:] for a in sys.argv[1:] if a.startswith("-l")), None)   # -lde-DE: in that language, with any of the others
 REF, OURS = os.environ.get("REF", "http://localhost:3017"), "http://localhost:3018"
 PAGES = ["/drew/talk", "/drew/talk/commits/branch/main", "/", "/user/login", "/drew/sample", "/drew/sample/src/branch/main", "/drew/sample/src/branch/feature", "/drew/sample/src/tag/v1.0", "/drew/secret", "/nobody", "/drew/nothing", "/drew/markdown/src/branch/main/many"]
 MARKDOWN = [f"/drew/markdown/src/branch/main/{n}" for n in "01-basic 02-links 03-images 04-tasks 05-table 06-code 07-notes 08-html 09-math 10-alerts 11-escape 12-colour 13-unicode 14-front 20-xss-tags 21-xss-attrs 22-xss-svg 23-xss-parse 30-plain 31-txt".split()]
@@ -42,6 +43,7 @@ class Outside(Exception): pass
 def opener(base, user=None):
     o = urllib.request.build_opener(Inside, urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
     if user: o.open(base + "/user/login", urllib.parse.urlencode({"user_name": user[0], "password": user[1]}).encode(), timeout=30).read()
+    if LANG: o.open(base + "/?lang=" + LANG, timeout=30).read()
     return o
 def fetch(o, base, path):
     try: r = o.open(urllib.request.Request(base + path, headers={"Accept": "text/html"}), timeout=30)

@@ -39,8 +39,9 @@
 | Quota | rules and groups, by the API |
 | Mails | about issues, pull requests, reviews and releases, to who follows them |
 | Administration | accounts, organisations, repositories, webhooks for all, notices, reported content, tasks done by themselves; by page and API |
+| Languages | all of Forgejo's own, for pages and mails |
 
-**Not there yet:** some kinds of packages (Debian, RPM, Alpine, NuGet, RubyGems and others), files in LFS of repositories brought here, languages other than English. An address it doesn't know is a 404, though Forgejo's pages link to it. [AGENTS.md](AGENTS.md) has the whole list, and every known difference from Forgejo.
+**Not there yet:** some kinds of packages (Debian, RPM, Alpine, NuGet, RubyGems and others), files in LFS of repositories brought here. An address it doesn't know is a 404, though Forgejo's pages link to it. [AGENTS.md](AGENTS.md) has the whole list, and every known difference from Forgejo.
 
 ## Try it
 

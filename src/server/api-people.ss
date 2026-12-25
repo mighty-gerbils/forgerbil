@@ -55,7 +55,7 @@
            (columns (apply append (map (lambda (f) (let (v (given (car f) 'not)) (cond ((eq? v 'not) []) ((eq? (caddr f) 'yes) [(cadr f) (if v 1 0)]) (else [(cadr f) v])))) setting-fields))))
       (short*! given '("full_name" 100) '("website" 255) '("description" 255) '("location" 50) '("pronouns" 50))
       (let (s (given "website")) (when (and s (not (string=? s "")) (not (site? s))) (stop 422 "[Website]: Url")))
-      (one! "language" (lambda (s) (ormap (lambda (l) (string=? (field l 'Lang []) s)) all-languages))) (one! "theme" (cut member <> (themes))) (one! "diff_view_style" (cut member <> '("unified" "split")))
+      (one! "language" (lambda (s) (ormap (lambda (l) (string=? (field l 'Lang []) s)) (all-languages)))) (one! "theme" (cut member <> (themes))) (one! "diff_view_style" (cut member <> '("unified" "split")))
       (when (pair? columns) (in-transaction (lambda () (apply change-user! u columns))))
       (ok (settings-json (user-by-id (row-id u)))))))
 

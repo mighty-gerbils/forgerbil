@@ -289,11 +289,14 @@
 
 ;; the README of a folder, in the visitors' language first, then Markdown, Org and plain text; at the top also one in docs/, .forgejo/, .gitea/ or .github/.
 ;; => (its entry, what is in it, its folder, its folder below this one), or #f
-(def readme-endings '(".en-us.md" ".en_us.md" ".en.md" "_en.md" ".md" ".en-us.org" ".en_us.org" ".en.org" "_en.org" ".org" ".txt" ""))
+;; "zh-CN" => .zh-cn.md, .zh_cn.md, .zh.md, _zh.md, .md, then the same for Org
+(def (readme-endings)
+  (let* ((lang (string-append "." (string-downcase (language)))) (dash (string-index lang #\-)) (of (lambda (end) (append (if dash [(string-append lang end) (string-append (rx-replace* "-" lang "_") end) (string-append (substring lang 0 dash) end) (string-append "_" (substring lang 1 dash) end)] [(string-append lang end)]) [end]))))
+    (append (of ".md") (of ".org") [".txt" ""])))
 (def (readme-rank name)
   (let (name (string-downcase name))
     (and (string-prefix? "readme" name)
-         (let (rest (substring name 6 (string-length name))) (let loop ((l readme-endings) (i 0)) (cond ((null? l) (and (string-prefix? "." rest) i)) ((string=? (car l) rest) i) (else (loop (cdr l) (+ i 1)))))))))
+         (let (rest (substring name 6 (string-length name))) (let loop ((l (readme-endings)) (i 0)) (cond ((null? l) (and (string-prefix? "." rest) i)) ((string=? (car l) rest) i) (else (loop (cdr l) (+ i 1)))))))))
 (def (link-end directory id folder e)       ; what a link leads to in the same commit: (path . entry), or #f when it leads nowhere
   (let loop ((folder folder) (e e) (left 8))
     (cond
@@ -320,7 +323,7 @@
 (def (show-text! rq name bytes folder)
   (let* ((type (shown-as name)) (data (rq-data rq)) (path (if (string=? folder "") name (string-append folder "/" name))) (raw (string-append (hash-ref data 'RepoLink) "/raw/" (hash-ref data 'BranchNameSubURL) "/")) (repo (repo-by-id (field (hash-ref data 'Repository) 'ID [])))
          (markup (and (not (string=? type ""))
-                      (remembered ['markup (sha256 bytes) (hash-ref data 'RepoLink) (hash-ref data 'BranchNameSubURL) path (and (rq-user rq) (hash-ref (rq-user rq) 'id))]
+                      (remembered ['markup (language) (sha256 bytes) (hash-ref data 'RepoLink) (hash-ref data 'BranchNameSubURL) path (and (rq-user rq) (hash-ref (rq-user rq) 'id))]
                         (lambda ()
                           (let (h (file->html name bytes (make-links (hash-ref data 'RepoLink) (hash-ref data 'BranchNameSubURL) folder #t) (string-append raw (path-escape-segments path)) (string-append raw (path-escape path)) (and repo (document-names repo (rq-user rq) (repo-path repo)))))
                             (and h (let-values (((s found) (mark-odd-html (go-text h)))) (cons (html s) found)))))))))
@@ -358,7 +361,7 @@
      (large? (put! rq 'IsFileTooLarge #t))
      ((and markup? (not source?)) (put! rq 'ReadmeExist (readme-name? name)) (show-text! rq name bytes (joined (take names (- (length names) 1)) "/")))
      (else
-      (let* ((shown (remembered ['coloured (sha256 bytes) name] (lambda () (let-values (((l lexer) (file-colours path #f (text-of bytes)))) (cons l lexer)))))
+      (let* ((shown (remembered ['coloured (language) (sha256 bytes) name] (lambda () (let-values (((l lexer) (file-colours path #f (text-of bytes)))) (cons l lexer)))))
              (marked (or (car shown) (map (lambda (l) (let-values (((h f) (mark-odd l))) (cons h f))) (lines-of (text-of bytes))))) (all (apply append (map cdr marked))))
         (put! rq 'EscapeStatus (escape-status all) 'ReadmeExist (readme-name? name) 'NumLines (length marked) 'NumLinesSet #t 'HasNoTrailingEOL (and (> size 0) (not (= 10 (u8vector-ref bytes (- size 1))))) 'LexerName (cdr shown) 'LineEscapeStatus (map (lambda (m) (if (null? (cdr m)) plain-status (escape-status (cdr m)))) marked) 'FileContent (map (lambda (m) (html (car m))) marked)))))
     (page rq 200 "repo/home"))))

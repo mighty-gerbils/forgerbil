@@ -83,7 +83,7 @@
 ;;; Password and e-mail addresses
 
 ;; mails that say something about an account: when one can't be written, what happened stays
-(def (told-by-mail! u thunk) (when (mail-on?) (with-catch (lambda (e) (log-line "error: no mail to " (hash-ref u 'name) ": " (call-with-output-string (cut display-exception e <>)))) thunk)))
+(def (told-by-mail! u thunk) (when (mail-on?) (with-catch (lambda (e) (log-line "error: no mail to " (hash-ref u 'name) ": " (call-with-output-string (cut display-exception e <>)))) (lambda () (spoken-for u thunk)))))
 (def (mail-password-changed! u) (told-by-mail! u (lambda () (mail-user! u "auth/password_change" (tr-text "mail.password_change.subject")))))
 (def (mail-key u) (string-append "to " (hash-ref u 'lower_name)))
 (def (confirmation-sent! rq u email) (mail-confirmation! u email) (mail-limit! (mail-key u)) (told rq (link-to "account") "info" (words "settings.add_email_confirmation_sent" email (friendly-minutes (code-minutes)))))
@@ -153,7 +153,7 @@
 
 (def usual-themes "forgejo-auto,forgejo-light,forgejo-dark,gitea-auto,gitea-light,gitea-dark,forgejo-auto-deuteranopia-protanopia,forgejo-light-deuteranopia-protanopia,forgejo-dark-deuteranopia-protanopia,forgejo-auto-tritanopia,forgejo-light-tritanopia,forgejo-dark-tritanopia")
 (def (themes) (filter (lambda (s) (not (string=? s ""))) (map string-trim (string-split (setting "ui.THEMES" usual-themes) #\,))))
-(def (theme-name name) (let (key (string-append "themes.names." name)) (if (field locale 'HasKey [key]) (tr-text key) name)))
+(def (theme-name name) (let (key (string-append "themes.names." name)) (if (field (locale) 'HasKey [key]) (tr-text key) name)))
 (define-page! "appearance"
   (lambda (rq u _)
     (let (hidden (hidden-remarks u))
@@ -169,9 +169,9 @@
 (define-post! "appearance/language"
   (lambda (rq u f)
     (let (name (form-value f "language"))
-      (if (not (or (string=? name "") (ormap (lambda (l) (string=? (field l 'Lang []) name)) all-languages))) (looks rq "error" (words "settings.update_language_not_found" name))
+      (if (not (or (string=? name "") (ormap (lambda (l) (string=? (field l 'Lang []) name)) (all-languages)))) (looks rq "error" (words "settings.update_language_not_found" name))
         (begin (in-transaction (lambda () (change-user! u "language" name)))
-               (if (member name '("" "en-US")) (looks rq "success" (words "settings.update_language_success")) (looks rq "info" "Your language is kept, but this server only speaks English yet.")))))))
+               (set-cookie! rq "lang" name #f) (spoken-in name (lambda () (looks rq "success" (words "settings.update_language_success")))))))))
 (define-post! "appearance/hints" (lambda (rq u f) (in-transaction (lambda () (change-user! u "enable_repo_unit_hints" (bit f "enable_repo_unit_hints")))) (looks rq "success" (words "settings.update_hints_success"))))
 (define-post! "appearance/hidden_comments"
   (lambda (rq u f)

@@ -10,7 +10,15 @@ class Stay(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *a): return None
 def signed(base, user):
     o = compare.opener(base, (user, PASS)); jar = next(h for h in o.handlers if isinstance(h, urllib.request.HTTPCookieProcessor))
-    return urllib.request.build_opener(jar, Stay())
+    o = urllib.request.build_opener(jar, Stay())
+    if LANGS: send(o, base, "POST", "/user/settings/appearance/language", {"language": LANGS.get(user, "pt-BR")}, "form")
+    return o
+# LANGS=1: everybody reads another language, and what the pages say of each change is compared too
+LANGS = {"drew": "de-DE", "robin": "ru-RU", "kim": "fr-FR", None: "zh-CN"} if os.environ.get("LANGS") else {}
+def visitor(): o = urllib.request.build_opener(Stay()); o.addheaders += [("Accept-Language", LANGS[None])] if LANGS else []; return o
+def told(r, body):
+    l = [urllib.parse.unquote_plus(urllib.parse.unquote_plus(c.split(";")[0].split("=", 1)[1])) for c in r.headers.get_all("Set-Cookie") or [] if "flash" in c.split("=")[0]] + re.findall(r'<div id="flash-message" class="ui[^>]*>(.*?)</div>', body.decode("utf8", "replace"), re.S)
+    return "\n".join(re.sub(r"\s+", " ", x).strip() for x in l)
 def send(o, base, method, path, fields, kind):
     h = {"Origin": base, "Accept": "*/*"}
     if fields is None: data = b"" if method == "POST" else None
@@ -21,7 +29,9 @@ def send(o, base, method, path, fields, kind):
         data = "".join(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n' for k, v in fields.items()).encode() + f"--{b}--\r\n".encode()
     try: r = o.open(urllib.request.Request(base + path, data=data, method=method, headers=h), timeout=30)
     except urllib.error.HTTPError as e: r = e
-    return r.status, r.headers.get("Content-Type"), r.headers.get("Location"), r.read()
+    body = r.read(); r.told = told(r, body) if LANGS else ""; send.told[base] = r.told
+    return r.status, r.headers.get("Content-Type"), r.headers.get("Location"), body
+send.told = {}
 D, R, N = "drew", "robin", None
 def post(who, path, fields=None, kind="parts", method="POST"): return who, method, path, fields, kind
 I = lambda n, a: f"{T}/issues/{n}/{a}"
@@ -91,7 +101,7 @@ def answers(base, o, steps):                # what one server says to each; a st
         who, method, path, fields, kind = step; fields = {k: v(base) if callable(v) else v for k, v in fields.items()} if fields else fields
         st, ct, loc, body = send(o[base, who], base, method, path.replace("{c}", cs.get("c", "0")), fields, kind); body = norm(body); m = re.search(r"issuecomment-(\d+)", body)
         if m: cs.setdefault("c", m[1])
-        out.append((st, ct.split(";")[0] if ct else ct, loc, "(a page)" if "<!DOCTYPE" in body else body.strip()))
+        out.append((st, ct.split(";")[0] if ct else ct, loc, ("(a page)" if "<!DOCTYPE" in body else body.strip()) + (norm(b"\nsaid: " + send.told[base].encode()) if LANGS and send.told[base] else "")))
     return out
 MEANT = lambda who, method, path, fields, ref, ours: False   # a test says here which answers differ on purpose; for a step that is a procedure who is what it says of itself
 def PAGE(path, lines, ours): return lines   # what of a page is compared; tests put their own here
@@ -100,7 +110,7 @@ def main(STEPS=STEPS, TABLES=TABLES, PAGES=PAGES, before=lambda: None):
     from concurrent.futures import ThreadPoolExecutor
     class Known(dict):                       # others sign in when they are first asked for
         def __missing__(self, k): self[k] = signed(*k); return self[k]
-    START = int(time.time()); bad = 0; o = Known({(b, u): signed(b, u) if u else urllib.request.build_opener(Stay()) for b in (REF, OURS) for u in (D, R, N)}); before()
+    START = int(time.time()); bad = 0; o = Known({(b, u): signed(b, u) if u else visitor() for b in (REF, OURS) for u in (D, R, N)}); before()
     hooked = importlib.util.spec_from_file_location("hooked", os.path.join(os.path.dirname(os.path.abspath(__file__)), "hooked.py")) if os.environ.get("HOOKS") else None
     if hooked: h = importlib.util.module_from_spec(hooked); hooked.loader.exec_module(h); here = __import__("types").SimpleNamespace(**globals()); h.start(here)
     with ThreadPoolExecutor(2) as pool: said = list(pool.map(lambda b: answers(b, o, STEPS), (REF, OURS)))

@@ -189,7 +189,7 @@
                           #f))
                       (lambda (kind what) (string-append "Its folder couldn't be moved: " (go-text what)))))))
         (cond (done (apply again done (cond ((equal? done (words "form.username_been_taken")) '(Err_UserName)) ((equal? done (words "form.email_been_used")) '(Err_Email)) (else [])))) (else (unless (string=? password "") (end-other-sessions! (id-of u) (rq-session rq))) (log-line "account " (hash-ref u 'name) " changed by " (hash-ref me 'name)) (told rq (user-link u) "success" (words "admin.users.update_profile_success")))))))))
-(def (languages-known) (map (lambda (l) (cons (field l 'Lang []) #t)) all-languages))
+(def (languages-known) (map (lambda (l) (cons (field l 'Lang []) #t)) (all-languages)))
 (def (delete-user! rq me u purge?)
   (if (eqv? (id-of me) (id-of u)) (told rq (user-link u) "error" (words "admin.users.cannot_delete_self"))
     (let (why (with-catch (lambda (e) (if (refusal? e) (refusal-words e) (raise e))) (lambda () (delete-account! me u purge?) #f)))

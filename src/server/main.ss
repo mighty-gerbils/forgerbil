@@ -108,9 +108,13 @@
     (with-catch void
       (lambda () (let loop ((left 33554432)) (let (n (req.body.read chunk 0 65536 0)) (when (and (< 0 n left) (< (milliseconds) end)) (loop (- left n)))))))))
 
+;; ?lang= is remembered for as long as the browser does
+(def (spoken-to! rq)
+  (let* ((asked (query rq "lang")) (name (language-for (and (string? asked) asked) (cookie rq "lang") (header rq "Accept-Language")))) (when (equal? asked name) (set-cookie! rq "lang" name 2147483647)) name))
 (def (handle (req : Request) (res : ResponseHandler))
-  (let* ((start (milliseconds)) (token #f) (rq (make-rq req req.method (path-names req.url.path) (decoded-query req.url.query) req.headers #f #f (make-hash-table) #f []))
-         (a (with-catch
+  (let* ((start (milliseconds)) (token #f) (rq (make-rq req req.method (path-names req.url.path) (decoded-query req.url.query) req.headers #f #f (make-hash-table) #f [])))
+   (spoken-in (spoken-to! rq) (lambda ()
+    (let* ((a (with-catch
              (lambda (e) (cond ((answer? e) e) ((over-quota? e) (if (string-contains (or (header rq "Accept") "") "text/html") (begin (put! rq 'Title "Quota Exceeded") (page rq 413 "status/413")) (plain 413 "Quota exceeded.\n"))) (else (log-line "error: " req.method " " req.url.path ": " (call-with-output-string (cut display-exception e <>))) (plain 500 "Internal server error\n"))))
              (lambda ()
                (match (rq-path rq)
@@ -136,7 +140,7 @@
     (if (procedure? (answer-body a)) ((answer-body a) req res)
       (begin
         (drop-rest req)
-        (res.write! (status-code->status (answer-status a)) (append (rq-cookies rq) (answer-headers a)) (if (equal? req.method "HEAD") (u8vector) (answer-body a)))))))
+        (res.write! (status-code->status (answer-status a)) (append (rq-cookies rq) (answer-headers a)) (if (equal? req.method "HEAD") (u8vector) (answer-body a))))))))))
 
 (defstruct one-handler ((it :- RequestHandler)) final: #t)
 (implement ServerMux one-handler (request-handler (lambda (self req) self.it)))

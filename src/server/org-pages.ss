@@ -134,7 +134,7 @@
         (when found
           (let (bytes (blob directory (cdr found)))
             (when (and (text? bytes) (< (u8vector-length bytes) 1048576))
-              (let (h (and (string=? (shown-as (entry-name (cdr found))) "markdown") (remembered ['profile (sha256 bytes) (repo-link repo) branch (car found)] (lambda () (markdown->html (utf8->string bytes) (make-links (repo-link repo) (string-append "branch/" (path-escape-segments branch)) (car found) #t))))))
+              (let (h (and (string=? (shown-as (entry-name (cdr found))) "markdown") (remembered ['profile (language) (sha256 bytes) (repo-link repo) branch (car found)] (lambda () (markdown->html (utf8->string bytes) (make-links (repo-link repo) (string-append "branch/" (path-escape-segments branch)) (car found) #t))))))
                 (if h (put! rq 'ProfileReadme h) (put! rq 'ProfileReadme (html-text (utf8->string bytes)) 'IsProfileReadmePlain #t))))))))))
 (def (profile-readme directory id)          ; => (folder . entry), or #f: at the top, then in the folders where one may be
   (def (in folder)

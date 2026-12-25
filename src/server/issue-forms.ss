@@ -11,7 +11,7 @@
 (def (json-error key . args) (json-answer 400 (go-map 'errorMessage (safe-text (apply tr key args)) 'renderFormat "html")))
 (def (fine) (json-answer 200 (go-map 'ok #t)))
 (def (forbidden) (plain 403 "Forbidden\n"))
-(def (fragment rq name data) (utf8->string (render-bytes templates name data (new-object 'TemplateContext 'Locale locale 'AvatarUtils avatar-utils 'Data (rq-data rq)))))
+(def (fragment rq name data) (utf8->string (render-bytes templates name data (new-object 'TemplateContext 'Locale (locale) 'AvatarUtils avatar-utils 'Data (rq-data rq)))))
 (def (html-answer s) (make-answer 200 '(("Content-Type" . "text/html; charset=utf-8") ("X-Content-Type-Options" . "nosniff")) (string->utf8 s)))
 (def (whole s (otherwise 0)) (if (rx-find "^-?[0-9]{1,15}$" s) (string->number s) otherwise))
 (def (yes? s) (and (member s '("1" "t" "T" "true" "TRUE" "True" "on")) #t))
