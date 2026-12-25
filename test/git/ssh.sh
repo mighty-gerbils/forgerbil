@@ -11,6 +11,8 @@ ok() { tried=$((tried + 1)); echo "ok      $1"; }; no() { tried=$((tried + 1)); 
 may() { n=$1; shift; "$@" > out 2>&1 && ok "$n" || no "$n"; }; not() { n=$1; shift; "$@" > out 2>&1 && no "not: $n" || ok "not: $n"; }
 says() { grep -qF -- "$2" out && ok "$1" || no "$1"; }; lacks() { grep -qF -- "$2" out && no "$1" || ok "$1"; }
 
+for i in $(seq 50); do ssh-keyscan -p 3028 127.0.0.1 2>/dev/null | grep -q ssh && break; sleep .3; done   # sshd starts after the pages
+
 # what works
 for k in drew drew-rsa; do key $k; may "$k: clone" git clone -q $U/drew/sample.git $k; done
 cd drew; may "the short address" git ls-remote $U/drew/sample; may "another case" git ls-remote $U/Drew/SAMPLE.git; echo by-ssh > ssh.txt; git add .; git commit -qm "By SSH"; may "push" git push origin HEAD:main; lacks "no hint for the home branch" "pull request"

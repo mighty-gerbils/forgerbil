@@ -1,10 +1,10 @@
 ;;; signing.ss: signing in and out, a new account, the mail that confirms it, and a forgotten password (routers/web/auth/auth.go, password.go).
-;;; and the second factor (2fa.go, webauthn.go). Not here yet: other services' accounts.
+;;; and the second factor (2fa.go, webauthn.go). Coming by another service is in provider-pages.ss. Not here: OpenID 2.
 ;;; Stricter than Forgejo: wrong codes are counted; who has only a security key is asked for it after a new password by mail as well; a forgotten password's form doesn't tell which addresses have an account, wrong passwords are counted at the confirmation
 ;;; too, a link stays good until the new password is a right one, and a new password ends every session.
 (import :std/error :std/net/uri :std/string/misc
-        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "accounts" "mail" "captcha" "factors" "webauthn" (only-in "security-pages" log-refused) (only-in "issue-forms" go-to json-answer yes?) (only-in "issue-write" id-of) (only-in "issue-sets" fault) (only-in "orgs" refusal? refusal-words) (only-in "settings-pages" settings-page mail-password-changed!))
-(export signing-names signing-page waiting-page fault wrong! typed!)
+        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "accounts" "mail" "captcha" "factors" "webauthn" (only-in "security-pages" log-refused) (only-in "issue-forms" go-to json-answer yes?) (only-in "issue-write" id-of) (only-in "issue-sets" fault) (only-in "orgs" refusal? refusal-words) (only-in "settings-pages" settings-page mail-password-changed!) (only-in "sources" skips-factor?) (only-in "providers" services-offered))
+(export signing-names signing-page waiting-page fault wrong! typed! wanted! sign-in! shut-out too-many welcome sign-up-form-fault)
 
 (def pages (hash ("login" (cons (lambda (rq) (login rq)) (lambda (rq) (login! rq)))) ("logout" (cons #f (lambda (rq) (logout! rq)))) ("sign_up" (cons (lambda (rq) (sign-up rq)) (lambda (rq) (sign-up! rq))))
                  ("activate" (cons (lambda (rq) (activate rq)) (lambda (rq) (activate! rq)))) ("activate_email" (cons (lambda (rq) (confirm-email! rq)) (lambda (rq) (confirm-email! rq))))
@@ -25,14 +25,16 @@
   (let (to (cookie rq "redirect_to")) (when to (set-cookie! rq "redirect_to" "" 0)) (let (to (and to (with-catch false (lambda () (uri-decode to))))) (if (and to (own-path? to)) to "/"))))
 (def (on-way! rq) (redirect (way-back! rq)))
 ;; a password was right, or a mail's code: whoever has a second factor is asked for it, on a cookie that isn't a session
-(def (sign-in! rq u (remember? #f))
-  (if (not (second-factor? u)) (begin (when remember? (remember! rq u)) (signed-in! rq u) (on-way! rq))
+;; then: (rq u) => what happens once they are in, before the page they wanted; factor?: is there one to ask for? Who comes by a source that says so isn't asked for it
+(def (sign-in! rq u (remember? #f) then: (then void) factor?: (factor? (and (second-factor? u) (not (skips-factor? u)))))
+  (if (not factor?) (begin (when remember? (remember! rq u)) (signed-in! rq u then) (on-way! rq))
     (let (token (new-token))
-      (end-session! (rq-session rq)) (keep-for! token 'owes (cons (id-of u) (hash-ref u 'passwd))) (when remember? (keep-for! token 'remember #t)) (set-cookie! rq (session-cookie) token #f)
+      (end-session! (rq-session rq)) (keep-for! token 'owes (cons (id-of u) (hash-ref u 'passwd))) (when remember? (keep-for! token 'remember #t)) (keep-for! token 'then then) (set-cookie! rq (session-cookie) token #f)
       (redirect (if (has-security-key? u) "/user/webauthn" "/user/two_factor")))))
 ;; a session for u: every way in ends here, and nobody gets here who still owes something
-(def (signed-in! rq u)
+(def (signed-in! rq u (then (or (kept-for (rq-session rq) 'then) void)))
   (when (kept-for (rq-session rq) 'remember) (remember! rq u))
+  (then rq u)
   (end-session! (rq-session rq)) (set-cookie! rq (session-cookie) (new-session! (id-of u)) #f)
   (run! "UPDATE user SET last_login_unix = ?, updated_unix = ? WHERE id = ?" (current-seconds) (current-seconds) (id-of u)))
 
@@ -74,14 +76,22 @@
 (def (inside?) (setting-on? "service.ENABLE_INTERNAL_SIGNIN" #t))
 (def (asks-at-login?) (setting-on? "service.REQUIRE_CAPTCHA_FOR_LOGIN" #f))
 (def (login-page rq status)
-  (put! rq 'Title (tr "sign_in") 'OAuth2Providers [] 'SignInLink "/user/login" 'PageIsSignIn #t 'PageIsLogin #t 'EnableInternalSignIn (inside?) 'DisablePassword (not (inside?)))
+  (put! rq 'Title (tr "sign_in") 'OAuth2Providers (services-offered) 'SignInLink "/user/login" 'PageIsSignIn #t 'PageIsLogin #t 'EnableInternalSignIn (inside?) 'DisablePassword (not (inside?)))
   (when (asks-at-login?) (captcha-data! rq)) (page rq status "user/auth/signin"))
-(def (login rq) (wanted! rq) (if (rq-user rq) (on-way! rq) (login-page rq 200)))
+(def (login rq)
+  (wanted! rq)
+  (cond ((rq-user rq) (on-way! rq))
+        ((service-remembered rq) => (lambda (found) (forget-code! (car found)) (set-cookie! rq (remember-cookie) "" 0) (redirect (string-append "/user/oauth2/" (path-escape (hash-ref (cdr found) 'name)) "?prompt=none"))))
+        (else (login-page rq 200))))
+(def (login-form-fault f)
+  (let ((name (fault f (list (list "user_name" (tr-text "form.UserName") 254)))) (password (fault f (list (list "password" (tr-text "form.Password") 255)))))
+    (cond (name [name 'Err_UserName]) (password [password 'Err_Password]) (else #f))))
 (def (login! rq)
   (let* ((f (form rq)) (name (string-trim (form-value f "user_name"))) (password (form-value f "password")))
     (def (again words . marks) (typed! rq f "user_name") (apply wrong! rq words marks) (login-page rq 200))
     (cond
      ((not (inside?)) (plain 403 "Signing in with a password is switched off here.\n")) ((too-many-tries? name) (too-many))
+     ((login-form-fault f) => (cut apply again <>))
      ((and (captcha-on?) (asks-at-login?) (not (captcha-right? f))) (again (tr "form.captcha_incorrect") 'Err_Captcha))
      ((checked-user name password #t) => (lambda (u) (if (on? (hash-ref u 'prohibit_login)) (begin (end-session! (rq-session rq)) (shut-out rq)) (sign-in! rq u (yes? (form-value f "remember"))))))
      (else (wrong-try! name) (again (tr "form.username_password_incorrect"))))))
@@ -121,7 +131,7 @@
 ;;; A new account
 
 (def (sign-up-page rq)
-  (put! rq 'Title (tr "sign_up") 'SignUpLink "/user/sign_up" 'OAuth2Providers [] 'PageIsSignUp #t 'UsernamePrefix (setting "service.USERNAME_PREFIX" ""))
+  (put! rq 'Title (tr "sign_up") 'SignUpLink "/user/sign_up" 'OAuth2Providers (services-offered) 'PageIsSignUp #t 'UsernamePrefix (setting "service.USERNAME_PREFIX" ""))
   (unless (registration-open?) (put! rq 'DisableRegistration #t 'DisableRegistrationReason (tr "auth.disable_register_prompt")))
   (captcha-data! rq) (page rq 200 "user/auth/signup"))
 (def (sign-up rq) (wanted! rq) (if (rq-user rq) (on-way! rq) (sign-up-page rq)))
@@ -131,22 +141,26 @@
    (else
     (let* ((f (form rq)) (of (cut form-value f <>)) (name (of "user_name")) (email (of "email")) (password (of "password")))
       (def (again words . marks) (typed! rq f "user_name" "email" "password" "retype") (apply wrong! rq words marks) (sign-up-page rq))
-      (def (field-fault name key most (needed? #t)) (fault f (list (append (list name (tr-text key) most) (if needed? [] [#t])))))
       (cond
-       ((field-fault "user_name" "form.UserName" 1000000) => (cut again <> 'Err_UserName))
-       ((not (good-name? name)) (again (string-append (tr-text "form.UserName") (tr-text (if (setting-on? "service.ALLOW_DOTS_IN_USERNAMES" #t) "form.username_error" "form.username_error_no_dots"))) 'Err_UserName))
-       ((field-fault "user_name" "form.UserName" 40) => (cut again <> 'Err_UserName)) ((field-fault "email" "form.Email" 254) => (cut again <> 'Err_Email)) ((field-fault "password" "form.Password" 255 #f) => (cut again <> 'Err_Password))
+       ((sign-up-form-fault f) => (cut apply again <>))
        ((and (captcha-on?) (not (captcha-right? f))) (again (tr "form.captcha_incorrect") 'Err_Captcha))
        ((not (address? email)) (again (tr "form.email_invalid"))) ((not (allowed-domain? (address? email))) (again (tr "auth.email_domain_blacklisted")))
        ((not (string=? password (of "retype"))) (again (tr "form.password_not_match") 'Err_Password)) ((password-fault password) => (cut again <> 'Err_Password))
        (else
         (let (made (in-transaction (lambda () (or (sign-up-fault name email) (new-user! name email password)))))
           (if (pair? made) (again (car made) (cadr made)) (begin (log-line "new account: " (hash-ref made 'name)) (welcome rq made))))))))))
-(def (welcome rq u)
+;; => [words mark] for a name, address or password that can't be one, or #f
+(def (sign-up-form-fault f)
+  (def (field-fault name key most mark (needed? #t)) (let (why (fault f (list (append (list name (tr-text key) most) (if needed? [] [#t]))))) (and why [why mark])))
+  (or (field-fault "user_name" "form.UserName" 1000000 'Err_UserName)
+      (and (not (good-name? (form-value f "user_name"))) [(string-append (tr-text "form.UserName") (tr-text (if (setting-on? "service.ALLOW_DOTS_IN_USERNAMES" #t) "form.username_error" "form.username_error_no_dots"))) 'Err_UserName])
+      (field-fault "user_name" "form.UserName" 40 'Err_UserName) (field-fault "email" "form.Email" 254 'Err_Email) (field-fault "password" "form.Password" 255 'Err_Password #f)))
+;; then: what follows for an account that may be used at once
+(def (welcome rq u (then (lambda () (flash! rq "success" (words "auth.sign_up_successful")) (sign-in! rq u))))
   (put! rq 'Title (tr "sign_up"))
   (mail-new-user! u (rows "SELECT * FROM user WHERE type = 0 AND is_admin = 1 AND is_active = 1 ORDER BY id"))
   (cond
-   ((on? (hash-ref u 'is_active)) (flash! rq "success" (words "auth.sign_up_successful")) (sign-in! rq u)) ((not (mail-confirmed?)) (activate-page rq 'ManualActivationOnly #t))
+   ((on? (hash-ref u 'is_active)) (then)) ((not (mail-confirmed?)) (activate-page rq 'ManualActivationOnly #t))
    (else (mail-activation! u) (mail-limit! (mail-key u)) (activate-page rq 'IsSendRegisterMail #t 'Email (hash-ref u 'email) 'ActiveCodeLives (friendly-minutes (code-minutes))))))
 (def (mail-key u) (string-append "to " (hash-ref u 'lower_name)))
 

@@ -8,7 +8,7 @@ content() { if [ -n "$FORGERBIL_PG" ]; then podman exec forgerbil-pg pg_dump -U 
 try() { # name, sql, words expected in the log ("" = it runs), a line for [database]
   d=$C/v-$1; mkdir -p $d; podman unshare cp -a $S/ref/data/custom $d/; mkdir -p $d/data; podman unshare cp $S/ref/data/data/forgejo.db $d/data/
   [ -z "$FORGERBIL_PG" ] || "$(dirname "$0")/../../tools/pg.sh" copy $d forgerbil-pg:5432; [ -z "$2" ] || change v-$1 "$2"; [ -z "$4" ] || podman unshare sed -i "s/^\[database\]/&\n$4/" $d/custom/conf/app.ini; a=$(content v-$1)
-  podman run -d --name fv-$1 $image -v $d:/var/lib/gitea localhost/forgerbil:latest >/dev/null; sleep 5
+  podman run -d --log-driver k8s-file --name fv-$1 $image -v $d:/var/lib/gitea localhost/forgerbil:latest >/dev/null; sleep 5
   l=$(podman logs fv-$1 2>&1); r=$(podman inspect -f '{{.State.Running}}' fv-$1); podman rm -f -t 1 fv-$1 >/dev/null 2>&1; b=$(content v-$1)
   if [ -z "$3" ]; then [ "$r" = true ]; else [ "$r" = false ] && grep -q "$3" <<< "$l" && [ "$a" = "$b" ]; fi && echo "ok      $1" || { echo "FAILED  $1: running $r, $(head -c 400 <<< "$l")"; bad=1; }; }
 try right "" "" & p="$p $!"

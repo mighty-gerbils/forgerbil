@@ -110,13 +110,22 @@
                  (when (< (hash-length good-ones) 1000) (hash-put! good-ones key now)) #t))))))
 
 ;; a name and a password, or #f. Whether there is a second factor to ask for is the caller's to see to. any?: also who isn't active or may not sign in, for the page that tells them so
+(def elsewhere (lambda (u name password) #f)) ; sources.ss: LDAP and mail servers that know passwords this database doesn't
+(def (keep-elsewhere! f) (set! elsewhere f))
+(def not-asked-here? (lambda (u) #f))       ; does their source say that a second factor here isn't asked for?
+(def (keep-not-asked! f) (set! not-asked-here? f))
+(def (local-password? u) (or (memv (hash-ref u 'login_type) '(0 1 #f)) (and (eqv? (hash-ref u 'login_type) 6) (not (equal? (hash-ref u 'passwd) "")) (value "SELECT id FROM login_source WHERE id = ? AND is_active = 1" (hash-ref u 'login_source)))))
 (def (checked-user name password (any? #f))
   (let* ((u (if (string-index name #\@) (row "SELECT u.* FROM user u JOIN email_address e ON e.uid = u.id WHERE e.lower_email = ? AND e.is_activated = 1" (string-downcase name)) (user-by-name name))))
     (cond
-     ((not (and u (eqv? (hash-ref u 'type) 0) (memv (hash-ref u 'login_type) '(0 1 #f)))) (password-matches? password "pbkdf2$320000$50" "" "00000000") #f)
+     ((string=? password "") #f)
+     ((and u (not (eqv? (hash-ref u 'type) 0))) (password-matches? password "pbkdf2$320000$50" "" "00000000") #f)
+     ((or (not u) (not (local-password? u)))
+      (let (found (or (elsewhere u name password) (begin (password-matches? password "pbkdf2$320000$50" "" "00000000") #f))) (and found (or any? (may-come? found)) found)))
      ((not (right-password? password u)) #f)
-     ((and (not any?) (not (and (on? (hash-ref u 'is_active)) (not (on? (hash-ref u 'prohibit_login)))))) #f)
+     ((and (not any?) (not (may-come? u))) #f)
      (else u))))
+(def (may-come? u) (and (on? (hash-ref u 'is_active)) (not (on? (hash-ref u 'prohibit_login)))))
 (def (needs-second-factor? u)              ; app.ini says so
   (let (needed (setting "security.GLOBAL_TWO_FACTOR_REQUIREMENT" "none")) (or (string=? needed "all") (and (string=? needed "admin") (on? (hash-ref u 'is_admin))))))
 (def (lacks-second-factor? u) (and (not (actions-user? u)) (needs-second-factor? u) (not (second-factor? u))))

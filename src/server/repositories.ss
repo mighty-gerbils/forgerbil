@@ -301,11 +301,11 @@
          (let (repo (branches-known! repo doer))
            (tags-known! repo) (tell! doer base 'fork repo) (if (eqv? (hash-ref owner 'type) 1) (announced! doer repo) repo)))))))
 (def (tags-known! repo)                     ; a row for each tag, as after a push, but nobody is told
-  (let* ((directory (repo-path repo)) (refs (all-refs directory)))
+  (let* ((directory (repo-path repo)) (refs (all-refs directory)) (there (map (cut hash-ref <> 'tag_name) (rows "SELECT tag_name FROM release WHERE repo_id = ?" (hash-ref repo 'id)))))
     (in-transaction
      (lambda ()
        (for-each
         (lambda (name)
           (let* ((ref (string-append "refs/tags/" name)) (id (ref-commit refs ref)))
             (when (read-commit directory id) (let-values (((words author at count _) (tag-facts directory ref id))) (tag-row! repo name author "" id count words at)))))
-        (list-sort string<? (ref-names refs "refs/tags/")))))))
+        (filter (lambda (n) (not (member n there))) (list-sort string<? (ref-names refs "refs/tags/"))))))))

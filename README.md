@@ -32,15 +32,15 @@
 | Projects | boards of repositories, people and organisations |
 | Packages | generic files, container images, npm, PyPI, Go, Helm, Composer, Maven, Cargo; rules for cleaning up |
 | Large files | Git LFS over HTTP and SSH, with locks |
-| Mirrors | bringing a repository here with its wiki, keeping it up to date, pushing to other servers |
+| Mirrors | bringing a repository here with its wiki, and from GitHub, GitLab, Forgejo, Gitea, Gogs and GitBucket its issues, pull requests, labels, milestones and releases; keeping it up to date, pushing to other servers |
 | Signatures | GPG and SSH keys, signed commits and tags, rules that want them |
-| Signing in elsewhere | an OAuth2 and OpenID Connect provider for other programs |
+| Signing in elsewhere | through LDAP, OpenID Connect, GitHub, GitLab, Gitea and others; and an OAuth2 and OpenID Connect provider for other programs |
 | Actions | workflows as Forgejo's, run by its own `forgejo-runner`: pushes, pull requests, schedules, by hand; matrices, reusable workflows, secrets, variables, artifacts, logs; by page and API |
 | Quota | rules and groups, by the API |
 | Mails | about issues, pull requests, reviews and releases, to who follows them |
 | Administration | accounts, organisations, repositories, webhooks for all, notices, reported content, tasks done by themselves; by page and API |
 
-**Not there yet:** some kinds of packages (Debian, RPM, Alpine, NuGet, RubyGems and others), issues of repositories brought here from other servers, signing in by other providers, languages other than English. An address it doesn't know is a 404, though Forgejo's pages link to it. [AGENTS.md](AGENTS.md) has the whole list, and every known difference from Forgejo.
+**Not there yet:** some kinds of packages (Debian, RPM, Alpine, NuGet, RubyGems and others), files in LFS of repositories brought here, languages other than English. An address it doesn't know is a 404, though Forgejo's pages link to it. [AGENTS.md](AGENTS.md) has the whole list, and every known difference from Forgejo.
 
 ## Try it
 

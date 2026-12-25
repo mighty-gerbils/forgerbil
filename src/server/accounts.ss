@@ -64,8 +64,8 @@
 (def (fingerprint-of data) (string-append "SHA256:" (rx-replace "=+$" (base64-encode (sha256 (base64-decode data))) "")))
 
 (def (keys-of u) (rows "SELECT * FROM public_key WHERE owner_id = ? AND type <> 3 ORDER BY id" (id-of u)))
-(def (add-key! u title pasted)              ; => its row
-  (let* ((line (key-line-of pasted)) (mark (fingerprint-of (cadr (string-split line #\space)))))
+(def (add-key! u title pasted title-of: (title-of #f)) ; => its row. title-of: makes the title out of the fingerprint
+  (let* ((line (key-line-of pasted)) (mark (fingerprint-of (cadr (string-split line #\space)))) (title (if title-of (title-of mark) title)))
     (when (value "SELECT id FROM public_key WHERE fingerprint = ?" mark) (raise (make-refusal 'used)))
     (when (value "SELECT id FROM public_key WHERE owner_id = ? AND name = ?" (id-of u) title) (raise (make-refusal 'named)))
     (let (at (current-seconds))
@@ -215,8 +215,8 @@
 (def (good-name? s) (and (rx-find (if (setting-on? "service.ALLOW_DOTS_IN_USERNAMES" #t) "^[0-9a-zA-Z][-._0-9a-zA-Z]*$" "^[0-9a-zA-Z][-_0-9a-zA-Z]*$") s) (not (rx-find "[-._][-._]|[-._]$" s))))
 (def (whole-name name) (let (prefix (setting "service.USERNAME_PREFIX" "")) (if (string-prefix? prefix name) name (string-append prefix name))))
 ;; why somebody can't have this name and address, as [words mark-of-the-field], or #f
-(def (sign-up-fault name email any-domain?: (any-domain? #f)) ; any-domain?: an administrator makes it
-  (let* ((name (whole-name name)) (lower (string-downcase name)) (domain (address? email)) (days (or (string->number (setting "service.USERNAME_COOLDOWN_PERIOD" "0")) 0)) (was (and (> days 0) (value "SELECT created_unix FROM user_redirect WHERE lower_name = ?" lower))) (until (and was (+ was (* 86400 days)))))
+(def (sign-up-fault name email any-domain?: (any-domain? #f) prefix?: (prefix? #t)) ; any-domain?: an administrator makes it
+  (let* ((name (if prefix? (whole-name name) name)) (lower (string-downcase name)) (domain (address? email)) (days (or (string->number (setting "service.USERNAME_COOLDOWN_PERIOD" "0")) 0)) (was (and (> days 0) (value "SELECT created_unix FROM user_redirect WHERE lower_name = ?" lower))) (until (and was (+ was (* 86400 days)))))
     (cond ((or (not (good-name? name)) (> (string-length name) 40)) [(words "user.form.name_chars_not_allowed" name) 'Err_UserName]) ((member lower reserved-names) [(words "user.form.name_reserved" lower) 'Err_UserName])
           ((ormap (lambda (end) (and (string-suffix? end lower) end)) '(".keys" ".gpg" ".rss" ".atom" ".png")) => (lambda (end) [(words "user.form.name_pattern_not_allowed" (string-append "*" end)) 'Err_UserName]))
           ((and until (> until (current-seconds))) [(words "form.username_claiming_cooldown" (mail-date until)) 'Err_UserName])
@@ -226,8 +226,8 @@
           (else #f))))
 (def (manual-confirm?) (and (not (setting-on? "service.REGISTER_EMAIL_CONFIRM" #f)) (setting-on? "service.REGISTER_MANUAL_CONFIRM" #f)))
 ;; => its row. The very first account of a server is its administrator's
-(def (new-user! name email password)
-  (let* ((name (whole-name name)) (at (current-seconds)) (salt (hex-encode (random-bytes 16))) (algorithm (new-algorithm)) (on (lambda (key default) (if (setting-on? key default) 1 0))) (first? (not (value "SELECT id FROM user WHERE type = 0 LIMIT 1"))) (active (if (or first? (not (or (mail-confirmed?) (manual-confirm?)))) 1 0)))
+(def (new-user! name email password prefix?: (prefix? #t))
+  (let* ((name (if prefix? (whole-name name) name)) (at (current-seconds)) (salt (hex-encode (random-bytes 16))) (algorithm (new-algorithm)) (on (lambda (key default) (if (setting-on? key default) 1 0))) (first? (not (value "SELECT id FROM user WHERE type = 0 LIMIT 1"))) (active (if (or first? (not (or (mail-confirmed?) (manual-confirm?)))) 1 0)))
     (run! "DELETE FROM user_redirect WHERE lower_name = ?" (string-downcase name))
     (let (id (insert! "user" 'lower_name (string-downcase name) 'name name 'full_name "" 'email email 'keep_email_private (on "service.DEFAULT_KEEP_EMAIL_PRIVATE" #f) 'email_notifications_preference (setting "admin.DEFAULT_EMAIL_NOTIFICATIONS" "enabled") 'passwd (password-hash password algorithm salt) 'passwd_hash_algo algorithm 'must_change_password 0
                        'login_type 0 'login_source 0 'login_name "" 'type 0 'location "" 'website "" 'pronouns "" 'rands (hex-encode (random-bytes 16)) 'salt salt 'language "" 'description "" 'created_unix at 'updated_unix at 'last_login_unix (if first? at 0) 'last_repo_visibility 0 'max_repo_creation -1 'is_active active 'is_admin (if first? 1 0)
@@ -241,9 +241,9 @@
 ;;; What a mail's link is good for: "lookup:validator". The table keeps only the validator's hash; purpose: user_activation, password_reset, or email_activation:<address>
 
 (def (code-minutes) (or (string->number (setting "service.ACTIVE_CODE_LIVE_MINUTES" "180")) 180))
-(def (new-code! u purpose (seconds (* 60 (code-minutes))))
+(def (new-code! u purpose (seconds (* 60 (code-minutes))) source: (source #f)) ; source: #f is NULL
   (let ((lookup (hex-encode (random-bytes 32))) (validator (random-bytes 32)))
-    (insert! "forgejo_auth_token" 'uid (id-of u) 'lookup_key lookup 'hashed_validator (hex-encode (sha256 validator)) 'purpose purpose 'expiry (+ (current-seconds) seconds))
+    (insert! "forgejo_auth_token" 'uid (id-of u) 'lookup_key lookup 'hashed_validator (hex-encode (sha256 validator)) 'purpose purpose 'login_source_id source 'expiry (+ (current-seconds) seconds))
     (string-append lookup ":" (hex-encode validator))))
 (def (code-row code purpose)                ; => its row, or #f: unknown, too old, or for something else
   (let* ((m (rx-find "^([0-9a-f]{64}):([0-9a-f]{64})$" code)) (t (and m (row "SELECT * FROM forgejo_auth_token WHERE lookup_key = ? AND purpose = ?" (cadr m) purpose))))
@@ -267,15 +267,22 @@
 (def (remember-cookie) (setting "security.COOKIE_REMEMBER_NAME" "persistent"))
 (def long-term "long_term_authorization")
 (def (remember! rq u)
+  (remember-as! rq u long-term #f))
+(def (remember-as! rq u purpose source)
   (let (seconds (* 86400 (max 1 (or (string->number (setting "security.LOGIN_REMEMBER_DAYS" "31")) 31))))
-    (set-cookie! rq (remember-cookie) (uri-encode (in-transaction (lambda () (new-code! u long-term seconds)))) seconds)))
-(def (remembered-code rq) (let (c (cookie rq (remember-cookie))) (and c (< 0 (string-length c) 200) (let (s (with-catch false (lambda () (uri-decode c)))) (and s (code-row s long-term))))))
-(def (forget-me! rq) (when (cookie rq (remember-cookie)) (let (t (remembered-code rq)) (when t (forget-code! t))) (set-cookie! rq (remember-cookie) "" 0)))
+    (set-cookie! rq (remember-cookie) (uri-encode (in-transaction (lambda () (new-code! u purpose seconds source: source)))) seconds)))
+(def (remembered-code rq (purpose long-term)) (let (c (cookie rq (remember-cookie))) (and c (< 0 (string-length c) 200) (let (s (with-catch false (lambda () (uri-decode c)))) (and s (code-row s purpose))))))
+;; who came by another service: the code only says which one, and that is asked again, without a word if it still knows them
+(def by-service "long_term_authorization_sso")
+(def (remember-service! rq u source) (remember-as! rq u by-service source))
+(def (service-remembered rq)                ; => the code's row and the service's, or #f
+  (let* ((t (remembered-code rq by-service)) (s (and t (row "SELECT * FROM login_source WHERE id = ? AND type = 6 AND is_active = 1" (or (hash-ref t 'login_source_id) 0))))) (and s (cons t s))))
+(def (forget-me! rq) (when (cookie rq (remember-cookie)) (let (t (or (remembered-code rq) (remembered-code rq by-service))) (when t (forget-code! t))) (set-cookie! rq (remember-cookie) "" 0)))
 ;; => a new session's name for who has such a cookie, or #f; a cookie that is no good goes. Who may not sign in is stopped after it, like with any session
 (def (session-again! rq)
   (and (cookie rq (remember-cookie))
        (let* ((t (remembered-code rq)) (u (and t (user-by-id (hash-ref t 'uid)))))
-         (if (not u) (begin (set-cookie! rq (remember-cookie) "" 0) #f)
+         (if (not u) (begin (unless (service-remembered rq) (set-cookie! rq (remember-cookie) "" 0)) #f)
            (let (token (new-session! (id-of u))) (set-cookie! rq (session-cookie) token #f) token)))))
 
 ;; The mails about an account that need a code

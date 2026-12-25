@@ -283,7 +283,7 @@
     (for-each break-lines! (markup-container-children node))
     (set! (markup-container-children node) (map (lambda (c) (if (markup-soft-break? c) (make-md-hard-break [] [] #f) c)) (markup-container-children node)))))
 ;; safe HTML, or #f when it can't be made (nested too deep). contents: a box that takes the table of contents, when one belongs beside it
-(def (markdown->html text l (names #f) (contents #f) comment?: (comment? #f))
+(def (markdown->html given l (names #f) (contents #f) comment?: (comment? #f) (text (if (string-index given #\return) (rx-replace* "\r\n?" given "\n") given))) ; places in it are counted as the browser counts them
   (with-catch
    (lambda (e) #f)
    (lambda ()

@@ -25,7 +25,7 @@
 (def (user-json u signed? authed?)
   (let ((of (cut hash-get u <>)) (own (lambda (v other) (if authed? v other))))
     (vector "id" (of 'id) "login" (of 'name) "login_name" (own (text (of 'login_name)) "") "source_id" (own (number (of 'login_source)) 0) "full_name" (text (of 'full_name))
-      "email" (if (and signed? (or authed? (not (on? (of 'keep_email_private))))) (of 'email) (hidden-email u)) "avatar_url" (outer (avatar-link u 0)) "html_url" (string-append (app-url) (path-escape (of 'name)))
+      "email" (if (and signed? (or authed? (not (on? (of 'keep_email_private))))) (of 'email) (hidden-email u)) "avatar_url" (outer (avatar-link u 0)) "html_url" (if (eqv? (of 'id) -1) "" (string-append (app-url) (path-escape (of 'name))))
       "language" (own (text (of 'language)) "") "is_admin" (own (and (on? (of 'is_admin)) #t) #f) "last_login" (own (time-of (of 'last_login_unix)) never) "created" (time-of (of 'created_unix)) "restricted" (and (on? (of 'is_restricted)) #t)
       "active" (own (and (on? (of 'is_active)) #t) #f) "prohibit_login" (own (and (on? (of 'prohibit_login)) #t) #f) "location" (text (of 'location)) "pronouns" (if (and (on? (of 'keep_pronouns_private)) (not signed?)) "" (text (of 'pronouns)))
       "website" (text (of 'website)) "description" (text (of 'description)) "visibility" (case (of 'visibility) ((1) "limited") ((2) "private") (else "public")) "followers_count" (number (of 'num_followers)) "following_count" (number (of 'num_following))

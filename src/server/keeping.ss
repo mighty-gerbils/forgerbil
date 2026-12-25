@@ -28,7 +28,6 @@
 ;; numbers that are kept beside what they count
 (def counts
   '("repository SET num_watches = (SELECT count(*) FROM watch WHERE watch.repo_id = repository.id AND (watch_selection_issues = 1 OR watch_selection_pull_requests = 1 OR watch_selection_releases = 1)), num_stars = (SELECT count(*) FROM star WHERE star.repo_id = repository.id), num_forks = (SELECT count(*) FROM repository f WHERE f.fork_id = repository.id)"
-    "repository SET num_issues = (SELECT count(*) FROM issue WHERE issue.repo_id = repository.id AND issue.is_pull = 0), num_closed_issues = (SELECT count(*) FROM issue WHERE issue.repo_id = repository.id AND issue.is_pull = 0 AND issue.is_closed = 1), num_pulls = (SELECT count(*) FROM issue WHERE issue.repo_id = repository.id AND issue.is_pull = 1), num_closed_pulls = (SELECT count(*) FROM issue WHERE issue.repo_id = repository.id AND issue.is_pull = 1 AND issue.is_closed = 1)"
     "label SET num_issues = (SELECT count(*) FROM issue_label WHERE issue_label.label_id = label.id), num_closed_issues = (SELECT count(*) FROM issue_label JOIN issue ON issue_label.issue_id = issue.id WHERE issue_label.label_id = label.id AND issue.is_closed = 1)"
     "issue SET num_comments = (SELECT count(*) FROM comment WHERE comment.issue_id = issue.id AND comment.type IN (0, 22))"))
 (define-task! "check_repo_stats" #t "@midnight"

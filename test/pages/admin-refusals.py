@@ -62,4 +62,9 @@ kept, _ = signs(); is_("a new password ends it", (200, 303), (api("all", "PATCH"
 kept, _ = signs(secret="other-Pass-1"); is_("so does being shut out", (200, True), (api("all", "PATCH", "admin/users/kim", {"prohibit_login": True}), "kim@example.test" not in str(comes({L: kept[L]})))); api("all", "PATCH", "admin/users/kim", {"prohibit_login": False})
 kept, _ = signs(secret="other-Pass-1"); db(f"UPDATE forgejo_auth_token SET expiry = 1", True); is_("it ends by itself", 303, comes({L: kept[L]})[0]); is_("a wrong password gives none", False, L in signs(secret="wrong")[0])
 kept, _ = signs(secret="other-Pass-1"); comes(kept, "/user/logout", b""); is_("signing out ends it", 303, comes({L: kept[L]})[0])
+# every task that is done by itself, once: none may fail
+start("[cron]\nENABLED = true\nRUN_AT_START = false\n"); tasks = [t["name"] for n in (1, 2, 3) for t in json.loads(api("all", "GET", f"admin/cron?limit=50&page={n}", None, False)[1])]; tasks = sorted(set(tasks))
+is_("there are tasks", True, len(tasks) > 15 and "check_repo_stats" in tasks)
+for t in tasks: is_(f"{t} starts", 204, api("all", "POST", "admin/cron/" + t, {}))
+time.sleep(12); is_("no task fails", "", db("SELECT description FROM notice WHERE description LIKE 'Task %'"))
 done()

@@ -42,10 +42,12 @@
       'EnableRepoUnitHints (on? (of 'enable_repo_unit_hints)) 'NumRepos (or (of 'num_repos) 0) 'ShortName (cut ellipsis name <>) 'KeepEmailPrivate (on? (of 'keep_email_private)) 'GetShortDisplayNameLinkHTML (html (string-append "<a class=\"author text black tw-font-semibold muted\" href=\"" link "\">" (html-text (display-name u)) "</a>")))))
 
 (def avatar-utils
-  (new-object 'AvatarUtils
-    'Avatar (lambda (user (size 28) (class "")) (avatar-html (field user 'AvatarLinkWithSize [(void) (* 2 size)]) size (class-names class) (field user 'DisplayName [])))
-    'AvatarByAction (lambda (action (size 28) (class "")) (avatar-html (field (field action 'ActUser []) 'AvatarLinkWithSize [(void) (* 2 size)]) size (class-names class) (field (field action 'ActUser []) 'DisplayName [])))
-    'AvatarByEmail (lambda (email name (size 28) (class "")) (avatar-html "/assets/img/avatar_default.png" size (class-names class) name))))
+  (let (draw (lambda (user size class) (let (link (field user 'AvatarLinkWithSize [(void) (* 2 size)])) ; nobody here: the writer of what was brought here from elsewhere, say
+                                    (if (and (string? link) (not (string=? link ""))) (avatar-html link size (class-names class) (text (field user 'DisplayName []))) (avatar-html "/assets/img/avatar_default.png" size (class-names class) "")))))
+   (new-object 'AvatarUtils
+    'Avatar (lambda (user (size 28) (class "")) (draw user size class))
+    'AvatarByAction (lambda (action (size 28) (class "")) (draw (field action 'ActUser []) size class))
+    'AvatarByEmail (lambda (email name (size 28) (class "")) (avatar-html "/assets/img/avatar_default.png" size (class-names class) (text name))))))
 (def (class-names class) (if (string=? class "") "ui avatar tw-align-middle" (string-append "ui avatar tw-align-middle " class)))
 
 ;;; Which repositories someone may read, as a condition on `repository` (AccessibleRepositoryCondition), and its values.

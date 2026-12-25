@@ -1,7 +1,7 @@
 ;;; admin-pages.ss: /admin: accounts, organisations, repositories, addresses, webhooks for everybody, notices, tasks and what app.ini says
 ;;; (routers/web/admin/*.go). Everything goes through `admin-page`, which lets only administrators in: a **security boundary**.
 (import (only-in "action-settings" settings-of-actions make-actions-place) (only-in "packages" packages-on?) (only-in "package-pages" admin-packages admin-packages-form) (only-in "lfs" lfs-on? lfs-folder) :std/string/misc "../text/patterns"
-        "pictures" (only-in "oauth" oauth-on? apps-of app-object built-in) (only-in "oauth-pages" apps-page! apps-post!) "../template/value" "settings" "locale" "helpers" "db" "git" "model" "web" "page" "accounts" "orgs" "org-pages" "people-changes" "reports" (only-in "report-pages" reports-page report-details act-on-report!) "tasks" "mail" (only-in "language" color) (only-in "issue-write" id-of) (only-in "issues" like set-field!)
+        "pictures" (only-in "oauth" oauth-on? apps-of app-object built-in) (only-in "oauth-pages" apps-page! apps-post!) "../template/value" "settings" "locale" "helpers" "db" "git" "model" "web" "page" "accounts" "orgs" "org-pages" "people-changes" "reports" (only-in "report-pages" reports-page report-details act-on-report!) "tasks" "mail" (only-in "sources" outside-user!) "source-pages" (only-in "language" color) (only-in "issue-write" id-of) (only-in "issues" like set-field!)
         (only-in "issue-forms" sign-in-first json-answer json-error go-to whole yes? longer?) (only-in "settings-pages" told sent-on) (only-in "signing" fault wrong! typed!) (only-in "people-pages" person-object) (only-in "repo-changes" delete-repo!) (only-in "repositories" try-making)
         (only-in "hook-pages" hooks-page make-hooked hook-shown handler-object types) (only-in "webhooks" hooks-of hook-by delete-hook!))
 (export admin-page)
@@ -24,7 +24,7 @@
           (["packages"] (if (packages-on?) (admin-packages rq) (not-found rq)))
           (["applications"] (if (oauth-on?) (begin (apps!) (put! rq 'Applications (map app-object (apps-of 0)) 'BuiltinApplications (let (t (make-hash-table)) (for-each (lambda (b) (hash-put! t (string->symbol (car b)) #t)) built-in) t)) (page rq 200 "admin/applications/list")) (not-found rq)))
           (["applications" "oauth2" . more] (apps!) (if (oauth-on?) (apps-page! rq 0 "/admin/applications" "admin/applications/oauth2_edit" more) (not-found rq)))
-          (["auths"] (titled! rq "admin.authentication" 'PageIsAdminAuthentications) (put! rq 'Sources (sources) 'Total (length (sources))) (page rq 200 "admin/auth/list"))
+          (["auths" . more] (source-pages rq more))
           (["actions" . more] (settings-of-actions rq actions-everywhere more #f))
           (["hooks"] (hooks-list rq)) (["hooks" id . more] (hooks-page rq (hook-place rq (kind-of-hook id)) (cons id more) #f))
           ([(? (cut assoc <> hook-kinds) kind) . more] (hooks-page rq (hook-place rq (cdr (assoc kind hook-kinds))) more #f))
@@ -38,6 +38,7 @@
     (["users" id "avatar"] (with-account rq id (lambda (x) (let ((why (picture-form! 'user x of)) (back (user-link x))) (if why (told rq back "error" why) (told rq back "success" (tr "settings.update_user_avatar_success")))))))
     (["users" id "avatar" "delete"] (with-account rq id (lambda (x) (drop-picture! 'user x) (go-to (user-link x)))))
     (["emails" "activate"] (activate-email! rq u f)) (["emails" "delete"] (remove-email! rq f))
+    (["auths" . more] (source-forms rq u more f))
     (["repos" "delete"] (remove-repo! rq u f))
     (["abuse_reports" "act"] (if (moderation?) (act-on-report! rq u f) (not-found rq)))
     (["notices" "delete"]
@@ -85,9 +86,6 @@
                             'Project (n "project") 'ProjectColumn (n "project_board") 'Attachment (n "attachment") 'Branches (n "branch") 'Tags (n "release WHERE is_draft = 0") 'CommitStatus (n "commit_status")
                             'Oauth (n "oauth2_application"))))
   (page rq 200 "admin/stats"))
-(def (sources)
-  (map (lambda (s) (let (of (cut hash-ref s <>)) (new-object 'Source 'ID (of 'id) 'Name (of 'name) 'TypeName (let (t (assv (of 'type) '((2 . "LDAP (via BindDN)") (3 . "SMTP") (4 . "PAM") (5 . "LDAP (simple auth)") (6 . "OAuth2") (7 . "SPNEGO with SSPI") (8 . "Remote")))) (if t (cdr t) "")) 'Type (new-object 'Type 'Int (of 'type)) 'IsActive (and (on? (of 'is_active)) #t) 'CreatedUnix (of 'created_unix) 'UpdatedUnix (of 'updated_unix))))
-       (rows "SELECT * FROM login_source ORDER BY id")))
 
 ;;; Accounts
 
@@ -123,7 +121,7 @@
     x))
 (def (about! rq u)
   (let (x (full-object u))
-    (put! rq 'User x 'ContextUser x 'Sources (sources) 'LoginSource (or (find (lambda (s) (eqv? (field s 'ID []) (hash-ref u 'login_source))) (sources)) (new-object 'Source 'ID 0 'Name "" 'Type (new-object 'Type 'Int 0))) 'TwoFactorEnabled (and (second-factor? u) #t)
+    (put! rq 'User x 'ContextUser x 'Sources (source-objects) 'LoginSource (or (find (lambda (s) (eqv? (field s 'ID []) (hash-ref u 'login_source))) (source-objects)) (new-object 'Source 'ID 0 'Name "" 'Type (new-object 'Type 'Int 0))) 'TwoFactorEnabled (and (second-factor? u) #t)
       'DisableRegularOrgCreation (setting-on? "admin.DISABLE_REGULAR_ORG_CREATION" #f) 'AllowedUserVisibilityModes (modes-allowed))))
 (def (account-page rq u)
   (titled! rq "admin.users.details" 'PageIsAdminUsers) (about! rq u)
@@ -137,19 +135,23 @@
   (page rq status "admin/user/edit"))
 (def (new-user-page rq)
   (titled! rq "admin.users.new_account" 'PageIsAdminUsers)
-  (put! rq 'DefaultUserVisibilityMode (list-ref modes (usual-visibility)) 'AllowedUserVisibilityModes (modes-allowed) 'Sources [] 'CanSendEmail (mail-on?))
+  (put! rq 'DefaultUserVisibilityMode (list-ref modes (usual-visibility)) 'AllowedUserVisibilityModes (modes-allowed) 'Sources (source-objects) 'CanSendEmail (mail-on?))
   (unless (hash-get (rq-data rq) 'login_type) (put! rq 'login_type "0-0"))
   (page rq 200 "admin/user/new"))
 (def (name-fault s) (and (not (good-name? s)) (string-append (tr-text "form.UserName") (tr-text (if (setting-on? "service.ALLOW_DOTS_IN_USERNAMES" #t) "form.username_error" "form.username_error_no_dots")))))
 (def (bad-email) (string-append (tr-text "form.Email") (tr-text "form.email_error")))
 (def (long-password) (string-append (tr-text "form.Password") (tr-text "form.max_size_error" "255")))
 (def (add-account! rq me f)
-  (let* ((of (cut form-value f <>)) (name (of "user_name")) (email (string-trim (of "email"))) (password (of "password")) (seen (whole (of "visibility"))))
+  (let* ((of (cut form-value f <>)) (name (of "user_name")) (email (string-trim (of "email"))) (password (of "password")) (seen (whole (of "visibility"))) (source (chosen-source (of "login_type"))))
     (def (again words . marks) (typed! rq f "user_name" "email" "password" "login_type" "login_name") (put! rq 'send_notify (yes? (of "send_notify")) 'visibility (visibility seen)) (apply wrong! rq words marks) (new-user-page rq))
     (cond
      ((fault f (list (list "user_name" (tr-text "form.UserName") 40))) => (cut again <> 'Err_UserName)) ((fault f (list (list "email" (tr-text "form.Email") 254))) => (cut again <> 'Err_Email))
      ((name-fault name) => (cut again <> 'Err_UserName)) ((not (address? email)) (again (bad-email) 'Err_Email)) ((longer? password 255) (again (long-password) 'Err_Password))
-     ((not (member (of "login_type") '("" "0-0"))) (again "Accounts of other services can't be made on this server yet." 'Err_LoginType))
+     ((not source) (again "There is no such source of accounts." 'Err_LoginType)) ((longer? (of "login_name") 255) (again "This name is too long." 'Err_LoginName))
+     ((not (eq? source 'local))
+      (let (made (with-catch (lambda (e) (if (refusal? e) (refusal-words e) (raise e))) (lambda () (in-transaction (lambda () (let (u (outside-user! source (string-trim (of "login_name")) name "" email)) (when (<= 0 seen 2) (run! "UPDATE user SET visibility = ? WHERE id = ?" seen (id-of u))) u))))))
+        (cond ((not (hash-table? made)) (again made (if (equal? made (words "form.email_been_used")) 'Err_Email 'Err_UserName)))
+              (else (log-line "new account: " (hash-ref made 'name) ", from the source " (hash-ref source 'name) ", made by " (hash-ref me 'name)) (when (yes? (of "send_notify")) (mail-account-made! made)) (told rq (user-link made) "success" (words "admin.users.new_success" (hash-ref made 'name)))))))
      ((password-fault password) => (cut again <> 'Err_Password))
      ((make-account! name email password must-change?: (yes? (of "must_change_password")) visibility: seen)
       => (lambda (made)
@@ -159,7 +161,7 @@
                (when (yes? (of "send_notify")) (mail-account-made! made))
                (told rq (user-link made) "success" (words "admin.users.new_success" (hash-ref made 'name))))))))))
 (def (change-account! rq me u f)
-  (let* ((of (cut form-value f <>)) (name (string-trim (of "user_name"))) (password (of "password")) (email (string-trim (of "email"))) (self? (eqv? (id-of me) (id-of u))) (flag (lambda (k) (if (yes? (of k)) 1 0))) (site (string-trim (of "website"))) (seen (whole (of "visibility"))) (most (whole (of "max_repo_creation") -1)))
+  (let* ((of (cut form-value f <>)) (name (string-trim (of "user_name"))) (password (of "password")) (email (string-trim (of "email"))) (self? (eqv? (id-of me) (id-of u))) (flag (lambda (k) (if (yes? (of k)) 1 0))) (site (string-trim (of "website"))) (seen (whole (of "visibility"))) (most (whole (of "max_repo_creation") -1)) (source (if (string=? (of "login_type") "") 'as-it-is (chosen-source (of "login_type")))))
     (def (again words . marks) (apply wrong! rq words marks) (edit-page rq (user-by-id (id-of u))))
     (def bad (ormap (lambda (l) (let (words (fault f (list (cdr l)))) (and words (list words (car l)))))
                     (list (list 'Err_Email "email" (tr-text "form.Email") 254) (list 'Err_FullName "full_name" (tr-text "form.FullName") 100 #t) (list 'Err_Location "location" (tr-text "form.Location") 50 #t) (list 'Err_Website "website" (tr-text "form.Website") 255 #t) (list 'Err_Pronouns "pronouns" (tr-text "settings.pronouns") 50 #t))))
@@ -167,7 +169,7 @@
      (bad (apply again bad)) ((and (not (string=? name "")) (not (string=? name (hash-ref u 'name))) (name-fault name)) => (cut again <> 'Err_UserName))
      ((not (address? email)) (again (bad-email) 'Err_Email)) ((longer? password 255) (again (long-password) 'Err_Password)) ((and (last-admin? u) (not (yes? (of "admin")))) (again (words "auth.last_admin")))
      ((not (or (string=? site "") (site? site))) (again (string-append (tr-text "form.Website") (tr-text "form.url_error" "Url")) 'Err_Website))
-     ((not (<= 0 seen 2)) (again "There is no such visibility." 'Err_Visibility)) 
+     ((not (<= 0 seen 2)) (again "There is no such visibility." 'Err_Visibility)) ((not source) (again "There is no such source of accounts." 'Err_LoginType)) ((longer? (of "login_name") 255) (again "This name is too long." 'Err_LoginName))
      ((and (not (string=? password "")) (password-fault password)) => (cut again <> 'Err_Password))
      (else
       (let (done (with-catch (lambda (e) (cond ((refusal? e) (refusal-words e)) (else (raise e))))
@@ -177,7 +179,9 @@
                         (let (u (if (string=? name "") u (rename-account! u name #t)))
                           (in-transaction
                            (lambda ()
-                             (unless (string=? password "") (set-password! u password))
+                             (cond ((eq? source 'as-it-is) #f) ((eq? source 'local) (run! "UPDATE user SET login_type = 1, login_source = 0 WHERE id = ?" (id-of u)) (run! "UPDATE user SET login_name = ? WHERE id = ?" (string-trim (of "login_name")) (id-of u)))
+                                   (else (run! "UPDATE user SET login_type = ?, login_source = ?, login_name = ? WHERE id = ?" (hash-ref source 'type) (id-of source) (string-trim (of "login_name")) (id-of u))))
+                             (unless (or (string=? password "") (memv (hash-ref (user-by-id (id-of u)) 'login_type) '(2 3 5))) (set-password! u password)) ; theirs is kept there
                              (unless (string=? email "") (set-main-email! u email))
                              (set-account! u "full_name" (of "full_name") "website" site "location" (of "location") "pronouns" (of "pronouns") "is_active" (if self? 1 (flag "active")) "is_admin" (if self? 1 (flag "admin")) "allow_git_hook" (flag "allow_git_hook") "allow_import_local" (flag "allow_import_local") "max_repo_creation" (max most -1)
                                            "allow_create_organization" (flag "allow_create_organization") "is_restricted" (flag "restricted") "visibility" seen "language" (if (assoc (of "language") (languages-known)) (of "language") (text (hash-ref u 'language))) "keep_email_private" (flag "hide_email") "prohibit_login" (if self? 0 (flag "prohibit_login")))

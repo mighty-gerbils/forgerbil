@@ -1,6 +1,6 @@
 ;;; api-admin.ss: the API's addresses for administrators (routers/api/v1/admin): accounts, their keys, tokens and addresses,
 ;;; organisations, tasks. A security boundary: each asks `admin!`, whatever the token says its scope is.
-(import (only-in "api-orgs" define-org! owner!) :std/string/misc "../template/value" "settings" (only-in "helpers" moment? moment-seconds) "db" "model" "web" "api" "api-objects" "accounts" "people-changes" "tasks"
+(import (only-in "api-orgs" define-org! owner!) :std/string/misc "../template/value" "settings" (only-in "helpers" moment? moment-seconds) "db" "model" "web" "api" "api-objects" "accounts" "people-changes" "tasks" (only-in "sources" source-by-id outside-user!)
         (only-in "api-read" ok id-of row-id listed!) (only-in "issues" like) (only-in "orgs" refusal? refusal-words new-org! organization?) (only-in "api-keys" key-added)
         (only-in "api-orgs" org-json org-fields checked-org! short! change visibility-name) (only-in "api-repos" repo-fields make-asked!) (only-in "api-people" token-routes!))
 (export #t)
@@ -34,7 +34,11 @@
     (let* ((given (body c '(("username" text #t) ("email" text #t) ("full_name" text) ("password" text) ("must_change_password" yes) ("send_notify" yes) ("restricted" yes) ("visibility" text) ("created_at" time) ("source_id" number) ("login_name" text))))
            (sent (lambda (name) (or (given name) ""))) (seen (seen-asked given)) (created (given "created_at")))
       (short! given '("username" 40) '("full_name" 100) '("email" 254) '("password" 255))
-      (unless (memv (given "source_id" 0) '(0 #f)) (stop 501 "Forgerbil has no other sources of accounts."))
+      (def source (and (not (memv (given "source_id" 0) '(0 #f))) (or (source-by-id (given "source_id")) (stop 422 (string-append "login source does not exist [id: " (number->string (given "source_id")) "]")))))
+      (when source
+        (let (u (or-stop 422 (lambda () (in-transaction (lambda () (let (u (outside-user! source (sent "login_name") (sent "username") (sent "full_name") (sent "email") restricted?: (given "restricted" 'usual))) (when seen (run! "UPDATE user SET visibility = ? WHERE id = ?" seen (row-id u))) (when created (run! "UPDATE user SET created_unix = ? WHERE id = ?" (car created) (row-id u))) u))))))
+          (when (given "send_notify") (mail-account-made! u))
+          (raise (json 201 (user-for c (user-by-id (row-id u)))))))
       (password! (sent "password"))
       (let (u (make-account! (sent "username") (sent "email") (sent "password") must-change?: (given "must_change_password" #t) visibility: seen full-name: (sent "full_name") restricted?: (given "restricted" 'usual) created: (and created (car created))))
         (when (pair? u) (stop 422 (plain-words (car u))))
@@ -51,7 +55,7 @@
       (when (and site (not (string=? site "")) (not (site? site))) (stop 422 "[Website]: Url"))
       (when (or (given "source_id") (given "login_name"))
         (unless (and (given "source_id") (given "login_name")) (stop 422 "source_id and login_name must be specified together"))
-        (unless (eqv? (given "source_id") (or (hash-ref u 'login_source) 0)) (stop 501 "Forgerbil has no other sources of accounts.")))
+        (unless (or (eqv? (given "source_id") 0) (source-by-id (given "source_id"))) (stop 422 (string-append "login source does not exist [id: " (number->string (given "source_id")) "]"))) (short! given '("login_name" 255)))
       (when (and (eqv? (row-id u) (row-id (call-user c))) (or (given "prohibit_login") (not (given "active" #t)))) (stop 422 "you cannot shut yourself out"))
       (when (and most (not (<= -1 most 2147483647))) (stop 422 "[max_repo_creation]: Range"))
       (unless (string=? password "") (password! password))
@@ -59,11 +63,12 @@
         (lambda ()
           (in-transaction
            (lambda ()
-             (unless (string=? password "") (set-password! u password))
+             (when (given "source_id") (let (s (source-by-id (given "source_id"))) (run! "UPDATE user SET login_type = ?, login_source = ?, login_name = ? WHERE id = ?" (if s (hash-ref s 'type) 1) (given "source_id") (given "login_name") (row-id u))))
+             (unless (or (string=? password "") (memv (hash-ref (user-by-id (row-id u)) 'login_type) '(2 3 5))) (set-password! u password))
              (when (given "email") (set-main-email! u (given "email")))
              (let (columns (append (apply append (map (lambda (n) (if (given n) [n (given n)] [])) texts))
                                    (apply append (map (lambda (p) (let (v (given (car p) 'not)) (if (eq? v 'not) [] [(cdr p) (if v 1 0)]))) flags))
-                                   (if (given "login_name") ["login_name" (given "login_name") "login_type" 1] []) (if most ["max_repo_creation" most] []) (if seen ["visibility" seen] [])))
+                                    (if most ["max_repo_creation" most] []) (if seen ["visibility" seen] [])))
                (when (pair? columns) (apply set-account! u columns)))))))
       (unless (string=? password "") (end-other-sessions! (row-id u) #f))
       (ok (user-for c (user-by-id (row-id u)))))))

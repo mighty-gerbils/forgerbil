@@ -10,12 +10,13 @@
 
 (def (reactions-of issue-id comment-id)
   (let* ((l (rows "SELECT reaction.*, user.name FROM reaction LEFT JOIN user ON user.id = reaction.user_id WHERE reaction.issue_id = ? AND reaction.comment_id = ? AND reaction.type IN ('+1', '-1', 'laugh', 'hooray', 'confused', 'heart', 'rocket', 'eyes') ORDER BY reaction.created_unix, reaction.id" issue-id comment-id))
-         (groups (make-hash-table)) (most (or (string->number (setting "ui.REACTION_MAX_USER_NUM" "10")) 10)))
+         (groups (make-hash-table)) (most (or (string->number (setting "ui.REACTION_MAX_USER_NUM" "10")) 10))
+         (from (delay (string-append "(" (cond ((assv (value "SELECT repository.original_service_type FROM issue JOIN repository ON repository.id = issue.repo_id WHERE issue.id = ?" issue-id) '((1 . "git") (2 . "github") (3 . "gitea") (4 . "gitlab") (5 . "gogs") (6 . "onedev") (7 . "gitbucket") (8 . "codebase") (9 . "forgejo") (10 . "pagure"))) => cdr) (else "")) ")")))) ; of who has no account here
     (for-each (lambda (r) (hash-update! groups (string->symbol (hash-ref r 'type)) (cut cons r <>) [])) (reverse l))
     (let (out (make-hash-table))
       (hash-for-each
        (lambda (k l)
-         (let (names (map (lambda (r) (if (string=? (text (hash-ref r 'original_author)) "") (or (hash-ref r 'name) "Ghost") (hash-ref r 'original_author))) l))
+         (let (names (map (lambda (r) (if (string=? (text (hash-ref r 'original_author)) "") (or (hash-ref r 'name) "Ghost") (string-append (hash-ref r 'original_author) (force from)))) l))
            (hash-put! out k (new-object 'ReactionList 'Len (length l) 'HasUser (lambda (id) (and (not (eqv? id 0)) (ormap (lambda (r) (and (string=? (text (hash-ref r 'original_author)) "") (eqv? (hash-ref r 'user_id) id))) l)))
                               'GetFirstUsers (joined (if (> (length names) most) (first-ones names most) names) ", ") 'GetMoreUserCount (max 0 (- (length names) most))))))
        groups)

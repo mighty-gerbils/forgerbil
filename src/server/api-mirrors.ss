@@ -1,5 +1,5 @@
 ;;; api-mirrors.ss: the API's addresses for mirrors and for bringing repositories here (routers/api/v1/repo/mirror.go, migrate.go)
-(import (only-in "api-pulls" code) (only-in "api-write" nothing) (only-in "api-read" ok) :std/string/misc "../template/value" "settings" "helpers" "db" "model" "web" "orgs" "api" "api-objects" "repositories" (only-in "issue-write" id-of) (only-in "repo-changes" set-units!) (only-in "api-repos" name! size! made) (only-in "api-orgs" whole-token!) (only-in "api-repo-settings" define-admin! owner-only! mirror-times units-sent) "mirror-rows" "mirrors")
+(import (only-in "api-pulls" code) (only-in "api-write" nothing) (only-in "api-read" ok) :std/string/misc "../template/value" "settings" "helpers" "db" "model" "web" "orgs" "api" "api-objects" "repositories" (only-in "issue-write" id-of) (only-in "repo-changes" set-units!) (only-in "api-repos" name! size! made) (only-in "api-orgs" whole-token!) (only-in "api-repo-settings" define-admin! owner-only! mirror-times units-sent) "mirror-rows" "mirrors" (only-in "forges" kind-by-name))
 (export set-mirror-times!)
 
 (def (on!) (unless (mirrors-on?) (stop 400 "Mirror feature is disabled")))
@@ -65,15 +65,15 @@
       (when (setting-on? "repository.DISABLE_MIGRATIONS" #f) (stop 403 "the site administrator has disabled migrations"))
       (when (and mirror? (new-pulls-off?)) (stop 403 "the site administrator has disabled the creation of new pull mirrors"))
       (when (given "lfs" #f) (stop 501 "Files of LFS can't be brought along on this server yet."))
-      (when (and (not mirror?) (not (member service '("" "git"))) (ormap (cut given <> #f) '("milestones" "labels" "issues" "pull_requests" "releases"))) (stop 501 "Issues, pull requests and releases can't be brought along on this server yet: only the code and the wiki."))
+      (when (and (member service '("onedev" "codebase" "pagure" "bitbucketdc")) (or (ormap (cut given <> #f) '("milestones" "labels" "issues" "pull_requests" "releases")))) (stop 501 "Issues, pull requests and releases of this service can't be brought along on this server: only the code and the wiki, as \"git\"."))
       (when (and mirror? (not (string=? (of "mirror_interval") "")) (not (interval-of (of "mirror_interval")))) (stop 422 (string-append "interval " (of "mirror_interval") " is set below Minimum Interval of " (go-duration (least-interval)))))
       (try-address
        (lambda ()
-         (let (r (typed-remote (of "clone_addr") (of "auth_username") (if (string=? (of "auth_password") "") (of "auth_token") (of "auth_password"))))
+         (let (r (typed-remote (of "clone_addr") (of "auth_username") (of "auth_password")))
            (made c 201
              (lambda ()
                (let (new (with-catch (lambda (e) (if (and (pair? e) (eq? (car e) 'why)) e (raise e)))
-                           (lambda () (take-over-now! me owner name r 1 (lambda (k) (cond ((string=? k "interval") (of "mirror_interval")) ((string=? k "private") (or (given k #f) (always-private?))) (else (given k #f))))))))
+                           (lambda () (take-over-now! me owner name r (or (kind-by-name service) 1) (lambda (k) (cond ((string=? k "token") (of "auth_token")) ((string=? k "interval") (of "mirror_interval")) ((string=? k "private") (or (given k #f) (always-private?))) (else (given k #f))))))))
                  (if (pair? new) (stop 422 (string-append (if (wrong-password? (cdr new)) "Authentication failed: " "Migration failed: ") (cdr new) ".")) (begin (settle-units! new (given "wiki" #f) (given "releases" #f)) new)))))))
        (lambda (kind host)
          (stop 422 (case kind ((local) "You are not allowed to import local repositories.") ((blocked) "You can not import from disallowed hosts.") ((path) "Invalid local path, it does not exist or not a directory.") ((credentials) "The URL contains credentials.")

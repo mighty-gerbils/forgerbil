@@ -3,12 +3,13 @@
 ;;; Who may is decided here and in repo-settings.ss.
 (import :std/string/misc "../text/patterns" :std/encoding/json
         "../template/value" "settings" "locale" "helpers" "db" "git" "model" "web" "page" (only-in "issue-write" id-of) (only-in "issue-forms" whole yes? longer? json-answer sign-in-first) (only-in "settings-pages" told wrong!) (only-in "accounts" words)
-        "repositories" (only-in "create-pages" owner-asked open-orgs private-at-first? say-why! form-fault) "mirror-rows" "mirrors")
+        "repositories" (only-in "create-pages" owner-asked open-orgs private-at-first? say-why! form-fault) "mirror-rows" "mirrors" (only-in "forges" kinds* takes-token?))
 (export migrate-page task-status migrate-form mirror-form put-mirrors!)
 
 (def (refused words (status 403)) (plain status (string-append words "\n")))
-(def services '((1 . "Git")))               ; from the others only what git has can be brought so far
-(def (service-object s) (new-object 'GitServiceType 'Name (string-downcase (cdr s)) 'Title (cdr s) 'String (number->string (car s)) 'TokenAuth (lambda _ #f)))
+(def services (cons '(1 . "Git") kinds*))    ; OneDev, Codebase, Pagure and Bitbucket aren't there
+(def items '("wiki" "issues" "pull_requests" "labels" "milestones" "releases"))
+(def (service-object s) (new-object 'GitServiceType 'Name (string-downcase (cdr s)) 'Title (cdr s) 'String (number->string (car s)) 'TokenAuth (lambda _ (takes-token? (car s)))))
 (def (say-address! rq kind host . marks)
   (apply wrong! rq
     (case kind ((credentials protocol local path blocked) (address-words kind)) ((url) (tr-text "form.url_error" host)) ((unencrypted) "This server only goes to encrypted addresses (https://).") (else (string-append "There is no host by this name: " host)))
@@ -27,11 +28,11 @@
          (else
           (let (owner (owner-asked u (whole (if get? (query rq "org") (of "uid")))))
             (if (not owner) (refused "Forbidden")
-              (let (show (lambda () (page rq 200 "repo/migrate/git")))
+              (let (show (lambda () (page rq 200 (string-append "repo/migrate/" (string-downcase (cdr service))))))
                 (put! rq 'service (service-object service) 'ContextUser (user-shown owner) 'Orgs (map user-object (open-orgs u)))
-                (if get? (begin (put! rq 'private (private-at-first? u) 'mirror (string=? (query rq "mirror") "1")) (show))
+                (if get? (begin (put! rq 'private (private-at-first? u) 'mirror (string=? (query rq "mirror") "1")) (for-each (lambda (k) (put! rq (string->symbol k) (string=? (query rq k) "1"))) items) (show))
                   (let (fault (or (form-fault of #f) (and (string=? (of "clone_addr") "") [(string-append (tr-text "form.CloneAddr") (tr-text "form.require_error")) 'Err_CloneAddr])))
-                    (for-each (lambda (k) (put! rq (string->symbol k) (of k))) '("clone_addr" "auth_username" "repo_name" "description")) (for-each (lambda (k) (put! rq (string->symbol k) (yes? (of k)))) '("private" "mirror"))
+                    (for-each (lambda (k) (put! rq (string->symbol k) (of k))) '("clone_addr" "auth_username" "repo_name" "description")) (for-each (lambda (k) (put! rq (string->symbol k) (yes? (of k)))) (cons* "private" "mirror" items))
                     (cond
                      (fault (apply wrong! rq fault) (show))
                      ((and (yes? (of "mirror")) (new-pulls-off?)) (refused "MigratePost: the site administrator has disabled creation of new mirrors" 400))
@@ -41,7 +42,7 @@
                          (try-making
                           (lambda ()
                             (let (repo (take-over! u owner (of "repo_name") (typed-remote (of "clone_addr") (of "auth_username") (of "auth_password")) (car service)
-                                         (lambda (k) (cond ((member k '("mirror" "private")) (yes? (of k))) ((string=? k "description") (of k)) (else #f)))))
+                                         (lambda (k) (cond ((member k (cons* "mirror" "private" items)) (yes? (of k))) ((string=? k "description") (of k)) ((string=? k "token") (of "auth_token")) (else #f)))))
                               (redirect (repo-link repo))))
                           (lambda (kind what) (say-why! rq u owner kind what) (show))))
                        (lambda (kind host) (say-address! rq kind host 'Err_CloneAddr) (show)))))))))))))))))

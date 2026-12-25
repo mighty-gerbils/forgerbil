@@ -5,7 +5,7 @@
 (import :std/error :std/io :std/string/misc "../text/patterns" :std/net/http/client (only-in :std/net/http/client/request http-connect) :std/net/url :std/net/uri :std/net/address :std/net/ssl
         :std/crypto/hmac (only-in :std/crypto/digest sha256) :std/encoding/hex :std/encoding/base64
         "../template/value" "settings" "helpers" "db" "git" "model" "glob" (only-in "web" log-line) (only-in "issue-write" id-of now) (only-in "pushes" seconds-of) "webhooks" "hook-formats")
-(export cleanup! start-sending! allowed-address? address-bytes addresses-of request-for web-address? parts-of)
+(export why fetch-outside ask-by make-rules header-in read-by-parts further cleanup! start-sending! allowed-address? address-bytes addresses-of request-for web-address? parts-of)
 
 ;;; Which addresses
 
@@ -61,6 +61,10 @@
 
 ;;; Asking
 
+;; other rules than those of webhooks. addresses: url => those to connect to, or raises; take: (lambda (status reader length) …) gives what is made of the answer; tls: a context
+(defstruct rules (addresses take tls) final: #t)
+(def other-rules (make-parameter #f))
+(def hosts-allowed (make-parameter #f))      ; #f: those of webhooks
 (def most-of-an-answer 1048576)
 (def (seconds-to-wait) (let (n (string->number (setting "webhook.DELIVER_TIMEOUT" "5"))) (if (and (real? n) (> n 0)) (min n 300) 5)))
 (def (tls-context) (if (setting-on? "webhook.SKIP_TLS_VERIFY" #f) (insecure-client-ssl-context) (default-client-ssl-context)))
@@ -78,19 +82,19 @@
 
 ;; one question to one address; keep!: gets the connection, to close it when time is up. => status, headers, bytes
 (def (ask-once keep! url method headers body)
-  (let*-values (((where) (or (parts-of url) (error "this address can't be used" url))) ((host) (car where)) ((found) (addresses-of host)) ((url person) (without-person url)) ((headers) (if (header-in headers "authorization") headers (append headers person))))
+  (let*-values (((where) (or (parts-of url) (error "this address can't be used" url))) ((host) (car where)) ((others) (other-rules)) ((found) (if others ((rules-addresses others) url) (addresses-of host))) ((url person) (without-person url)) ((headers) (if (header-in headers "authorization") headers (append headers person))))
     (when (null? found) (error "no such host" host))
     ;; all have to be allowed: one of several would be taken by chance
-    (for-each (lambda (a) (unless (allowed-address? host a) (error (string-append "webhook can only call allowed HTTP servers (check your webhook.ALLOWED_HOST_LIST setting), deny '" host "(" a ":" (number->string (cdr where)) ")'")))) found)
-    (let* ((endpoint (lambda (a) (string->address (string-append (if (string-index a #\:) (string-append "inet6:[" a "]") (string-append "inet4:" a)) ":" (number->string (cdr where))))))
+    (unless others (for-each (lambda (a) (unless (let (l (hosts-allowed)) (if l (allowed-address? host a l) (allowed-address? host a))) (error (string-append "webhook can only call allowed HTTP servers (check your webhook.ALLOWED_HOST_LIST setting), deny '" host "(" a ":" (number->string (cdr where)) ")'")))) found))
+    (let* ((endpoint (lambda (a) (string->address (string-append (if (string-index a #\:) (string-append "inet6:" a) (string-append "inet4:" a)) ":" (number->string (cdr where))))))
            (connect (lambda (_) (let loop ((l found)) (let (sock (if (null? (cdr l)) (tcp-connect (endpoint (car l))) (with-catch false (lambda () (tcp-connect (endpoint (car l))))))) (if sock (begin (keep! sock) sock) (loop (cdr l)))))))
            (u (using (u (as-url url) : URL) (when (DNSAddress? u.address) (using (d u.address : DNSAddress) (set! d.resolved [(endpoint (car found))]))) u)))
-      (using (r (parameterize ((http-connect connect)) (http-request u method: method headers: headers body: (or body (u8vector)) follow-redirects: #f redirect-history: [] max-redirects: 0 ssl-context: (tls-context))) : Request)
+      (using (r (parameterize ((http-connect connect)) (http-request u method: method headers: headers body: (or body (u8vector)) follow-redirects: #f redirect-history: [] max-redirects: 0 ssl-context: (if others (rules-tls others) (tls-context)))) : Request)
         (keep! r)
-        (values r.status r.headers (lambda ()
+        (values r.status r.headers (if others (lambda () (let (n (header-in r.headers "Content-Length")) ((rules-take others) r.status r.reader (and n (string->number n))))) (lambda ()
                                       (let* ((b (read-most r.reader)) (length (header-in r.headers "Content-Length")) (length (and length (string->number length))))
                                         (when (and length (< (u8vector-length b) (min length most-of-an-answer))) (error "unexpected EOF"))
-                                        b)))))))
+                                        b))))))))
 (def (read-most (reader : BufferedReader))
   (let (buffer (make-u8vector most-of-an-answer))
     (let loop ((n 0))
@@ -108,6 +112,31 @@
               (else
                (let* ((there (further url to)) (same? (equal? (map* string-downcase (car (or (parts-of url) '("")))) (map* string-downcase (car (or (parts-of there) '("" ))))))  (headers (if same? headers (without headers "authorization"))) (again? (memv status '(307 308))))
                  (if again? (loop there method headers body (- left 1)) (loop there (if (string=? method "HEAD") method "GET") (without headers "content-type") #f (- left 1))))))))))
+;; what is at an address of another server that somebody else named: only from these hosts (as ALLOWED_HOST_LIST has them). => status, bytes; raises when it doesn't come in time
+(def (fetch-outside url hosts seconds: (seconds 10))
+  (let* ((open #f) (late? #f) (close (lambda (x) (with-catch void (lambda () (cond ((Request? x) (Request-close x)) (else (using (s x : StreamSocket) (s.close)))))))) (keep! (lambda (x) (set! open x) (when late? (close x) (error "too late"))))
+         (t (spawn (lambda () (with-catch (lambda (e) (cons #f e)) (lambda () (parameterize ((hosts-allowed hosts)) (let-values (((status _ content) (ask keep! url "GET" '(("User-Agent" . "Forgerbil")) #f))) (cons status (content)))))))))
+         (a (thread-join! t seconds #f)))
+    (set! late? #t) (when open (close open))
+    (cond ((not a) (error "no answer in time" url)) ((not (car a)) (raise (cdr a))) (else (values (car a) (cdr a))))))
+;; a question by other rules, in a thread of its own. until: (lambda () …), asked every second: stop? => status, headers, what the rules made of the answer
+(def (ask-by rules url headers seconds until (method "GET") (body #f))
+  (let* ((open #f) (late? #f) (close (lambda (x) (with-catch void (lambda () (cond ((Request? x) (Request-close x)) (else (using (s x : StreamSocket) (s.close)))))))) (keep! (lambda (x) (set! open x) (when late? (close x) (error "too late"))))
+         (t (spawn (lambda () (with-catch (lambda (e) (cons 'failed e)) (lambda () (parameterize ((other-rules rules)) (let-values (((status answered content) (ask keep! url method headers body))) (list status answered (content)))))))))
+         (end (+ (current-seconds) seconds)) (stop (lambda (words) (set! late? #t) (when open (close open)) (error words))))
+    (let loop ()
+      (let (a (thread-join! t 1 #f))
+        (cond ((not a) (cond ((until) (stop "canceled")) ((> (current-seconds) end) (stop (string-append "no answer within " (number->string seconds) " seconds"))) (else (loop))))
+              ((eq? (car a) 'failed) (when open (close open)) (raise (cdr a)))
+              (else (close open) (values (car a) (cadr a) (caddr a))))))))
+;; gives each part of an answer to take!: (lambda (bytes start end) …); raises when there is more than so much, or less than was said
+(def (read-by-parts (reader : BufferedReader) length most take!)
+  (when (and length (> length most)) (error "the answer is too large"))
+  (let (buffer (make-u8vector 65536))
+    (let loop ((n 0))
+      (let (k (reader.read buffer 0 65536 0))
+        (cond ((> k 0) (when (> (+ n k) most) (error "the answer is too large")) (take! buffer 0 k) (loop (+ n k)))
+              ((and length (< n length)) (error "unexpected EOF")) (else n))))))
 (def (map* f s) (f s))
 (def (further url to)
   (let ((m (rx-find "^([A-Za-z]+:)(//[^/?#]*)([^?#]*)" url)) (to (car (string-split (string-append to "#") #\#))))

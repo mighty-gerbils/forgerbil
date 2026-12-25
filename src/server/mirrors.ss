@@ -6,8 +6,8 @@
 ;;; Nothing here asks another server inside a transaction. Callers ask who may.
 (import :std/string/misc "../text/patterns" :std/encoding/hex :std/encoding/base64 (only-in :std/crypto/random random-bytes)
         "../template/value" "settings" "locale" "helpers" "db" (only-in "quota" enough-room!) "events" "git" "model" "glob" "sealed" (only-in "factors" secret-key) (only-in "web" log-line) (only-in "repo" after-push ref-commit) (only-in "issue-write" id-of now insert! feed!)
-        "pushes" (only-in "language" count-languages!) (only-in "commits" first-of) "repositories" (only-in "repo-changes" wiki-path delete-repo!) (only-in "hook-sender" allowed-address? address-bytes addresses-of) "tasks" "mirror-rows")
-(export #t)
+        "pushes" (only-in "language" count-languages!) (only-in "commits" first-of) "repositories" (only-in "repo-changes" wiki-path delete-repo!) (only-in "hook-sender" allowed-address? address-bytes addresses-of) "tasks" "mirror-rows" "remotes" "forges" "brought")
+(export #t (import: "remotes"))
 
 ;;; Settings
 
@@ -18,65 +18,7 @@
 (def (least-interval) (max (* 60 second) (time-setting "mirror.MIN_INTERVAL" (* 600 second))))
 (def (usual-interval) (let ((n (time-setting "mirror.DEFAULT_INTERVAL" (* 8 3600 second))) (least (least-interval))) (if (< n least) (max least (* 8 3600 second)) n)))
 (def (interval-of s) (let (n (parse-duration (string-trim s))) (and n (or (zero? n) (>= n (least-interval))) n))) ; => or #f: none, or too short
-(def (seconds-for name default) (let (n (string->number (setting (string-append "git.timeout." name) ""))) (if (and (fixnum? n) (> n 0)) n default)))
 (def (next-after interval) (if (zero? interval) 0 (+ (now) (quotient interval second))))
-
-;;; Which addresses. kind: protocol url local path credentials blocked unencrypted unknown
-
-(defstruct fault-of-address (kind host) final: #t)
-(def (no-address! kind host) (raise (make-fault-of-address kind host)))
-(def (try-address thunk otherwise) (let (r (with-catch (lambda (e) (if (fault-of-address? e) e (raise e))) thunk)) (if (fault-of-address? r) (otherwise (fault-of-address-kind r) (fault-of-address-host r)) r)))
-;; what somebody typed, with the name and password beside it => a remote
-(def (typed-remote s user password)
-  (let ((s (string-trim s)))
-    (cond
-     ((rx-find "^(https?|git)://" s)
-      (let (r (or (parse-remote s) (no-address! 'url s)))
-        (when (remote-user r) (no-address! 'credentials s))
-        (if (string=? (string-append user password) "") r (begin (when (rx-find "[[:cntrl:]]" (string-append user password)) (no-address! 'url s)) (make-remote (remote-scheme r) user password (remote-host r) (remote-port r) (remote-path r))))))
-     ((rx-find "^([a-zA-Z0-9_]+)@([a-zA-Z0-9._-]+):(.*)$" s) => (lambda (m) (or (parse-remote (string-append "ssh://" (cadr m) "@" (caddr m) "/" (cadddr m))) (no-address! 'url s))))
-     ((not (rx-find "^[A-Za-z][A-Za-z0-9+.-]*:" s)) (or (parse-remote (if (string-prefix? "/" s) s (string-append "/" s))) (no-address! 'path s))) ; a folder
-     (else (or (parse-remote s) (no-address! 'protocol s))))))
-(def (names-in key) (filter (lambda (s) (not (string=? s ""))) (map (lambda (s) (string-downcase (string-trim s))) (string-split (setting key "") #\,))))
-(def (local-allowed? u) (and u (setting-on? "security.IMPORT_LOCAL_PATHS" #f) (or (on? (hash-ref u 'is_admin)) (on? (hash-ref u 'allow_import_local)))))
-;; => the addresses to go to, or #f for a folder here
-(def (allowed-remote! r u push?)
-  (using (r :- remote)
-    (cond
-     ((string=? r.scheme "file")
-      (unless (local-allowed? u) (no-address! 'local r.path))
-      (unless (let (i (with-catch false (lambda () (file-info r.path)))) (and i (eq? (file-info-type i) 'directory))) (no-address! 'path r.path)) #f)
-     ((not (or (member r.scheme '("http" "https" "git")) (and push? (string=? r.scheme "ssh")))) (no-address! 'protocol r.host))
-     ((and (member r.scheme '("http" "git")) (not (setting-on? "migrations.ALLOW_UNENCRYPTED" #f))) (no-address! 'unencrypted r.host))
-     (else
-      (let* ((host (bare r.host)) (found (addresses-of host)) (named (names-in "migrations.ALLOWED_DOMAINS")) (allowed (append (if (null? named) ["external"] named) (if (setting-on? "migrations.ALLOW_LOCALNETWORKS" #f) ["private" "loopback"] []))) (blocked (names-in "migrations.BLOCKED_DOMAINS"))
-             (by-name? (lambda (l) (ormap (lambda (p) (let (m (glob p)) (and m (m (string-downcase host)) #t))) l))))
-        (when (null? found) (no-address! 'unknown host))
-        (when (or (by-name? blocked) (ormap (lambda (a) (allowed-address? host a blocked)) found)) (no-address! 'blocked host))
-        (unless (or (by-name? named) (andmap (lambda (a) (allowed-address? host a allowed)) found)) (no-address! 'blocked host))
-        found)))))
-(def (bare host) (if (string-prefix? "[" host) (substring host 1 (- (string-length host) 1)) host))
-(def (in-brackets a) (if (string-index a #\:) (string-append "[" a "]") a))
-
-;;; Git, talking to another server
-
-(def helper "!f() { test \"$1\" = get && printf 'username=%s\\npassword=%s\\n' \"$FORGERBIL_NAME\" \"$FORGERBIL_PASSWORD\"; }; f")
-;; found: what allowed-remote! gave. => git's exit code and what it said. until: (lambda () …), asked now and then: stop?
-(def (git-away directory r found args seconds until: (until #f) key: (key #f))
-  (using (r :- remote)
-    (let* ((port (or r.port (cdr (assoc r.scheme '(("http" . 80) ("https" . 443) ("git" . 9418) ("ssh" . 22) ("file" . 0)))))) (n (number->string port)) (person? (and r.user (member r.scheme '("http" "https"))))
-           (options (append ["-c" "http.followRedirects=false" "-c" "protocol.allow=never" "-c" (string-append "protocol." r.scheme ".allow=always")]
-                            (if (setting-on? "migrations.SKIP_TLS_VERIFY" #f) ["-c" "http.sslVerify=false"] [])
-                            (if (member r.scheme '("http" "https")) ["-c" (string-append "http.curloptResolve=" (bare r.host) ":" n ":" (joined (map in-brackets found) ","))] [])
-                            (if (string=? r.scheme "git") ["-c" (string-append "url.git://" (in-brackets (car found)) ":" n "/.insteadOf=git://" r.host (if r.port (string-append ":" n) "") "/")] [])
-                            (if person? ["-c" "credential.helper=" "-c" (string-append "credential.helper=" helper)] [])))
-           (env (append (if person? [(string-append "FORGERBIL_NAME=" r.user) (string-append "FORGERBIL_PASSWORD=" (or r.password ""))] [])
-                        (if (string=? r.scheme "git") [(string-append "GIT_OVERRIDE_VIRTUAL_HOST=" r.host (if r.port (string-append ":" n) ""))] [])
-                        (if (string=? r.scheme "ssh") ["GIT_SSH_VARIANT=ssh" (string-append "GIT_SSH_COMMAND=ssh -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 -o HostKeyAlias=" (bare r.host) " -o HostName=" (car found) " -o UserKnownHostsFile=" (quoted (known-hosts)) (if key (string-append " -o IdentitiesOnly=yes -i " (quoted key)) ""))] []))))
-      (run-git directory (append options args) #f all-of env: env seconds: seconds until: until))))
-(def (quoted s) (string-append "'" (rx-replace* "'" s "'\\\\''") "'"))
-(def (known-hosts) (let (folder (setting "server.SSH_ROOT_PATH" (string-append (getenv "HOME" "/tmp") "/.ssh"))) (with-catch void (lambda () (create-directory* folder))) (string-append folder "/known_hosts")))
-(def (said code words) (without-persons (string-append "exit status " (number->string code) " - " (string-trim words))))
 
 ;; the wiki that lies beside a repository elsewhere, when there is one that can be read
 (def (wiki-beside directory r found)
@@ -124,7 +66,20 @@
                  (rename-file aside place) (set! moved? #t)
                  repo))))))))))
 ;; the work itself: takes minutes. => #f, or why not. until: stop?
-(def (bring! doer repo r given until)
+(def (bring! doer repo r service given until say)
+  (with-catch (lambda (e) (if (fault-of-forge? e) (fault-of-forge-words e) (raise e)))
+    (lambda ()
+      (drop-items! repo)
+      (let* ((token (or (given "token") "")) (f (and (forge? service) (open-forge service r token doer until))) (info (and f (forge-info f))))
+        (say "migrate.in_progress.git")
+        (bring-code! doer repo (for-git r service token info) f info given until say)))))
+(def (forge? service) (and (assv service kinds*) #t))
+;; where git finds it, with what it says who asks. Another host than the one named never gets these
+(def (for-git r service token info)
+  (let ((there (or (and info (hash-ref info 'clone)) r)) (token (string-trim (car (string-split (string-append token ",") #\,)))))
+    (let-values (((user password) (cond ((string=? token "") (values (remote-user r) (remote-password r))) ((eqv? service 5) (values token "")) (else (values "oauth2" token)))))
+      (make-remote (remote-scheme there) user password (remote-host there) (remote-port there) (remote-path there)))))
+(def (bring-code! doer repo r f info given until say)
   (let* ((owner (user-by-id (hash-ref repo 'owner_id))) (found (allowed-remote! r doer #f)) (mirror? (on? (hash-ref repo 'is_mirror))) (interval (or (interval-of (or (given "interval") "")) (usual-interval))) (seconds (seconds-for "MIGRATE" 600)))
     (with-folder-aside
      (lambda (aside)
@@ -134,16 +89,26 @@
               (let* ((home (choose-home! aside)) (there (and (given "wiki") (wiki-beside (absolute (repositories)) r found))) (wiki? (and there (not (copy-from! there found aside-wiki seconds until)))) (wiki-home (and wiki? (choose-home! aside-wiki)))
                      (format (string-trim (or (git-text aside "rev-parse" "--show-object-format") "sha1"))) (shown (shown? (on? (hash-ref repo 'is_private)) owner)))
                 (settle-config! aside mirror?) (finish-folder! aside shown) (when wiki? (settle-config! aside-wiki mirror?) (finish-folder! aside-wiki shown))
-                (and (until) "canceled")
-                (let ((done (swap-in! repo aside (and wiki? aside-wiki) home wiki-home format (and mirror? (cons r interval)))))
+                (when (until) (error "canceled"))
+                (let ((done (swap-in! repo aside (and wiki? aside-wiki) home wiki-home format (and mirror? (cons r interval)) (not f))))
                   (cond
                    ((not done) "The repository has gone meanwhile.")
                    (else
-                    (after-push done owner) (tags-known! done) ; with rows for branches and tags, but nobody is told of them; nor, as in Forgejo, does the feed tell of what was brought along
+                    (let (opened (if f (begin (facts-known! done info given) (bring-items! doer done f (repo-path done) info (if mirror? (lambda (_) #f) given) say until)) []))
+                      (after-push done owner) (tags-known! done)
+                      (when f
+                        (when (until) (error "canceled"))
+                        (run! "UPDATE repository SET status = 0 WHERE id = ?" (id-of repo))
+                        (for-each (lambda (id) (later (lambda () (let (pr (row "SELECT * FROM pull_request WHERE id = ?" id)) (when pr (look-at-pull! pr)))))) (reverse opened)))) ; with rows for branches and tags, but nobody is told of them; nor, as in Forgejo, does the feed tell of what was brought along
                     (in-transaction (lambda () (announced! doer (repo-by-id (id-of repo)))))
                     (languages! done) #f)))))))))))
+;; what the other server says of it, where nothing else was asked for
+(def (facts-known! repo info given)
+  (let ((website (hash-ref info 'website)))
+    (when (string=? (or (given "description") "") "") (run! "UPDATE repository SET description = ? WHERE id = ?" (cut-at (rx-replace* "[[:cntrl:]]+" (hash-ref info 'description) " ") 2048) (id-of repo)))
+    (when (and (rx-find "^https?://[^/?#@\\s]+([/?#][^\\s[:cntrl:]]*)?$" website) (<= (string-length website) 1024)) (run! "UPDATE repository SET website = ? WHERE id = ?" website (id-of repo)))))
 (def (languages! repo) (with-catch (lambda (e) (log-line "error: languages: " (call-with-output-string (cut display-exception e <>)))) (lambda () (count-languages! repo (repo-path repo)))))
-(def (swap-in! repo aside aside-wiki home wiki-home format mirror)
+(def (swap-in! repo aside aside-wiki home wiki-home format mirror ready?) ; ready?: nothing else is to come
   (let* ((path (repo-path repo)) (wiki (wiki-path repo)) (old (string-append (repositories) "/.forgerbil-gone-" (hex-encode (random-bytes 12)))) (size (folder-size aside)) (moves []) (move! (lambda (from to) (rename-file from to) (set! moves (cons (cons from to) moves)))))
     (let (new (with-catch
                (lambda (e) (for-each (lambda (m) (with-catch void (lambda () (rename-file (cdr m) (car m))))) moves) (raise e))
@@ -153,7 +118,7 @@
                     (let (now-is (repo-by-id (id-of repo)))
                       (and now-is (being-made? now-is) (string=? (repo-path now-is) path)
                            (begin
-                             (run! "UPDATE repository SET status = 0, is_empty = ?, default_branch = ?, wiki_branch = ?, object_format_name = ?, size = ?, git_size = ? WHERE id = ?" (if home 0 1) (or home (usual-branch)) (or wiki-home (usual-branch)) format size size (id-of repo))
+                             (run! "UPDATE repository SET status = ?, is_empty = ?, default_branch = ?, wiki_branch = ?, object_format_name = ?, size = ?, git_size = ? WHERE id = ?" (if ready? 0 1) (if home 0 1) (or home (usual-branch)) (or wiki-home (usual-branch)) format size size (id-of repo))
                              (when mirror
                                (run! "DELETE FROM mirror WHERE repo_id = ?" (id-of repo))
                                (let (id (insert! "mirror" 'repo_id (id-of repo) 'interval (cdr mirror) 'enable_prune 1 'updated_unix (now) 'next_update_unix (next-after (cdr mirror)) 'lfs_enabled 0 'lfs_endpoint "" 'encrypted_remote_address #f))
@@ -169,16 +134,16 @@
 (def (json-unsealed name id s)
   (and (string? s) (not (string=? s "")) (unseal (secret-key) "migrate_repo_task" (string-append "payload_content:" name) id (base64-decode (string-append s (make-string (modulo (- (string-length s)) 4) #\=))))))
 (def (payload r name service given id)      ; id: the task's, or #f when all is done: then nothing secret stays
-  (let (yes (lambda (k) (and (given k) #t)))
+  (let* ((yes (lambda (k) (and (given k) #t))) (item (lambda (k) (and (yes k) (not (yes "mirror"))))))
     (go-json
      (list->vector
       (append ["clone_addr" (remote->url r #f)] (if id ["clone_addr_encrypted" (json-sealed "clone_addr_encrypted" id (remote->url r 'all))] []) ["auth_username" (or (remote-user r) "")]
-              (if id ["auth_password_encrypted" (json-sealed "auth_password_encrypted" id (or (remote-password r) "")) "auth_token_encrypted" (json-sealed "auth_token_encrypted" id "")] [])
-              ["uid" 0 "repo_name" name "mirror" (yes "mirror") "lfs" #f "lfs_endpoint" "" "private" (or (yes "private") (always-private?)) "description" (or (given "description") "") "OriginalURL" (remote->url r #f) "GitServiceType" service "Wiki" (yes "wiki") "Issues" #f "Milestones" #f "Labels" #f
-                     "Releases" #f "Comments" #f "PullRequests" #f "ReleaseAssets" #f "MigrateToRepoID" 0 "mirror_interval" (or (given "interval") "")])))))
+              (if id ["auth_password_encrypted" (json-sealed "auth_password_encrypted" id (or (remote-password r) "")) "auth_token_encrypted" (json-sealed "auth_token_encrypted" id (or (given "token") ""))] [])
+              ["uid" 0 "repo_name" name "mirror" (yes "mirror") "lfs" #f "lfs_endpoint" "" "private" (or (yes "private") (always-private?)) "description" (or (given "description") "") "OriginalURL" (remote->url r #f) "GitServiceType" service "Wiki" (yes "wiki") "Issues" (item "issues") "Milestones" (item "milestones") "Labels" (item "labels")
+                     "Releases" (item "releases") "Comments" (or (item "issues") (item "pull_requests")) "PullRequests" (item "pull_requests") "ReleaseAssets" #f "MigrateToRepoID" 0 "mirror_interval" (or (given "interval") "")])))))
 ;; => the repository's row, with status 1; the work begins
 (def (take-over! doer owner name r service given)
-  (allowed-remote! r doer #f) (enough-room! owner "size:repos:all")
+  (allowed-remote! r doer #f) (when (forge? service) (address-parts r)) (enough-room! owner "size:repos:all")
   (let* ((task #f)
          (repo (place-for! doer owner name r service given
                  (lambda (repo)
@@ -191,13 +156,15 @@
     (when (and t repo doer (being-made? repo) (memv (hash-ref t 'status) '(0 1)))
       (run! "UPDATE task SET status = 1, start_time = ?, message = '' WHERE id = ?" (now) id)
       (let* ((o (task-options t)) (secret (json-unsealed "clone_addr_encrypted" id (hash-ref o "clone_addr_encrypted" #f))) (r (and secret (parse-remote secret)))
-             (given (lambda (k) (hash-ref o (cond ((assoc k '(("wiki" . "Wiki") ("interval" . "mirror_interval"))) => cdr) (else k)) #f)))
+             (token (or (json-unsealed "auth_token_encrypted" id (hash-ref o "auth_token_encrypted" #f)) "")) (service (hash-ref o "GitServiceType" 1))
+             (given (lambda (k) (if (string=? k "token") token (hash-ref o (cond ((assoc k '(("wiki" . "Wiki") ("interval" . "mirror_interval") ("issues" . "Issues") ("milestones" . "Milestones") ("labels" . "Labels") ("releases" . "Releases") ("pull_requests" . "PullRequests"))) => cdr) (else k)) #f))))
+             (say (lambda (key . args) (run! "UPDATE task SET message = ? WHERE id = ? AND status = 1" (go-json (vector "Format" key "Args" (if (null? args) (void) args))) id)))
              (until (lambda () (not (eqv? 1 (value "SELECT status FROM task WHERE id = ?" id)))))
              (why (cond ((not r) "The address can't be read: SECRET_KEY has changed.")
                         (else (with-catch (lambda (e) (if (fault-of-address? e) (address-words (fault-of-address-kind e)) (begin (log-line "error: taking over " (repo-link repo) ": " (call-with-output-string (cut display-exception e <>))) "Something went wrong on this server; its log says what.")))
-                                (lambda () (bring! doer repo r given until)))))))
+                                (lambda () (bring! doer repo r service given until say)))))))
         (cond
-         ((not why) (run! "UPDATE task SET status = 4, end_time = ?, payload_content = ? WHERE id = ?" (now) (payload r (hash-ref repo 'name) (hash-ref o "GitServiceType" 1) given #f) id))
+         ((not why) (run! "UPDATE task SET status = 4, end_time = ?, payload_content = ? WHERE id = ?" (now) (payload r (hash-ref repo 'name) service given #f) id))
          (else (run! "UPDATE task SET status = 3, end_time = ?, message = ? WHERE id = ? AND status = 1" (now) (why-words why) id)))))))
 (def (wrong-password? why) (ormap (cut text-at why <>) '("Authentication failed" "Bad credentials" "could not read Username" "could not read Password")))
 (def (why-words why) (cond ((wrong-password? why) (string-append "authentication failed: " why)) ((text-at why "fatal:") (string-append "migration failed: " why)) (else why)))
@@ -206,9 +173,9 @@
 (def (give-up! repo) (let (t (task-of repo)) (when t (run! "UPDATE task SET status = 3, message = 'canceled' WHERE id = ? AND status IN (0, 1)" (id-of t)))))
 ;; for who waits for the answer: => the new row; raises (cons 'why words) when it can't be brought
 (def (take-over-now! doer owner name r service given)
-  (allowed-remote! r doer #f) (enough-room! owner "size:repos:all")
+  (allowed-remote! r doer #f) (when (forge? service) (address-parts r)) (enough-room! owner "size:repos:all")
   (let* ((repo (place-for! doer owner name r service given void)) (gone! (lambda () (with-catch (lambda (e) (log-line "error: what was begun of " (repo-link repo) " can't be removed")) (lambda () (run! "UPDATE repository SET status = 0 WHERE id = ?" (id-of repo)) (delete-repo! doer (repo-by-id (id-of repo)))))))
-         (why (with-catch (lambda (e) (gone!) (raise e)) (lambda () (bring! doer repo r given false)))))
+         (why (with-catch (lambda (e) (gone!) (raise e)) (lambda () (bring! doer repo r service given false void)))))
     (when why (gone!) (raise (cons 'why why)))
     (repo-by-id (id-of repo))))
 
