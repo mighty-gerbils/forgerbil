@@ -1,0 +1,19 @@
+# run: for the hooks beside it (not one itself): runs what an administrator put into the repository's hooks/<name>.d, as Forgejo's scripts do.
+# git runs a hook in the repository's folder. This server's own answer comes first (../pre-receive): what it refuses, no hook of theirs sees.
+here=${0%/*}; name=${0##*/}
+kept=$(mktemp /tmp/forgerbil-own-XXXXXX) || { echo "Forgejo: the hooks of this repository can't be run." >&2; exit 1; }
+trap 'rm -f "$kept"' EXIT
+run_own() { # the hook's arguments; what git sent is in $kept
+  about=$(printf '%s\n' "$FORGERBIL_PUSH" | wget -q -O - -Y off --post-file /dev/stdin "$FORGERBIL_ADDRESS/api/internal/pushing") || { echo "Forgejo: the hooks of this repository can't be run." >&2; exit 1; }
+  while IFS= read -r line; do case $line in GITEA_*=*) export "$line" ;; esac; done <<END
+$about
+END
+  unset FORGERBIL_PUSH FORGERBIL_ADDRESS # their hooks need neither
+  code=0
+  for hook in "${GIT_DIR:-.}/hooks/$name.d"/*; do
+    case ${hook##*/} in gitea) continue ;; esac # Forgejo's own, which would ask Forgejo
+    [ -f "$hook" ] && [ -x "$hook" ] || continue
+    "$hook" "$@" < "$kept"; r=$?; [ $code != 0 ] || code=$r
+  done
+  return $code
+}

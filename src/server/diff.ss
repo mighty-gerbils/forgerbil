@@ -2,13 +2,15 @@
 ;;; line, with limits, and made into the objects of the templates. The colours of a line are those it has by itself, as in Forgejo.
 (import "../text/lists" :std/error :std/io :std/string/misc :std/text/diff "../text/patterns" :std/encoding/hex :std/crypto/digest
         "../template/value" "settings" "helpers" "db" "git" "odd" "colours")
-(export read-diff read-patch file-object changed-files name-hash section-object (struct-out dline) make-expander excerpt-head opens? blob-lines lines-in sniff-image empty-tree make-budget (struct-out dfile))
+(export most-lines read-diff read-patch file-object changed-files name-hash section-object (struct-out dline) make-expander excerpt-head opens? blob-lines lines-in sniff-image empty-tree make-budget (struct-out dfile))
 
 ;; type: 1 the same, 2 added, 3 removed, 4 the head of a section; info: an expander, for a head
 (defstruct dline (type left right match text info) final: #t)
 (defstruct expander (path last-left last-right left right left-size right-size) final: #t)
 (defstruct dfile (index name old-name type created? deleted? binary? lfs? renamed? submodule? sections added removed incomplete? too-long? mode old-mode) final: #t)
 
+(def (positive name default) (let (n (string->number (setting name ""))) (if (and (exact-integer? n) (> n 0)) n default)))
+(def (most-lines) (positive "git.MAX_GIT_DIFF_LINES" 1000)) ; of a file among others
 (def longest 5000)                          ; bytes of a line that is shown
 (def (empty-tree id) (if (= (string-length id) 64) "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321" "4b825dc642cb6eb9a060e54bf8d69288fbee4904"))
 (def (name-hash name) (hex-encode (sha1 (string->utf8 name))))

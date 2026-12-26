@@ -1,7 +1,7 @@
 ;;; people-changes.ss: what changes an account as a whole: its name, what an administrator sets, and deleting it (services/user/user.go,
 ;;; delete.go, models/user/redirect.go). Callers have checked who may; what can't be done is raised as a `refusal` (orgs.ss) or a
 ;;; `fault-of-repo`. Rows and folders change together or not at all.
-(import (only-in "packages" rename-images!) (only-in "projects" delete-projects-of!) :std/string/misc "../text/patterns" (only-in :std/encoding/json string->json)
+(import (only-in "packages" rename-images! remove-packages-of!) (only-in "projects" delete-projects-of!) :std/string/misc "../text/patterns" (only-in :std/encoding/json string->json)
         (only-in "git" forget-folder!) "../template/value" "settings" "helpers" "db" "model" "web" "orgs" "accounts" "factors" "mail" "locale" "repositories" "repo-changes" (only-in "issue-view" issue-by-id) (only-in "issue-write" insert! id-of delete-comment! delete-issue!) (only-in "issue-forms" after-delete))
 (export #t)
 
@@ -57,7 +57,7 @@
           (make-primary! u (row "SELECT * FROM email_address WHERE id = ?" id)))))))
 (def (drop-factors! u) (disable-codes! u) (run! "DELETE FROM webauthn_credential WHERE user_id = ?" (id-of u)))
 
-;;; Deleting. purge: with their repositories, comments and issues, and the organisations only they own
+;;; Deleting. purge: with their repositories, packages, comments and issues, and the organisations only they own
 
 (def (delete-account! doer u purge?)
   (when (organization? u) (refuse! (string-append (hash-ref u 'name) " is an organization, not a user")))
@@ -74,7 +74,7 @@
        (run! "UPDATE repository SET num_stars = num_stars - 1 WHERE id IN (SELECT repo_id FROM star WHERE uid = ?)" id)
        (run! "UPDATE user SET num_followers = num_followers - 1 WHERE id IN (SELECT follow_id FROM follow WHERE user_id = ?)" id)
        (run! "UPDATE user SET num_following = num_following - 1 WHERE id IN (SELECT user_id FROM follow WHERE follow_id = ?)" id)
-       (when purge? (their-texts! doer u))
+       (if purge? (their-texts! doer u) (when (young-enough? u) (their-comments! doer u)))
        (for-each
         (lambda (t) (run! (string-append "DELETE FROM " t " = ?" (if (string-index t #\() ")" "")) id))
         '("access_token_resource_repo WHERE token_id IN (SELECT id FROM access_token WHERE uid" "authorized_integ_resource_repo WHERE integ_id IN (SELECT id FROM authorized_integration WHERE user_id" "oauth2_authorization_code WHERE grant_id IN (SELECT id FROM oauth2_grant WHERE user_id"
@@ -108,12 +108,16 @@
      (lambda (r)
        (let* ((org (user-by-id (hash-ref r 'org_id))) (alone? (and org (not (value "SELECT tu.id FROM team_user tu JOIN team ON team.id = tu.team_id WHERE team.org_id = ? AND team.authorize = 4 AND tu.uid <> ? LIMIT 1" (id-of org) id)) (value "SELECT tu.id FROM team_user tu JOIN team ON team.id = tu.team_id WHERE team.org_id = ? AND team.authorize = 4 AND tu.uid = ? LIMIT 1" (id-of org) id))))
          (cond ((not org) (in-transaction (lambda () (run! "DELETE FROM org_user WHERE org_id = ? AND uid = ?" (hash-ref r 'org_id) id))))
-               (alone? (for-each (cut delete-repo! doer <>) (rows "SELECT * FROM repository WHERE owner_id = ? ORDER BY id" (id-of org))) (in-transaction (lambda () (delete-org! org))) (forget-files! org))
+               (alone? (remove-packages-of! org) (for-each (cut delete-repo! doer <>) (rows "SELECT * FROM repository WHERE owner_id = ? ORDER BY id" (id-of org))) (in-transaction (lambda () (delete-org! org))) (forget-files! org))
                (else (in-transaction (lambda () (leave! (id-of org) id)))))))
-     (rows "SELECT org_id FROM org_user WHERE uid = ? ORDER BY org_id" id))))
+     (rows "SELECT org_id FROM org_user WHERE uid = ? ORDER BY org_id" id))
+    (remove-packages-of! u)))
+(def (young-enough? u) (let (most (or (parse-duration (setting "service.USER_DELETE_WITH_COMMENTS_MAX_TIME" "0")) 0)) (and (> most 0) (> (+ (hash-ref u 'created_unix) (quotient most 1000000000)) (current-seconds)))))
 (def (their-texts! doer u)
-  (for-each (lambda (c) (let* ((i (issue-by-id (hash-ref c 'issue_id))) (repo (and i (repo-by-id (hash-ref i 'repo_id))))) (when repo (delete-comment! doer repo c #f)))) (rows "SELECT * FROM comment WHERE type = 0 AND poster_id = ? ORDER BY id" (id-of u)))
+  (their-comments! doer u)
   (for-each (lambda (i) (let (repo (repo-by-id (hash-ref i 'repo_id))) (delete-issue! i) (when repo ((after-delete) (repo-path repo) i)))) (rows "SELECT * FROM issue WHERE poster_id = ? ORDER BY id" (id-of u))))
+(def (their-comments! doer u)
+  (for-each (lambda (c) (let* ((i (issue-by-id (hash-ref c 'issue_id))) (repo (and i (repo-by-id (hash-ref i 'repo_id))))) (when repo (delete-comment! doer repo c #f)))) (rows "SELECT * FROM comment WHERE type = 0 AND poster_id = ? ORDER BY id" (id-of u))))
 
 ;;; One made by an administrator: no mail to confirm, and rules for registering don't count, only those for names
 

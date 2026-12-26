@@ -101,7 +101,7 @@
 (defstruct fault (status words) final: #t)
 (def (check-names! . names)
   (for-each (lambda (s) (when (> (string-length s) 255) (raise (make-fault 400 "This name is too long")))) names) ; PostgreSQL's columns take no more
-  (when (find (lambda (s) (rx-find "^(?:.*/)?\\.\\.?(?:/.*)?$" s)) names) (raise (make-fault 400 "This name leads elsewhere"))))
+  (when (find (lambda (s) (rx-find "^(?:.*/)?\\.\\.?(?:[^A-Za-z0-9_].*)?$" s)) names) (raise (make-fault 400 "This name leads elsewhere"))))
 (def (package! owner type name semver? properties*) ; => its row, made when there is none
   (or (row "SELECT * FROM package WHERE owner_id = ? AND type = ? AND lower_name = ?" (id-of owner) type (lower-name name type))
       (let (id (insert! "package" 'owner_id (id-of owner) 'repo_id 0 'type type 'name name 'lower_name (lower-name name type) 'semver_compatible (if semver? 1 0) 'is_internal 0))

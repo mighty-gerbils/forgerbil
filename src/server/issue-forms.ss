@@ -261,7 +261,7 @@
         (cond
          ((not handler) (not-found rq))
          ((let (open? (hash-get open-forms (car rest))) (and open? (open? (cdr rest)))) (let ((form (form rq)) (o (assign-repo! rq owner repo mode))) (handler rq u repo o mode (repo-path repo) (cdr rest) form)))
-         ((not u) (redirect "/user/login")) ((and (or (on? (hash-ref repo 'is_archived)) (eqv? 1 (hash-ref repo 'status))) (not (member (car rest) '("settings" "action")))) (not-found rq)) ; those two look at it themselves
+         ((not u) (redirect "/user/login")) ((and (or (on? (hash-ref repo 'is_archived)) (eqv? 1 (hash-ref repo 'status))) (not (member (car rest) '("settings" "action" "flags")))) (not-found rq)) ; those look at it themselves
          ((begin (when (quota-on?) (let (what (form-takes rest)) (when (and what (or (member (car rest) '("issues" "pulls")) (at-least? mode 2))) (enough-room-at! repo what)))) (hash-get raw-forms (joined rest "/")))
           => (lambda (handler) (handler rq u repo mode)))
          (else

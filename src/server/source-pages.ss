@@ -70,7 +70,7 @@
 (def (typed-all! rq f)
   (for-each (lambda (l) (put! rq (string->symbol (cadr l)) (said f (cadr l) (caddr l)))) (append for-directory for-mail for-service (map (lambda (p) [(car p) (cdr p) 'text]) own-addresses) '(("" "type" number) ("" "use_paged_search" yes) ("" "oauth2_scopes" text) ("" "oauth2_use_custom_url" yes) ("" "is_active" yes) ("" "is_sync_enabled" yes)))))
 (def (bad-filter? s needed?)
-  (let (s (string-trim s)) (if (member s '("" "*")) (and needed? (string=? s "")) (with-catch (lambda (_) #t) (lambda () (ldap-filter (string-subst s "%s" "x")) #f)))))
+  (let (s (string-trim s)) (if (member s '("" "*")) (and needed? (string=? s "")) (with-catch (lambda (_) #t) (lambda () (ldap-filter (text-subst s "%s" "x")) #f)))))
 ;; => [words mark …], or #f
 (def (form-fault type name cfg id)
   (let* ((of (lambda (k) (let (v (hash-get cfg k)) (if (string? v) v "")))) (mapping (lambda (key) [(string-append (tr-text key) (tr-text "form.invalid_group_team_map_error" "it has to be {\"group\": {\"organisation\": [\"team\"]}}"))])))

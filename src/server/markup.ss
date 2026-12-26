@@ -2,7 +2,7 @@
 ;;; Not yet: colours in code, and links for @names, #numbers and commit ids.
 (import "../text/lists" (only-in :std/net/uri uri-decode) :std/text/markup/md (only-in :std/text/markup/base/ast markup-container? markup-container-children markup-container-children-set! markup-soft-break?) :std/text/markup/xml :std/text/markup/html "../text/patterns" :std/string/misc
         (only-in "colours" block-tokens) "../template/value" "settings" "locale" "helpers" "sanitize" "org")
-(export markdown->html org-text->html (struct-out links) emoji-html title-html with-aliases emoji-of references-in mentions-in (struct-out names))
+(export markdown->html org-text->html html-text->html (struct-out links) emoji-html title-html with-aliases emoji-of references-in mentions-in (struct-out names))
 
 ;; base: /owner/repo; branch: "branch/main", "" or, for pages of its wiki, wiki; folder: where the file is; file?: a file of the repository
 (defstruct links (base branch folder file?) final: #t)
@@ -91,7 +91,8 @@
        ((string=? name "pre") (code-block n))
        ((string=? name "code") [(let (c (string-downcase (children-text n))) (if (colour? c) (element "code" a (append (inside) [(element "span" [["class" . "color-preview"] (cons "style" (string-append "background-color: " c))] [])])) n))])
        ((and (string=? name "span") (rx-find "^math (inline|display)$" (or (attribute n "class") "")))
-        => (lambda (m) [(element "code" [(cons "class" (if (equal? (cadr m) "display") "language-math display is-loading" "language-math is-loading"))] [(XMLText (let (t (children-text n)) (string-trim (substring t 2 (- (string-length t) 2)))))])]))
+        => (lambda (m) (if (not (setting-on? "markdown.ENABLE_MATH" #t)) (let ((t (children-text n)) (sign (if (equal? (cadr m) "display") "$$" "$"))) [(XMLText (string-append sign (substring t 2 (- (string-length t) 2)) sign))])
+                        [(element "code" [(cons "class" (if (equal? (cadr m) "display") "language-math display is-loading" "language-math is-loading"))] [(XMLText (let (t (children-text n)) (string-trim (substring t 2 (- (string-length t) 2)))))])])))
        ((string=? name "table") [(table n l)])
        ((and (string=? name "section") (equal? (attribute n "role") "doc-endnotes")) [(element "div" [] (gather (cut dress-note <> l) (XMLElement-children n)))])
        ((and (string=? name "a") (equal? (attribute n "role") "doc-noteref")) ; a footnote's number
@@ -266,7 +267,7 @@
          (else (loop (cdr parts) v link title alt))))
       (let* ((address (if (string=? link "") name link)) (shown (string-append (cond ((not (string=? title "")) title) ((not (string=? name "")) name) (else address)) tail))
              (end (let (m (rx-find "\\.[^./]*$" address)) (if m (car m) ""))) (picture? (and (member end picture-ends) #t)) (out? (absolute? address))
-             (escaped (let (a (string-subst address " " (if picture? "+" "-"))) (if (string-index a #\/) a (path-escape a))))
+             (escaped (let (a (text-subst address " " (if picture? "+" "-"))) (if (string-index a #\/) a (path-escape a))))
              (href (cond (out? address) (else (let (root? (and (string-prefix? "/" escaped) (links-file? l))) (url-join (place l (if picture? "media" "src") root?) (cond (root? (without-slashes escaped)) ((scheme? escaped) (string-append "./" escaped)) (else escaped))))))))
         (element "a" [(cons "href" href)]
           (if picture? [(element "img" [(cons "src" href) (cons "title" (cond ((not (string=? title "")) title) ((not (string=? alt "")) alt) (else (last (string-split (string-append "/" shown) #\/))))) (cons "alt" alt)] [])] [(XMLText shown)]))))))
@@ -365,6 +366,11 @@
      (parameterize ((ids (make-hash-table-string)) (current-names names))
        (html (sanitize-nodes (gather (cut finish <> l #f #f) (parse-html (org->html text code: org-code link: (org-link l))))))))))
 
+;; the same for HTML that another program made of a file ([markup.…])
+(def (html-text->html text l names dress?)
+  (parameterize ((ids (make-hash-table-string)) (current-names names))
+    (let (nodes (parse-html text)) (html (sanitize-nodes (if dress? (gather (cut finish <> l #f #f) nodes) nodes))))))
+
 ;; where in the text each box to tick is, for the page's script to change it: "[ ]" counted from the text's start, in
 ;; bytes. None when the text has more or fewer of them than the page.
 (def box "<input type=\"checkbox\" disabled=\"\"")
@@ -431,7 +437,7 @@
                     (let (hash (and hash (let (s (substring hash 1 (string-length hash))) (if (and (> (string-length s) 15) (string-prefix? "diff-" s)) (substring s 0 15) s))))
                       (code-link #f (string-append (placed (string-append (list-ref parts at) "/" (list-ref parts (+ at 1))) (short-id id)) (or file "") (if hash (string-append " (" hash ")") "")))))))))
      (else #f))))
-(def (without-escapes s) (with-catch false (lambda () (let (s (uri-decode (string-subst s "+" " "))) (and (not (string-index s #\nul)) s)))))
+(def (without-escapes s) (with-catch false (lambda () (let (s (uri-decode (text-subst s "+" " "))) (and (not (string-index s #\nul)) s)))))
 (def url-pattern (cons 'url "(https?://[^\\s\"'<>`]*[^\\s\"'<>`.,;:!?)\\]])"))
 (def (with-references s names (patterns link-patterns))
   (if (or (not names) (> (string-length s) 100000)) (with-emoji s)
@@ -453,7 +459,7 @@
                #f patterns))
       (let (f (and (< from (string-length s)) (first-of from)))
         (if (not f) (append-reverse* out (with-emoji (substring s from (string-length s))))
-          (let* ((before (substring s from (car f))) (word (and (equal? (attribute (caddr f) "class") "ref-issue") (rx-positions "(?:^|\\s|\\()(?i:(close[sd]?|fix(?:e[sd])?|resolve[sd]?|reopen(?:s|ed)?)):? $" before)))
+          (let* ((before (substring s from (car f))) (word (and (equal? (attribute (caddr f) "class") "ref-issue") (rx-positions (force either-word) before)))
                  (nodes (if word (append (with-emoji (substring before 0 (caadr word))) [(element "span" [["class" . "issue-keyword"]] [(XMLText (substring before (caadr word) (cdadr word)))])] (with-emoji (substring before (cdadr word) (string-length before)))) (with-emoji before))))
             (next (cadr f) (cons (caddr f) (append-reverse* nodes out)) sub found)))))))
 
@@ -472,11 +478,18 @@
   (let loop ((at 0) (out []) (sub (rx-text s)))
     (let (m (and (<= at (string-length s)) (rx-positions pattern sub at)))
       (if (not m) (reverse out) (loop (cdadr m) (cons (take (caadr m) (cdadr m)) out) sub)))))
+(def (keywords name default) (filter (lambda (w) (andmap char-alphabetic? (string->list w))) (map string-downcase (words-setting (string-append "repository.pull-request." name) default))))
+(def close-words (delay (keywords "CLOSE_KEYWORDS" "close,closes,closed,fix,fixes,fixed,resolve,resolves,resolved")))
+(def reopen-words (delay (keywords "REOPEN_KEYWORDS" "reopen,reopens,reopened")))
+(def (word-pattern before words) (if (null? words) "$x" (string-append before "(?i:(" (joined words "|") ")):? $"))) ; none: matches nothing
+(def closing-word (delay (word-pattern "(?:\\s|^|\\(|\\[)" (force close-words))))
+(def reopening-word (delay (word-pattern "(?:\\s|^|\\(|\\[)" (force reopen-words))))
+(def either-word (delay (word-pattern "(?:^|\\s|\\()" (append (force close-words) (force reopen-words)))))
 ;; => ("owner/name" or #f, number, 0 | 1 when it closes that one | 2 when it reopens it), of issues that may not exist
 (def (references-in s)
   (let* ((s (words-of s)) (one (lambda (a b) (let* ((word (substring s a b)) (i (or (string-index word #\#) (string-index word #\!))) (before (substring s 0 a)))
                                                [(and (> i 0) (substring word 0 i)) (string->number (substring word (+ i 1) (string-length word)))
-                                                (cond ((rx-find "(?:\\s|^|\\(|\\[)(?i:close[sd]?|fix(?:e[sd])?|resolve[sd]?):? $" before) 1) ((rx-find "(?:\\s|^|\\(|\\[)(?i:reopen(?:s|ed)?):? $" before) 2) (else 0))]))))
+                                                (cond ((rx-find (force closing-word) before) 1) ((rx-find (force reopening-word) before) 2) (else 0))]))))
     (append (each-match (cdr (assq 'issue link-patterns)) s one) (each-match (cdr (assq 'other link-patterns)) s one))))
 (def (mentions-in s) (let (s (words-of s)) (each-match (cdr (assq 'user link-patterns)) s (lambda (a b) (substring s (+ a 1) b)))))
 

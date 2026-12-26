@@ -3,7 +3,7 @@
 ;;; (routers/web/repo/{branch,blame,search,find,treelist,activity,contributors,code_frequency,recent_commits}.go, feed/, badges/).
 (import :std/io :std/net/http/server :std/net/uri :std/string/misc "../text/patterns"
         (only-in "diff" make-budget) "colours" "../template/value" "settings" "locale" "helpers" "db" "git" "model" (only-in "signatures" verification-of-row) "protection" "web" "page" "repo" "odd" "issues" "issue-write" "graph" "code-write"
-        (only-in "commits" define-commits-page! named? first-of number-of) (only-in "pulls" user-email) (only-in "merges" with-details move-branch! delete-branch!)
+        (only-in "commits" define-commits-page! named? first-of number-of) (only-in "pulls" user-email) (only-in "merges" with-details move-branch! delete-branch! note-form)
         (only-in "issue-forms" define-form! json-answer go-to whole yes? longer?) (only-in "api" days-to) (only-in "releases" tag-for! release-of-tag) (only-in "release-pages" feed-answer) (only-in "people-pages" feed-item feeds?))
 (export #t)
 
@@ -55,6 +55,8 @@
         (page rq 200 "repo/branch/list"))))))
 
 (def (writes-code? repo mode) (and (can? mode repo 1 2) (not (on? (hash-ref repo 'is_archived))) (not (on? (hash-ref repo 'is_empty)))))
+(define-form! "commit"
+  (lambda (rq u repo o mode directory rest form) (if (null? rest) (not-found rq) (note-form rq u repo mode directory (car rest) (cdr rest) form (string-append (repo-link repo) "/commit/")))))
 (define-form! "branches"
   (lambda (rq u repo o mode directory rest form)
     (let* ((given (lambda (name) (let (s (form-value form name)) (if (string=? s "") (query rq name) s)))) (link (repo-link repo)) (name (given "name")) (back (lambda (kind key name) (flash! rq kind (tr key name)) (go-to (string-append link "/branches?page=" (query-escape (given "page")))))))
@@ -372,8 +374,8 @@
 ;;; Badges: only where to find the picture, which another server draws
 
 (def (badge rq label text color)
-  (let* ((e (lambda (s) (path-escape (string-subst s "-" "--")))) (url (rx-replace* "\\{\\{\\s*\\.(label|text|color)\\s*\\}\\}" (setting "badges.GENERATOR_URL_TEMPLATE" "https://img.shields.io/badge/{{.label}}-{{.text}}-{{.color}}") "\x1;\\1\x1;"))
-         (url (string-subst (string-subst (string-subst url "\x1;label\x1;" (e label)) "\x1;text\x1;" (e text)) "\x1;color\x1;" (path-escape color))) (more (list-sort (lambda (a b) (string<? (car a) (car b))) (filter (lambda (p) (not (member (car p) '("branch" "event")))) (rq-query rq)))))
+  (let* ((e (lambda (s) (path-escape (text-subst s "-" "--")))) (url (rx-replace* "\\{\\{\\s*\\.(label|text|color)\\s*\\}\\}" (setting "badges.GENERATOR_URL_TEMPLATE" "https://img.shields.io/badge/{{.label}}-{{.text}}-{{.color}}") "\x1;\\1\x1;"))
+         (url (text-subst (text-subst (text-subst url "\x1;label\x1;" (e label)) "\x1;text\x1;" (e text)) "\x1;color\x1;" (path-escape color))) (more (list-sort (lambda (a b) (string<? (car a) (car b))) (filter (lambda (p) (not (member (car p) '("branch" "event")))) (rq-query rq)))))
     (redirect (if (null? more) url (string-append url "?" (joined (map (lambda (p) (string-append (query-escape (car p)) "=" (query-escape (or (cdr p) "")))) more) "&"))))))
 (def run-states '#(("unknown" . "lightgrey") ("success" . "brightgreen") ("failure" . "crimson") ("cancelled" . "orange") ("skipped" . "blue") ("waiting" . "lightgrey") ("running" . "gold") ("blocked" . "yellow")))
 (def (workflow-badge rq repo file)

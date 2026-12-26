@@ -15,7 +15,7 @@ refuse() { echo; printf 'Forgejo: %s\n' "$1" >&2; exit 1; }
 if [ "$what" = key ]; then ask key "$1" "$2"; exit; fi
 [ "$what" = serve ] || exit 1
 answer=$(ask serve "$FORGERBIL_KEY" "$SSH_ORIGINAL_COMMAND") || refuse "Internal Server Error (no specific error)"
-{ read -r kind; read -r second; read -r verb; read -r directory; } <<END
+{ read -r kind; read -r second; read -r verb; read -r directory; read -r own; } <<END
 $answer
 END
 case $kind in
@@ -28,7 +28,7 @@ case $verb in
   upload-pack|upload-archive) exec env -i $(cat "$d/environment") ${GIT_PROTOCOL:+"GIT_PROTOCOL=$GIT_PROTOCOL"} git "$verb" "$directory" ;;
   receive-pack)
     trap '' HUP TERM   # who hangs up has still pushed: that is told below
-    env -i $(cat "$d/environment") "FORGERBIL_PUSH=$second" git $(cat "$d/receive") receive-pack "$directory"; code=$?
+    env -i $(cat "$d/environment") "FORGERBIL_PUSH=$second" git $(cat "$d/receive${own:+-own}") receive-pack "$directory"; code=$?
     ask done "$second" | sed 's/^/remote: /' >&2   # as git marks what a hook says
     exit $code ;;
 esac

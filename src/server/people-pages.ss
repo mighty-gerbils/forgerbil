@@ -136,7 +136,7 @@
 
 (def (without-tags s)                       ; html as plain text, links as their words
   (let (s (rx-replace* "<[^>]*>" s ""))
-    (string-trim (rx-replace* "\\s+" (foldl (lambda (p s) (string-subst s (car p) (cdr p))) s '(("&lt;" . "<") ("&gt;" . ">") ("&#34;" . "\"") ("&quot;" . "\"") ("&#39;" . "'") ("&amp;" . "&"))) " "))))
+    (string-trim (rx-replace* "\\s+" (foldl (lambda (p s) (text-subst s (car p) (cdr p))) s '(("&lt;" . "<") ("&gt;" . ">") ("&#34;" . "\"") ("&quot;" . "\"") ("&#39;" . "'") ("&amp;" . "&"))) " "))))
 (def (person-feed rq u atom?)
   (let* ((me (rq-user rq)) (all? (and me (or (admin? me) (same? me u)))) (date (query rq "date")) (day (and (rx-find "^\\d{4}-\\d{2}-\\d{2}$" date) (day-start date))) (about (text (hash-ref u 'description))))
     (let-values (((from given) (apply feed-by u me (string-append (if all? "" " AND action.is_private = 0") (if day " AND action.created_unix >= ? AND action.created_unix <= ?" "")) (if day [day (+ day 86399)] []))))

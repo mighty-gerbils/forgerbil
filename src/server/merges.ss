@@ -3,7 +3,7 @@
 ;;; repository itself, without a checkout, and only then the branch moves: when it moved in between, nothing happened.
 (import "../text/lists" (only-in "projects" project-by-id why-not-into) :std/io :std/net/http/server :std/string/misc "../text/patterns"
         "../template/value" "settings" "locale" "helpers" "db" "events" "git" "model" "protection" "web" "own-key" "will-sign" (only-in "signatures" trust-model) "repo" "markup" "commits" "issues" "issue-view" "issue-write" "issue-forms" (only-in "templates" pull-places) "pulls" "pushes")
-(export who-owns let-in! make-compared merged-tree with-details compare-names compared-base compared-head with-both branches-of merging git-fed identity commit! new-commit! move-branch! delete-branch! merge! unplan! look-at-plans! delete-merged-branch! update! set-target! compared-between pull-between open-pull! compared-same? compared-base-kind compared-head-kind compared-head-repo)
+(export remark-on! note-form who-owns let-in! make-compared merged-tree with-details compare-names compared-base compared-head with-both branches-of merging git-fed identity commit! new-commit! move-branch! delete-branch! merge! unplan! look-at-plans! delete-merged-branch! update! set-target! compared-between pull-between open-pull! compared-same? compared-base-kind compared-head-kind compared-head-repo)
 
 (def merging (make-mutex 'merging))         ; one at a time
 
@@ -15,6 +15,18 @@
     (let-values (((code _) (run-git directory arguments (lambda ((stdin : Writer)) (let (b (if (string? input) (string->utf8 input) input)) (stdin.write b 0 (u8vector-length b)))) (lambda (r) (set! out (all-of r))) env: env)))
       (and (eqv? code 0) (text-of out)))))
 ;; (name . address) as a commit has them
+;; what somebody writes beside a commit, in refs/notes/commits; message #f: away with it. => did git do it?
+(def (remark-on! u directory commit message)
+  (let (me (cons (hash-ref u 'name) (cdr (identity u))))
+    (with-lock merging
+      (lambda () (and (git-fed directory (cons "notes" (if message ["add" "-f" "-F" "-" commit] ["remove" commit])) (if message (string-append message "\n") "")
+                        [(string-append "GIT_AUTHOR_NAME=" (car me)) (string-append "GIT_AUTHOR_EMAIL=" (cdr me)) (string-append "GIT_COMMITTER_NAME=" (car me)) (string-append "GIT_COMMITTER_EMAIL=" (cdr me))]) #t)))))
+;; the forms of a commit's page: `rest` is what follows the commit's address; back: that address
+(def (note-form rq u repo mode directory sha rest form back)
+  (let (commit (and (can? mode repo 1 2) (rx-find "^[a-f0-9]{4,64}$" sha) (member rest '(("notes") ("notes" "remove"))) (commit-id directory sha)))
+    (cond ((not (and commit (read-commit directory commit))) (not-found rq))
+          ((remark-on! u directory commit (and (null? (cdr rest)) (form-value form "notes"))) (redirect (string-append back sha)))
+          (else (plain 500 "git could not change this note.\n")))))
 (def (identity u) (let (m (rx-find "^(.*) <([^<>]*)>$" (signature u))) (cons (cadr m) (caddr m))))
 (def (commit! directory tree parents message author committer) ; => the new commit's id
   (let (at (string-append (number->string (now)) " +0000")) (new-commit! directory tree parents (or (git-fed directory ["stripspace"] message []) message) author committer at at)))

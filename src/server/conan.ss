@@ -63,7 +63,7 @@
 
 (def (read-conanfile s)                     ; as Forgejo looks for them: lines like  license = "MIT"
   (let* ((l (string-split s #\newline)) (find-in (lambda (pattern) (let loop ((l l)) (cond ((null? l) "") ((rx-find pattern (car l)) => cadr) (else (loop (cdr l))))))) (said (lambda (name) (find-in (string-append "^\\s*(?i:" name ")\\s*=\\s*['\"(](.+)['\")]")))))
-    (without-empty "author" (said "author") "license" (string-subst (string-subst (said "license") "'" "") "\"" "") "project_url" (web-link (said "homepage")) "repository_url" (web-link (said "url")) "description" (said "description")
+    (without-empty "author" (said "author") "license" (text-subst (text-subst (said "license") "'" "") "\"" "") "project_url" (web-link (said "homepage")) "repository_url" (web-link (said "url")) "description" (said "description")
       "keywords" (let (s (find-in "^\\s*(?i:topics)\\s*=\\s*\\((.+)\\)")) (map (lambda (m) (substring s (car (cadr m)) (cdr (cadr m)))) (rx-all "\\s*['\"](.+?)['\"]\\s*,?" s))))))
 (def (read-conaninfo s)
   (let ((parts (make-hash-table)) (name #f))
@@ -81,7 +81,7 @@
   (let* ((r (recipe-in x)) (recipe-file? (recipe? x)) (_ (may-write! at)) (_ (unless (member file (if recipe-file? recipe-files package-files)) (loses! 400 ""))))
     (with-upload at
       (lambda (t)
-        (let* ((first (lambda () (let (b (with-first (taken-path t) 1048576)) (string-subst (name-text b) "\x0;" "")))) (about (and (string=? file "conanfile.py") (go-json (read-conanfile (first))))) (info (and (string=? file "conaninfo.txt") (go-json (read-conaninfo (first))))))
+        (let* ((first (lambda () (let (b (with-first (taken-path t) 1048576)) (text-subst (name-text b) "\x0;" "")))) (about (and (string=? file "conanfile.py") (go-json (read-conanfile (first))))) (info (and (string=? file "conaninfo.txt") (go-json (read-conaninfo (first))))))
           (let-values (((v _) (keep-package! at (recipe-name r) (recipe-version r) t file lead?: (and about #t) again?: #t over?: #t metadata: (or about "null") key: (key-of x)
                                 file-properties: (append [(cons "conan.recipe.user" (recipe-user r)) (cons "conan.recipe.channel" (recipe-channel r)) (cons "conan.recipe.revision" (or-first (recipe-revision r)))]
                                                    (if recipe-file? [] [(cons "conan.package.reference" (built-reference x)) (cons "conan.package.revision" (or-first (built-revision x)))]) (if info [(cons "conan.package.info" info)] [])))))
@@ -106,7 +106,7 @@
 ;;; Looking for something
 
 (def (search-recipes at q)
-  (let* ((parts (split-words q)) (part (lambda (i) (let (s (if (> (length parts) i) (list-ref parts i) "")) (if (string=? s "*") "" s)))) (like (lambda (s) (string-subst (string-subst (string-subst (string-subst s "\\" "\\\\") "%" "\\%") "_" "\\_") "*" "%")))
+  (let* ((parts (split-words q)) (part (lambda (i) (let (s (if (> (length parts) i) (list-ref parts i) "")) (if (string=? s "*") "" s)))) (like (lambda (s) (text-subst (text-subst (text-subst (text-subst s "\\" "\\\\") "%" "\\%") "_" "\\_") "*" "%")))
          (condition (lambda (column s) (if (string=? s "") ["" ] [(string-append " AND " column " LIKE ? ESCAPE '\\'") (like (string-downcase s))])))
          (property (lambda (name s) (if (string=? s "") [""] [" AND package_file.id IN (SELECT ref_id FROM package_property WHERE ref_type = 1 AND name = ? AND value LIKE ? ESCAPE '\\')" name (like s)])))
          (all [(condition "package.lower_name" (part 0)) (condition "package_version.lower_version" (part 1)) (property "conan.recipe.user" (part 2)) (property "conan.recipe.channel" (part 3))]) (found (make-hash-table)))
@@ -114,7 +114,7 @@
               (apply rows (string-append "SELECT package.name, package_version.version, package_file.composite_key FROM package_file JOIN package_version ON package_version.id = package_file.version_id JOIN package ON package.id = package_version.package_id WHERE package_file.is_lead = 1 AND package.type = 'conan' AND package.owner_id = ? AND package_version.is_internal = 0" (string-concatenate (map car all)) " ORDER BY package_file.id")
                 (id-of (place-owner at)) (append-all (map cdr all))))
     (conan-json (vector "results" (list-sort string<? (hash-keys found))))))
-(def (split-words q) (string-split (string-subst (string-trim q) "@" "/") #\/))
+(def (split-words q) (string-split (text-subst (string-trim q) "@" "/") #\/))
 (def (search-packages at r all?)            ; what was built, each by its newest revision
   (let* ((revisions (recipe-revisions at r)) (_ (when (null? revisions) (if (and (not all?) (string=? (recipe-revision r) "")) (no-recipe) (loses! 404 "")))) (l (cond (all? (map car revisions)) ((string=? (recipe-revision r) "") [(caar revisions)]) (else [(recipe-revision r)]))) (out (make-hash-table)))
     (for-each

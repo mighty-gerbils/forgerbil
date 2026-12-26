@@ -2,7 +2,7 @@
 ;;; preferences (models/asymkey, models/auth/access_token.go, services/user). Callers know who asks and hold the transaction.
 ;;; What can't be done is raised as a `refusal`; its words are HTML, ready to be shown.
 (import "../text/lists" :std/error :std/io :std/os/process :std/string/misc "../text/patterns" :std/encoding/hex :std/encoding/base64 (only-in :std/net/uri uri-encode uri-decode) (only-in :std/crypto/random random-bytes) (only-in :std/crypto/digest sha256 sha1)
-        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "password" "reports" "outside" "mail" (only-in "web" good-key log-line cookie set-cookie! new-session! session-cookie) (only-in "orgs" draw-picture! refusal refusal? refusal-words make-refusal) (only-in "issue-write" insert! id-of))
+        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "password" "reports" "outside" "mail" (only-in "web" good-key new-algorithm log-line cookie set-cookie! new-session! session-cookie) (only-in "orgs" draw-picture! refusal refusal? refusal-words make-refusal) (only-in "issue-write" insert! id-of))
 (export #t)
 
 (def (words key . args) (safe-text (apply tr key args)))
@@ -152,14 +152,10 @@
   (let* ((hash (string-upcase (hex-encode (sha1 (string->utf8 s))))) (rest (substring hash 5 40)) (a (ask-outside (string-append pwned (substring hash 0 5)) headers: '(("User-Agent" . "Forgerbil") ("Add-Padding" . "true")))))
     (unless (eqv? (car a) 200) (error "not an answer to go by" (car a)))
     (ormap (lambda (line) (let (m (rx-find "^([0-9A-Fa-f]{35}):([0-9]+)\\s*$" line)) (and m (string=? (string-upcase (cadr m)) rest) (not (zero? (string->number (caddr m))))))) (string-split (cdr a) #\newline))))
-;; the algorithm of app.ini when it is a pbkdf2, else Forgejo's usual one: it is kept with each password, so Forgejo reads it either way
-(def (new-algorithm)
-  (let (s (setting "security.PASSWORD_HASH_ALGO" "pbkdf2_hi"))
-    (cond ((member s '("pbkdf2" "pbkdf2_v2")) "pbkdf2$50000$50") ((and (rx-find "^pbkdf2\\$[0-9]{5,8}\\$[0-9]{2,3}$" s) (>= (string->number (cadr (string-split s #\$))) 50000)) s) (else "pbkdf2$320000$50"))))
-(def (set-password! u s)                    ; "remember me" ends everywhere
-  (let* ((salt (hex-encode (random-bytes 16))) (algorithm (new-algorithm)) (hash (password-hash s algorithm salt)))
+(def (set-password! u s)                    ; "remember me" ends everywhere, and so does what the tokens in letters allow (incoming.ss)
+  (let* ((salt (hex-encode (random-bytes 16))) (algorithm (new-algorithm s)) (hash (password-hash s algorithm salt)))
     (run! "DELETE FROM forgejo_auth_token WHERE uid = ?" (id-of u))
-    (run! "UPDATE user SET passwd = ?, passwd_hash_algo = ?, salt = ?, must_change_password = 0, updated_unix = ? WHERE id = ?" hash algorithm salt (current-seconds) (id-of u))))
+    (run! "UPDATE user SET passwd = ?, passwd_hash_algo = ?, salt = ?, must_change_password = 0, rands = ?, updated_unix = ? WHERE id = ?" hash algorithm salt (hex-encode (random-bytes 16)) (current-seconds) (id-of u))))
 
 ;;; E-mail addresses
 
@@ -227,7 +223,7 @@
 (def (manual-confirm?) (and (not (setting-on? "service.REGISTER_EMAIL_CONFIRM" #f)) (setting-on? "service.REGISTER_MANUAL_CONFIRM" #f)))
 ;; => its row. The very first account of a server is its administrator's
 (def (new-user! name email password prefix?: (prefix? #t))
-  (let* ((name (if prefix? (whole-name name) name)) (at (current-seconds)) (salt (hex-encode (random-bytes 16))) (algorithm (new-algorithm)) (on (lambda (key default) (if (setting-on? key default) 1 0))) (first? (not (value "SELECT id FROM user WHERE type = 0 LIMIT 1"))) (active (if (or first? (not (or (mail-confirmed?) (manual-confirm?)))) 1 0)))
+  (let* ((name (if prefix? (whole-name name) name)) (at (current-seconds)) (salt (hex-encode (random-bytes 16))) (algorithm (new-algorithm password)) (on (lambda (key default) (if (setting-on? key default) 1 0))) (first? (not (value "SELECT id FROM user WHERE type = 0 LIMIT 1"))) (active (if (or first? (not (or (mail-confirmed?) (manual-confirm?)))) 1 0)))
     (run! "DELETE FROM user_redirect WHERE lower_name = ?" (string-downcase name))
     (let (id (insert! "user" 'lower_name (string-downcase name) 'name name 'full_name "" 'email email 'keep_email_private (on "service.DEFAULT_KEEP_EMAIL_PRIVATE" #f) 'email_notifications_preference (setting "admin.DEFAULT_EMAIL_NOTIFICATIONS" "enabled") 'passwd (password-hash password algorithm salt) 'passwd_hash_algo algorithm 'must_change_password 0
                        'login_type 0 'login_source 0 'login_name "" 'type 0 'location "" 'website "" 'pronouns "" 'rands (hex-encode (random-bytes 16)) 'salt salt 'language "" 'description "" 'created_unix at 'updated_unix at 'last_login_unix (if first? at 0) 'last_repo_visibility 0 'max_repo_creation -1 'is_active active 'is_admin (if first? 1 0)
@@ -261,8 +257,8 @@
   (run! "DELETE FROM forgejo_auth_token WHERE uid = ?" (id-of u))
   (run! "DELETE FROM email_address WHERE uid = ? AND is_primary = 0 AND lower_email = ?" (id-of u) (string-downcase (hash-ref u 'email))))
 
-;;; "Remember me": the same kind of code in a cookie of its own. It leads to a new session when there is none any more (sessions are gone
-;;; when the server starts anew); it ends with a new password, another main address, or signing out
+;;; "Remember me": the same kind of code in a cookie of its own. It leads to a new session when there is none any more (one
+;;; lasts a day); it ends with a new password, another main address, or signing out
 
 (def (remember-cookie) (setting "security.COOKIE_REMEMBER_NAME" "persistent"))
 (def long-term "long_term_authorization")

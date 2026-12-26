@@ -1,0 +1,23 @@
+;;; check.ss <cases> [out]: gen.go's hashes by the port's own code, some that must not match, and bcrypt's of our own written to `out` for gen.go to try.
+;;; tools/run.sh 'gxi test/passwords/check.ss /scratch/pwtest/cases.json /scratch/pwtest/ours.json'
+(import :std/encoding/json :std/string/misc :forgerbil/src/server/password)
+(def args (command-line)) (def at (let loop ((l args)) (cond ((null? l) []) ((string-suffix? "check.ss" (car l)) (cdr l)) (else (loop (cdr l))))))
+(def failed 0) (def tried 0)
+(def (check what ok) (set! tried (+ tried 1)) (unless ok (set! failed (+ failed 1)) (displayln "FAILED " what)))
+(def (listed l) (if (vector? l) (vector->list l) l))
+(for-each
+  (lambda (c)
+    (let ((p (hash-ref c "password")) (a (hash-ref c "algorithm")) (s (hash-ref c "salt")) (h (hash-ref c "hash")))
+      (check [a s p] (password-matches? p a h s)) (check ["wrong" a] (not (password-matches? (string-append "x" p) a h s))) (check ["empty" a] (not (password-matches? "" a h s)))
+      (check ["none kept" a] (not (password-matches? p a "" s)))
+      (unless (string-prefix? "$" h) (check ["another salt" a] (not (password-matches? p a h "ffffffffffffffffffffffffffffffff"))))))
+  (listed (call-with-input-file (car at) (lambda (p) (string->json (read-line p #f) (JSONReadOptions object-as-hash: #t))))))
+(for-each (lambda (a) (check ["no algorithm" a] (not (password-matches? "x" a "" "0123456789abcdef"))) (check ["nor a hash" a] (not (password-hash "x" a "0123456789abcdef0123456789abcdef"))))
+  '("md5" "$" "argon2$1" "argon2$0$1$1$1" "argon2$2$99999999$8$50" "scrypt$65536$16$2" "scrypt$65535$16$2$50" "bcrypt$31" "bcrypt$x" "pbkdf2$x$50" "pbkdf2$10000" "pbkdf2$10000$50$1" "pbkdf2$-1$50"))
+(check "a NUL" (not (password-hash "a\x0;b" "bcrypt" "0123456789abcdef0123456789abcdef")))
+(for-each (lambda (p) (check p (equal? (known-algorithm (car p)) (cadr p))))
+  '(("pbkdf2" "pbkdf2$50000$50") ("argon2" "argon2$2$65536$8$50") ("bcrypt" "bcrypt$10") ("scrypt" "scrypt$65536$16$2$50") ("" "pbkdf2$320000$50") ("pbkdf2$10000$50" "pbkdf2$320000$50") ("bcrypt$4" "pbkdf2$320000$50") ("nonsense" "pbkdf2$320000$50") ("bcrypt$12" "bcrypt$12")))
+(when (pair? (cdr at))
+  (call-with-output-file (cadr at)
+    (lambda (out) (write-string (json->string (list->vector (map (lambda (p) (let (h (password-hash p "bcrypt" "00112233445566778899aabbccddeeff")) (check ["ours" p] (password-matches? p "bcrypt" h "")) (hash ("password" p) ("hash" h)))) '("x" "reference-Pass1" "Grüße")))) out))))
+(displayln tried " tried, " failed " failed") (exit (if (zero? failed) 0 1))

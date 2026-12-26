@@ -1,11 +1,12 @@
 ;;; main.ss: Forgerbil's server. FORGERBIL_LISTEN (inet4:127.0.0.1:3018), FORGERBIL_CONFIG (Forgejo's app.ini), FORGERBIL_ASSETS.
 (import (prefix-in "action-told" told/) (prefix-in "api-actions" acts/) (only-in "runner-api" runner-call artifacts-call artifact-service-call oidc-call) (prefix-in "action-pages" acts-pages/) (prefix-in "action-settings" acts-set/) (only-in "registry" registry-call) (only-in "container" images-call) "npm" "registries" "cargo" "more-registries" "nuget" "signed-registries" "conan" (only-in "package-pages" owner-packages owner-packages-form) "api-packages" (only-in "project-pages" owner-projects owner-projects-form) (only-in "lfs-pages" lfs-call) :std/error :std/interface :std/io :std/log :std/net/http/server :std/net/uri :std/string/misc "../text/patterns" :std/time/timeout
-        (only-in "provider-pages" linking-names linking-page to-service from-service) (only-in "oauth" start-oauth!) (only-in "oauth-pages" oauth-page oauth-call well-known) "../template/value" (only-in "colours" put-data-folders!) "settings" "locale" "helpers" "db" "upgrade" (only-in "quota" over-quota?) "api-quota" "model" "web" "repo" "commits" "issues" "issue-view" "pulls" "issue-forms" "issue-sets" "pushes" "merges" (only-in "agit" receive-answer) (only-in "code-owners" owners-in) "reviews" "activity" (only-in "api" api api-for-page as-caller!) (only-in "ssh" start-ssh! ssh-call) (only-in "protection" start-hooks! push-answer hooks) (only-in "release-pages" archive-page) (only-in "admin-pages" admin-page) (only-in "report-pages" report-page) (only-in "invitations" invitation-page) (only-in "tasks" start-tasks!) (prefix-in "keeping" keeping/) (prefix-in "api-admin" admin/) (prefix-in "api-people" people/) (prefix-in "api-read" read/) (prefix-in "api-write" write/) (prefix-in "api-pulls" pulls/) (prefix-in "api-code" code/) (prefix-in "api-releases" releases/) (prefix-in "api-files" files/) (prefix-in "api-notify" notify/) (prefix-in "api-orgs" orgs/) (prefix-in "api-keys" keys/) (prefix-in "api-protection" rules/) (prefix-in "api-repo-settings" set/) (prefix-in "api-wiki" wikis/) (prefix-in "api-pictures" pictures/) (prefix-in "api-hooks" hooks/) (prefix-in "api-git" git/) (prefix-in "editor-pages" editor/) (prefix-in "api-issue-work" work/) (prefix-in "code-pages" more/) (only-in "accounts" session-again! service-remembered) (only-in "hook-sender" start-sending!) (only-in "protection-pages" save-rule!) (only-in "repo-settings" candidates) "create-pages" (only-in "org-pages" org-page create-org-page) (only-in "own-pages" overview-page org-overview notifications-page notifications-form) (only-in "letters" start-letters!) (only-in "people-pages" name-page name-form explore-page avatar-by-name avatar-by-hash whole-sitemap) (only-in "migrate-pages" migrate-page task-status) (only-in "mirrors" start-mirrors!) "api-mirrors" (only-in "api-repos" taken) (only-in "settings-pages" settings-page) (only-in "releases" attachment-page) (only-in "mail" start-mail!) (only-in "captcha" captcha-page) "signing")
+        "unserved" "fresh" "commands" "edges" (only-in "incoming" start-incoming!) (only-in "identicon" identicon) (only-in "proxied" proxied!) "small-pages" (only-in "issue-extras" issue-feed) (only-in "cards" card-of-repo) (only-in "integration-pages" seen-name) (only-in "provider-pages" linking-names linking-page to-service from-service) (only-in "oauth" start-oauth!) (only-in "oauth-pages" oauth-page oauth-call well-known) "../template/value" (only-in "colours" put-data-folders!) "settings" "locale" "helpers" "db" "upgrade" (only-in "quota" over-quota?) "api-quota" "model" "web" "repo" "commits" "issues" "issue-view" "pulls" "issue-forms" "issue-sets" "pushes" "merges" (only-in "agit" receive-answer) (only-in "code-owners" owners-in) "reviews" "activity" (only-in "api" api api-for-page as-caller!) (only-in "ssh" start-ssh! ssh-call) (only-in "protection" start-hooks! push-answer pushing-told hooks) (only-in "release-pages" archive-page) (only-in "admin-pages" admin-page) (only-in "report-pages" report-page) (only-in "invitations" invitation-page) (only-in "tasks" start-tasks!) (prefix-in "keeping" keeping/) (prefix-in "api-admin" admin/) (prefix-in "api-people" people/) (prefix-in "api-read" read/) (prefix-in "api-write" write/) (prefix-in "api-pulls" pulls/) (prefix-in "api-code" code/) (prefix-in "api-releases" releases/) (prefix-in "api-files" files/) (prefix-in "api-notify" notify/) (prefix-in "api-orgs" orgs/) (prefix-in "api-keys" keys/) (prefix-in "api-protection" rules/) (prefix-in "api-repo-settings" set/) (prefix-in "api-wiki" wikis/) (prefix-in "api-pictures" pictures/) (prefix-in "api-hooks" hooks/) (prefix-in "flags" flags/) (prefix-in "api-git" git/) (prefix-in "editor-pages" editor/) (prefix-in "api-issue-work" work/) (prefix-in "code-pages" more/) (only-in "accounts" session-again! service-remembered) (only-in "hook-sender" start-sending!) (only-in "protection-pages" save-rule!) (only-in "repo-settings" candidates) "create-pages" (only-in "org-pages" org-page create-org-page) (only-in "own-pages" overview-page org-overview notifications-page notifications-form) (only-in "letters" start-letters!) (only-in "people-pages" name-page name-form explore-page avatar-by-name avatar-by-hash whole-sitemap) (only-in "migrate-pages" migrate-page task-status) (only-in "mirrors" start-mirrors!) "api-mirrors" (only-in "api-repos" taken) (only-in "settings-pages" settings-page) (only-in "releases" attachment-page) (only-in "mail" start-mail!) (only-in "captcha" captcha-page) "signing")
 (export main)
 
 (def (home rq)
   (cond
    ((rq-user rq) (dashboard rq))
+   ((landing-page) => redirect)
    (else (put! rq 'PageIsHome #t 'IsRepoIndexerEnabled #f 'OpenGraphDescription (meta-text)) (page rq 200 "home"))))
 (def (meta-text) (setting "ui.meta.DESCRIPTION" "Forgejo is a self-hosted lightweight software forge. Easy to install and low maintenance, it just does the job."))
 ;;; Files
@@ -14,7 +15,7 @@
 (def (regular? path) (and (file-exists? path) (eq? (file-type path) 'regular)))
 (def (safe-names? names) (andmap (lambda (n) (and (not (member n '("" "." ".."))) (not (string-index n #\nul)) (not (string-index n #\/)))) names))
 (def (asset rq names)
-  (let (path (string-append (assets) "/public/assets/" (joined names "/")))
+  (let (path (or (own-public (cons "assets" names)) (string-append (assets) "/public/assets/" (joined names "/"))))
     (if (and (safe-names? names) (regular? path))
       (let* ((dot (rx-find "\\.([a-z0-9]+)$" path)) (type (and dot (assoc (cadr dot) types))))
         (make-answer 200 (list (cons "Content-Type" (if type (cdr type) "application/octet-stream")) '("Cache-Control" . "private, max-age=21600") '("X-Content-Type-Options" . "nosniff")) (read-file-bytes path)))
@@ -24,7 +25,9 @@
     (if (and (rx-find "^[0-9a-f-]+$" name) (regular? path))
       (let* ((b (read-file-bytes path)) (n (u8vector-length b)) (type (cond ((and (> n 3) (= (u8vector-ref b 0) 137)) "image/png") ((and (> n 3) (= (u8vector-ref b 0) 255)) "image/jpeg") ((and (> n 3) (= (u8vector-ref b 0) 71)) "image/gif") ((and (> n 3) (= (u8vector-ref b 0) 82)) "image/webp") (else "application/octet-stream"))))
         (make-answer 200 (list (cons "Content-Type" type) '("Cache-Control" . "private, max-age=21600") '("X-Content-Type-Options" . "nosniff")) b))
-      (not-found rq))))
+      (if (and (string=? kind "repo-avatars") (rx-find "^[1-9][0-9]{0,17}$" name) (string=? (setting "picture.REPOSITORY_AVATAR_FALLBACK" "none") "random")) ; whether there is such a repository or not
+        (make-answer 200 '(("Content-Type" . "image/png") ("Cache-Control" . "private, max-age=21600") ("X-Content-Type-Options" . "nosniff")) (identicon name 290))
+        (not-found rq)))))
 
 ;;; Where a request goes
 
@@ -40,7 +43,8 @@
     (match names
       ([owner repo . rest] (when (and (pair? rest) (or (string=? (car rest) "archive") (and (member (rq-method rq) '("GET" "HEAD")) (loads-files? rest)))) (as-caller! rq owner repo)))
       (else #!void))
-    (if (walled? rq names) (sign-in-first rq) (route-in rq))))
+    (cond ((small-page rq names)) ((go-get rq names)) ((and (equal? names '("user" "events")) (equal? (rq-method rq) "GET")) (events-page rq))
+          ((walled? rq names) (sign-in-first rq)) (else (route-in rq)))))
 (def (route-in rq)
   (let ((names (rq-path rq)) (get? (member (rq-method rq) '("GET" "HEAD"))) (post? (equal? (rq-method rq) "POST")))
     (match names
@@ -89,6 +93,7 @@
       ([owner (? (lambda (n) (or (string-suffix? ".rss" n) (string-suffix? ".atom" n))) name)]
        (let* ((atom? (string-suffix? ".atom" name)) (name (substring name 0 (- (string-length name) (if atom? 5 4))))) (if get? (more/repo-feed rq owner name atom?) (not-found rq))))
       ([owner "-" "packages" . rest] (let (rest (if (and (pair? rest) (equal? (last rest) "")) (take-off-last rest) rest)) (cond (get? (owner-packages rq owner rest)) (post? (owner-packages-form rq owner rest)) (else (not-found rq)))))
+      ([owner "-" "code"] (if (and get? (user-by-name owner)) (redirect (string-append "/" (path-escape owner))) (not-found rq))) ; there is no index of code
       ([owner "-" "projects" . rest] (cond (get? (owner-projects rq owner (if (and (pair? rest) (equal? (last rest) "")) (take-off-last rest) rest))) ((member (rq-method rq) '("POST" "PUT" "DELETE")) (owner-projects-form rq owner rest)) (else (not-found rq))))
       ([owner repo . rest] (if get? (settings-or-page rq owner repo (if (and (pair? rest) (equal? (last rest) "")) (take-off-last rest) rest)) (if (or post? (equal? (rq-method rq) "DELETE") (and (equal? (rq-method rq) "PUT") (pair? rest) (string=? (car rest) "projects"))) (repo-form rq owner repo rest) (not-found rq))))
       (else (not-found rq)))))
@@ -117,10 +122,13 @@
     (let* ((a (with-catch
              (lambda (e) (cond ((answer? e) e) ((over-quota? e) (if (string-contains (or (header rq "Accept") "") "text/html") (begin (put! rq 'Title "Quota Exceeded") (page rq 413 "status/413")) (plain 413 "Quota exceeded.\n"))) (else (log-line "error: " req.method " " req.url.path ": " (call-with-output-string (cut display-exception e <>))) (plain 500 "Internal server error\n"))))
              (lambda ()
+              (or (cors! rq) (and (equal? (rq-method rq) "OPTIONS") (plain 405 ""))
                (match (rq-path rq)
                  (["api" "internal" "ssh" what] (ssh-call rq what)) ; tools/forgerbil-ssh, with its secret
                  (["api" "internal" "push"] (if (equal? (rq-method rq) "POST") (plain 200 (string-append (push-answer (let (b (read-body rq 16777216)) (with-catch (lambda (_) "") (lambda () (utf8->string b))))) "\n")) (not-found rq))) ; tools/hooks/pre-receive
+                 (["api" "internal" "pushing"] (if (equal? (rq-method rq) "POST") (plain 200 (pushing-told (let (b (read-body rq 1024)) (with-catch (lambda (_) "") (lambda () (utf8->string b)))))) (not-found rq))) ; tools/hooks/own
                  (["api" "internal" "receive"] (if (equal? (rq-method rq) "POST") (plain 200 (receive-answer (read-body rq 16777216))) (not-found rq))) ; tools/hooks/proc-receive
+                 (["api" "v1" "swagger"] (redirect "/api/swagger"))
                  (["api" "v1" . names] (api rq names))   ; no session: a page of another site can't use someone's
                  ((? (lambda (names) (not (and (no-nul-in? names) (no-nul-in? (rq-query rq)))))) (plain 404 "Not found.\n"))
                  (["login" "oauth" (? (cut member <> '("access_token" "introspect" "keys" "userinfo")) what)] (oauth-call rq what))   ; programs, never by a cookie
@@ -129,13 +137,13 @@
                  (["api" "actions" (? (cut member <> '("runner.v1.RunnerService" "ping.v1.PingService")) service) . more] (runner-call rq (cons service more))) ; runners and their jobs, never by a cookie
                  (["api" "actions" . more] (oidc-call rq more)) (["api" "actions_pipeline" . more] (artifacts-call rq more)) (["twirp" "github.actions.results.api.v1.ArtifactService" . more] (artifact-service-call rq more))
                  (else
-                  (let (token (cookie rq (session-cookie)))
+                  (let (token (proxied! rq (cookie rq (session-cookie))))
                     (set! (rq-session rq) token)
                     (let*-values (((u why) (session-holder token)) ((again) (and (not u) (not why) (not (for-everybody? (rq-path rq))) (not (from-elsewhere? rq)) (session-again! rq))) ((u why) (if again (begin (set! (rq-session rq) again) (session-holder again)) (values u why))))
                       (set! (rq-user rq) (and (not why) u)) (prepare! rq)
                       (cond ((from-elsewhere? rq) (plain 403 "This request came from another site.\n")) ((and why (not (for-everybody? (rq-path rq)))) (waiting-page rq u why))
                             ((and (not u) (equal? (rq-method rq) "GET") (not (for-everybody? (rq-path rq))) (not (and (pair? (rq-path rq)) (string=? (car (rq-path rq)) "user"))) (service-remembered rq)) (set-cookie! rq "redirect_to" (uri-encode (current-url rq)) #f) (redirect "/user/login"))
-                            (else (route rq)))))))))))
+                            (else (route rq))))))))))))
     (unless (string-prefix? "/api/internal/" req.url.path) (log-line req.method " " req.url.path " " (answer-status a) " " (- (milliseconds) start) "ms"))
     (if (procedure? (answer-body a)) ((answer-body a) req res)
       (begin
@@ -159,23 +167,45 @@
     (when (pair? lacking)
       (unless (setting-on? "database.AUTO_MIGRATION" #t) (stop (string-append "it lacks " (number->string (length lacking)) " changes of the tables, and app.ini says AUTO_MIGRATION = false")))
       (upgrade! lacking file))))
+;; forgerbil [--config app.ini] [command …]: without one it serves (commands.ss has the others)
 (def (main . args)
-  (put-data-folders!)
-  (load-settings! (getenv "FORGERBIL_CONFIG" "/etc/gitea/app.ini"))
+  (let loop ((args args) (path (or (getenv "FORGERBIL_CONFIG" #f) (getenv "GITEA_APP_INI" #f) "/etc/gitea/app.ini")))
+    (cond ((and (pair? args) (pair? (cdr args)) (member (car args) '("--config" "-config" "-c"))) (loop (cddr args) (cadr args)))
+          ((and (pair? args) (string-prefix? "--config=" (car args))) (loop (cdr args) (substring (car args) 9 (string-length (car args)))))
+          ((member args '(("help") ("--help") ("-h"))) (display command-words))
+          ((member args '(("--version") ("-v"))) (displayln "Forgerbil, as Forgejo " version))
+          ((member args '(() ("web"))) (start path))
+          ((equal? args '("check")) (load-settings! path) (exit (if (all-there? #t) 0 1)))
+          (else (with-catch (lambda (e) (let (words (if (Error? e) (Error-message e) (call-with-output-string (cut display-exception e <>)))) (display (string-append "Command error: " words "\n") (current-error-port)) (force-output (current-error-port)) (exit 1)))
+                  (lambda () (put-data-folders!) (command args path) (force-output) (exit 0)))))))
+(def (command args path)
+  (def (settings!) (if (file-exists? path) (load-settings! path) (error (string-append "there is no " path))) (load-locale!))
+  (if (equal? args '("migrate")) (begin (settings!) (open-the-database! make?: #t) (let (new? (no-tables?)) (lasting-secrets! path new?) (when new? (new-database!)) (check-version! (and (sqlite?) (setting "database.PATH" (string-append (data-path) "/forgejo.db"))))) (log-line "forgerbil: the database is Forgejo 17.0.4's"))
+    (command! args (lambda () (settings!) (open-the-database! tries: 1)))))
+(def (all-there? (say-so? #f))              ; app.ini asks for nothing that would stop this server; what is missing is said
+  (let ((stops (unserved-stops)) (say (lambda (kind l) (for-each (lambda (s) (log-line kind ": app.ini asks for what isn't there: " s)) l))))
+    (say "warning" (unserved-words)) (say "error" stops)
+    (when (and say-so? (null? stops) (null? (unserved-words))) (log-line "forgerbil: all that app.ini asks for is there"))
+    (null? stops)))
+(def (start path)
+  (put-data-folders!) (new-settings! path) (load-settings! path)
+  (unless (all-there?) (exit 1))
   (load-locale!)
-  (let ((kind (string-downcase (setting "database.DB_TYPE" "sqlite3"))) (of (lambda (name default) (setting (string-append "database." name) default))))
-    (cond ((member kind '("sqlite3" "sqlite")) (open-database! (of "PATH" (string-append (data-path) "/forgejo.db"))))
-          ((member kind '("postgres" "postgresql")) (open-postgres! (of "HOST_PRIMARY" (of "HOST" "")) (of "NAME" "gitea") (of "USER" "root") (secret-setting "database.PASSWD") (of "SCHEMA" "") (of "SSL_MODE" "disable")))
-          (else (error "Forgerbil reads SQLite and PostgreSQL; app.ini says DB_TYPE is" kind))))
-  (check-version! (and (member (string-downcase (setting "database.DB_TYPE" "sqlite3")) '("sqlite3" "sqlite")) (setting "database.PATH" (string-append (data-path) "/forgejo.db"))))
+  (unless (setting-on? "security.INSTALL_LOCK" #f) (install! path (getenv "FORGERBIL_LISTEN" "inet4:127.0.0.1:3018") asset) (close-database!) (load-settings! path))
+  (start-edges! (lambda (s) (log-line "warning: " s)))
+  (let (may? (setting-on? "database.AUTO_MIGRATION" #t))
+    (open-the-database! make?: may?)
+    (let (new? (and may? (no-tables?))) (lasting-secrets! path new?) (when new? (new-database!)))) ; first the key, then what it may seal
+  (for-each create-directory* [(data-path) (repositories)])
+  (check-version! (and (sqlite?) (setting "database.PATH" (string-append (data-path) "/forgejo.db"))))
   (let ((address (getenv "FORGERBIL_LISTEN" "inet4:127.0.0.1:3018")) (log (console-log-sink)))
     (using (log : LogSink) (log.set-level! WARN))
     (using (server (new-http-server (ServerConfig listen: [address] log: log max-request-line: 16384 max-headers: 65536
                                                       request-timeout: hour response-timeout: hour idle-timeout: (IOTimeout 60)  ; for a whole request and a whole answer: a big push or clone over a slow line takes long. Who sends slowly on purpose is the proxy's to stop
                                                       mux: (ServerMux (make-one-handler (new-closure-handler handle))))) : Server)
-      (look-again!) (start-sending!)
+      (look-again!) (keep-sessions!) (start-sending!) (start-mail!) (start-letters!) (start-oauth!) (start-incoming!) ; before the first request can want them
       (server.start!)
       (log-line "forgerbil: listening on " address)
       (unless (start-hooks! address) (log-line "error: nobody can push: there is no hook that can be run at " hooks))
-      (start-ssh!) (start-mail!) (start-letters!) (start-oauth!) (start-mirrors!) (start-tasks!)
+      (start-ssh!) (start-mirrors!) (start-tasks!)
       (thread-sleep! +inf.0))))

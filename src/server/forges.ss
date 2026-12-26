@@ -22,7 +22,7 @@
 
 (def (nothing? v) (or (eq? v (void)) (eq? v 'null)))
 (def (at j . keys) (let loop ((j j) (keys keys)) (cond ((nothing? j) #f) ((null? keys) j) ((hash-table? j) (loop (hash-get j (car keys)) (cdr keys))) (else #f))))
-(def (clean s) (if (string-index s #\nul) (string-subst s "\x0;" "") s))
+(def (clean s) (if (string-index s #\nul) (text-subst s "\x0;" "") s))
 (def (word j . keys) (let (v (apply at j keys)) (if (string? v) (clean v) "")))
 (def (cut-at s n) (if (> (string-length s) n) (substring s 0 n) s))
 (def (brief j . keys) (cut-at (apply word j keys) 255)) ; no name in the tables is longer

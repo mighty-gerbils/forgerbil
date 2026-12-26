@@ -1,0 +1,5 @@
+#!/bin/sh
+[ "$1" = 'here?' ] && { echo here; exit 0; }
+[ -d "${GIT_DIR:-.}/hooks/update.d" ] || exit 0
+. "${0%/*}/run"
+run_own "$@"

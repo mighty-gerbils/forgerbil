@@ -9,7 +9,7 @@
 ;;; What they share
 
 (def (read-tar path each) (from-archive (lambda () (tar-find path each))))
-(def (clean s) (if (string-index s #\nul) (string-subst s "\x0;" "") s))
+(def (clean s) (if (string-index s #\nul) (text-subst s "\x0;" "") s))
 (def (file-text b) (clean (name-text b)))
 (def (base-name s) (let (i (string-rindex s #\/)) (if i (substring s (+ i 1) (string-length s)) s)))
 (def (slashes s) (let loop ((i 0) (n 0)) (if (= i (string-length s)) n (loop (+ i 1) (if (char=? (string-ref s i) #\/) (+ n 1) n)))))
@@ -317,7 +317,7 @@
       (["api" "v1" "cookbooks" name "versions" version]
        (cond
         (get?
-         (let* ((v (own-version at name (string-subst version "_" "."))) (m (metadata v)) (base (string-append (chef-base at) "/cookbooks/" (path-escape (name-of v)))) (b (blob-by-id (hash-ref (first-file v) 'blob_id))))
+         (let* ((v (own-version at name (text-subst version "_" "."))) (m (metadata v)) (base (string-append (chef-base at) "/cookbooks/" (path-escape (name-of v)))) (b (blob-by-id (hash-ref (first-file v) 'blob_id))))
            (as-json 200 (vector "version" (hash-ref v 'version) "tarball_file_size" (if b (hash-ref b 'size) 0) "published_at" (made v) "cookbook" base "file" (string-append base "/versions/" (hash-ref v 'version) "/download")
                           "license" (get-text m "license") "dependencies" (or-null (get-map m "dependencies"))))))
         (remove? (may-write! at) (drop-version! at (own-version at name version)) (bare 200))

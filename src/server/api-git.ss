@@ -71,15 +71,12 @@
          (e (entry-at directory notes (string-split path #\/))) (from (string-trim (or (git-text directory "log" "-1" "--format=%H" notes "--" path) ""))))
     (vector "message" (utf8->string (or (git-bytes directory "cat-file" "blob" (entry-id e)) (u8vector))) "commit" (commit-json c (call-repo c) (if (object-id? from) from notes) stat?: #t))))
 (define-repo-api! "git/notes/:" code 1 (lambda (c sha) (ok (note-json c sha))))
-(def (change-note! c sha arguments input)
+(def (change-note! c sha message)
   (code-writer! c)
-  (let* ((directory (directory-of c)) (u (call-user c)) (me (identity u)) (found (commit-named directory (sha-asked sha))))
-    (unless found (missing-as sha))
-    (with-lock merging
-      (lambda () (and (git-fed directory (append ["notes"] arguments [(car found)]) input [(string-append "GIT_AUTHOR_NAME=" (car me)) (string-append "GIT_AUTHOR_EMAIL=" (cdr me)) (string-append "GIT_COMMITTER_NAME=" (car me)) (string-append "GIT_COMMITTER_EMAIL=" (cdr me))]) #t)))))
+  (let* ((directory (directory-of c)) (found (commit-named directory (sha-asked sha)))) (unless found (missing-as sha)) (remark-on! (call-user c) directory (car found) message)))
 (define-repo-change! "POST" "git/notes/:" code 1
-  (lambda (c sha) (let (given (body c '(("message" text)))) (if (change-note! c sha ["add" "-f" "-F" "-"] (string-append (given "message" "") "\n")) (ok (note-json c sha)) (stop 422 "git could not keep this note.")))))
-(define-repo-change! "DELETE" "git/notes/:" code 1 (lambda (c sha) (if (change-note! c sha ["remove"] "") (nothing 204) (missing-as sha))))
+  (lambda (c sha) (let (given (body c '(("message" text)))) (if (change-note! c sha (given "message" "")) (ok (note-json c sha)) (stop 422 "git could not keep this note.")))))
+(define-repo-change! "DELETE" "git/notes/:" code 1 (lambda (c sha) (if (change-note! c sha #f) (nothing 204) (missing-as sha))))
 
 ;;; What other programs say of a commit
 
@@ -213,7 +210,9 @@
                   "openRegistrations" (not (setting-on? "service.DISABLE_REGISTRATION" #f))
                   "usage" (if share? (list->vector (append ["users" (list->vector (append (some "total" (count "SELECT count(*) FROM user WHERE type = 0")) (some "activeHalfyear" (since 182)) (some "activeMonth" (since 30))))] (some "localPosts" (count "SELECT count(*) FROM issue")) (some "localComments" (count "SELECT count(*) FROM comment")))) (vector "users" (vector)))
                   "metadata" (vector))))))
-(def (our-key c) (let (k (own-key)) (make-answer 200 '(("Content-Type" . "text/plain; charset=utf-8") ("Cache-Control" . "max-age=0, private, must-revalidate") ("X-Content-Type-Options" . "nosniff")) (if (and k (eq? (own-format k) 'openpgp)) (string->utf8 (own-public k)) (u8vector)))))
+(def (our-key c)                            ; none: nothing, not even a type, as Forgejo
+  (let* ((k (own-key)) (more '(("Cache-Control" . "max-age=0, private, must-revalidate") ("X-Content-Type-Options" . "nosniff"))))
+    (if (and k (eq? (own-format k) 'openpgp)) (make-answer 200 (cons '("Content-Type" . "text/plain; charset=utf-8") more) (string->utf8 (own-public k))) (make-answer 200 more (u8vector)))))
 (define-api! "GET" "signing-key.gpg" misc our-key)
 (define-api! "GET" "signing-key.ssh" misc (lambda (c) (let (k (own-key)) (if (and k (eq? (own-format k) 'ssh)) (make-answer 200 '(("Content-Type" . "text/plain; charset=utf-8") ("Cache-Control" . "max-age=0, private, must-revalidate") ("X-Content-Type-Options" . "nosniff")) (string->utf8 (own-public k))) (missing)))))
 (define-repo-api! "signing-key.gpg" code #f our-key)

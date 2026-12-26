@@ -1,6 +1,6 @@
 ;;; hook-formats.ss: what has happened, as chat services want to be told (services/webhook/slack.go, discord.go, dingtalk.go, telegram.go,
 ;;; msteams.go, feishu.go, matrix.go, wechatwork.go, packagist.go, general.go). Made of the payload kept in hook_task, when it is sent.
-;;; Not here: sourcehut builds, and sourcehut's.
+;;; Sourcehut's is in sourcehut.ss.
 (import :std/string/misc "../text/patterns" :std/encoding/json (only-in :std/encoding/json JSONReadOptions) "../template/value" "settings" (only-in "helpers" path-escape path-escape-segments) (only-in "db" text) (only-in "sanitize" sanitize))
 (export message-for parsed-payload short-ref)
 
@@ -101,9 +101,9 @@
 
 ;;; Slack
 
-(def (slack-text s) (string-subst (string-subst (string-subst s "&" "&amp;") "<" "&lt;") ">" "&gt;"))
+(def (slack-text s) (text-subst (text-subst (text-subst s "&" "&amp;") "<" "&lt;") ">" "&gt;"))
 (def (slack-link url s) (++ "<" url "|" (slack-text s) ">"))
-(def (slack-name s) (++ "`" (slack-text (string-subst s "`" "'")) "`"))
+(def (slack-name s) (++ "`" (slack-text (text-subst s "`" "'")) "`"))
 (def slack-style (make-style slack-link slack-name #t #t))
 (def (hex n) (number->string n 16))
 (def (ref-link link p) (let ((ref (str p 'ref)) (url (str p 'repository 'html_url))) (link (++ url (if (string-prefix? "refs/tags/" ref) "/src/tag/" "/src/branch/") (path-escape-segments (short-ref ref))) (short-ref ref))))
@@ -240,13 +240,13 @@
     ((wiki) (say (wiki-text plain-style p)))
     ((release) (let-values (((s _) (release-info plain-style p))) (say s))) ((review) (say (++ "# " (review-title p kind " : ") "\r\n\r\n >" (str p 'review 'content)))) ((repository) (say (++ "[" (str p 'repository 'full_name) "] Repository " (if (made? p) "created" "deleted"))))
     ((push) (say (++ "# " (where p) " <font color=\"warning\">    </font>\r\n\r\n"
-                     (commits-text p "\n" (lambda (c) (++ " > [" (id7 c) "](" (str c 'url) ") \r\n ><font color=\"info\">" (string-subst (str c 'message) "\n\n" "\r\n") "</font> \n ><font color=\"warning\">Author: " (str c 'author 'name) "</font>"))))))))
+                     (commits-text p "\n" (lambda (c) (++ " > [" (id7 c) "](" (str c 'url) ") \r\n ><font color=\"info\">" (text-subst (str c 'message) "\n\n" "\r\n") "</font> \n ><font color=\"warning\">Author: " (str c 'author 'name) "</font>"))))))))
 
 ;;; Matrix
 
 (def (matrix meta kind p)
   (def (say s . commits)
-    (list->vector (append ["body" (string-subst (replace-each "<a [^>]*?href=\"([^\">]*?)\">(.*?)</a>" s (lambda (m) (++ "[" (caddr m) "](" (cadr m) ")"))) "<br>" "\n") "msgtype" (case (at meta 'message_type) ((1) "m.notice") ((2) "m.text") (else "")) "format" "org.matrix.custom.html" "formatted_body" s]
+    (list->vector (append ["body" (text-subst (replace-each "<a [^>]*?href=\"([^\">]*?)\">(.*?)</a>" s (lambda (m) (++ "[" (caddr m) "](" (cadr m) ")"))) "<br>" "\n") "msgtype" (case (at meta 'message_type) ((1) "m.notice") ((2) "m.text") (else "")) "format" "org.matrix.custom.html" "formatted_body" s]
                           (if (null? commits) [] ["io.gitea.commits" (map commit-again commits)]))))
   (def by (++ " by " (str p 'sender 'login))) (def full (str p 'repository 'full_name)) (def home (str p 'repository 'html_url))
   (case (group kind)
@@ -257,7 +257,7 @@
     ((package) (say (++ "[" (html-link (str p 'package 'html_url) (str p 'package 'name)) "] Package " (if (string=? (str p 'action) "created") "published" "deleted") " by " (escaped (str p 'sender 'login)))))
     ((wiki) (say (wiki-text telegram-style p)))
     ((review) (say (++ "[" full "] Pull request review " (review-word kind) ": " (html-link (str p 'pull_request 'html_url) (++ "#" (str p 'number) " " (str p 'pull_request 'title))) by))) ((repository) (say (++ "[" (html-link home full) "] Repository " (if (made? p) "created" "deleted") by)))
-    ((push) (apply say (++ "[" full "] " (str p 'pusher 'login) " pushed " (string-subst (new-commits p) " new " " ") " to " (escaped (short-ref (str p 'ref))) ":<br>"
+    ((push) (apply say (++ "[" full "] " (str p 'pusher 'login) " pushed " (text-subst (new-commits p) " new " " ") " to " (escaped (short-ref (str p 'ref))) ":<br>"
                            (commits-text p "<br>" (lambda (c) (++ (html-link (str c 'url) (id7 c)) ": " (str c 'message) " - " (str c 'author 'name))))) (all p 'commits)))))
 (def (commit-again c)
   (let ((person (lambda (k) (vector "name" (str c k 'name) "email" (str c k 'email) "username" (str c k 'username)))) (names (lambda (k) (let (v (at c k)) (or v (void))))))

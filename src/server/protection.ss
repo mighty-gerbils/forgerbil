@@ -5,7 +5,7 @@
 ;;; Stricter than Forgejo: who has lost the right to write is no longer let through by a list; a renamed file counts under both names;
 ;;; a rule that asks for signed commits takes those only whose signatures are right (signatures.ss); a merge or a change by a page passes when this server signs it (will-sign.ss).
 (import :std/string/misc "../text/patterns" :std/text/rx :std/encoding/hex :std/encoding/json (only-in :std/crypto/random random-bytes)
-        "../template/value" "glob" "settings" "helpers" "db" (only-in "quota" room-for?) "git" "model" (only-in "signatures" check-commits verdict-verified) (only-in "diff" empty-tree))
+        "../template/value" "glob" (only-in "git-hooks" own-hooks?) "settings" "helpers" "db" (only-in "quota" room-for?) "git" "model" (only-in "signatures" check-commits verdict-verified) (only-in "diff" empty-tree))
 (export #t)
 
 (def (json-items s right?) (let (v (and s (not (string=? s "")) (with-catch false (lambda () (string->json s))))) (if (list? v) (filter right? v) [])))
@@ -169,6 +169,16 @@
 (def (forgotten-pushes age)                 ; names of those that began so many seconds ago
   (let (now (current-seconds)) (with-lock push-lock (lambda () (filter (lambda (name) (> (- now (push-since (hash-ref under-way name))) age)) (hash-keys under-way))))))
 
+;; what a repository's own hooks are told of a push (modules/repository/env.go), a line each; asked with its name
+(def (pushing-told name)
+  (let* ((p (push-named (string-trim name))) (user (and p (pusher p))))
+    (if (not user) ""
+      (let (repo (push-repo p))
+        (string-concatenate
+         (map (lambda (n) (string-append "GITEA_" (car n) "=" (rx-replace* "[[:cntrl:]]" (cadr n) " ") "\n"))
+              [["REPO_NAME" (hash-ref repo 'name)] ["REPO_USER_NAME" (hash-ref repo 'owner_name)] ["REPO_ID" (number->string (hash-ref repo 'id))] ["REPO_IS_WIKI" (if (wiki? repo) "true" "false")]
+               ["PUSHER_NAME" (hash-ref user 'name)] ["PUSHER_ID" (number->string (hash-ref user 'id))] ["PUSHER_EMAIL" (if (on? (hash-ref user 'keep_email_private)) "" (text (hash-ref user 'email)))] ["ROOT_URL" (app-url)]]))))))
+
 ;; lines: the push's name, the folder git keeps the new objects in until they are let in, "option …" for each of the push's options, then "old new ref" for each. => "ok", or why not
 (def (push-answer lines)
   (let* ((l (string-split lines #\newline)) (p (and (pair? l) (with-lock push-lock (lambda () (hash-ref under-way (car l) #f))))))
@@ -242,6 +252,9 @@
 ;; how git is started for a push: with these arguments before "receive-pack", and these variables
 (def hooks (getenv "FORGERBIL_HOOKS" "/usr/local/lib/forgerbil/hooks"))
 (def push-arguments ["-c" (string-append "core.hooksPath=" hooks) "-c" "receive.advertisePushOptions=true" "-c" "receive.procReceiveRefs=refs/for" "-c" "receive.procReceiveRefs=refs/pull"])
+;; a repository with hooks of its own (git-hooks.ss) gets them run by the scripts in own/, which begin with those above
+(def (with-own arguments) (cons* (car arguments) (string-append "core.hooksPath=" hooks "/own") (cddr arguments)))
+(def (push-arguments-for directory) (if (own-hooks? directory) (with-own push-arguments) push-arguments))
 (def address "")                            ; of this server, for the hook
 (def (server-address) address)
 (def (push-environment name) [(string-append "FORGERBIL_PUSH=" name) (string-append "FORGERBIL_ADDRESS=" address)])
@@ -250,5 +263,5 @@
 (def (pushes-checked?) hooks-work?)
 (def (start-hooks! listen)
   (set! address (string-append "http://" (rx-replace "^0\\.0\\.0\\.0:" (rx-replace "^inet[46]:" listen "") "127.0.0.1:")))
-  (set! hooks-work? (andmap (lambda (name) (with-catch false (lambda () (string=? (string-trim (hook-says name)) "here")))) '("pre-receive" "proc-receive"))))
+  (set! hooks-work? (andmap (lambda (name) (with-catch false (lambda () (string=? (string-trim (hook-says name)) "here")))) '("pre-receive" "proc-receive" "own/pre-receive" "own/update" "own/post-receive" "own/proc-receive"))))
 (def (hook-says name) (let (port (open-process [path: (string-append hooks "/" name) arguments: ["here?"] stderr-redirection: #t])) (let (s (read-line port #f)) (close-port port) (if (string? s) s ""))))

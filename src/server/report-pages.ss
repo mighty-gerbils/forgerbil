@@ -109,7 +109,7 @@
                'Value (cond ((and (exact-integer? v) (string-suffix? "Unix" name)) (as-go-prints v)) ((number? v) (number->string v)) ((string? v) v) ((list? v) (joined (filter string? v) ", ")) (else "")))))
          (vector-ref fields kind))))
 (def (as-go-prints at)                      ; "2026-12-24 23:05:00 +0000 UTC"
-  (let* ((s (rfc3339 at)) (zone (if (string-suffix? "Z" s) "+0000" (string-subst (substring s 19 (string-length s)) ":" "")))) (string-append (substring s 0 10) " " (substring s 11 19) " " zone " " (if (string=? zone "+0000") "UTC" zone))))
+  (let* ((s (rfc3339 at)) (zone (if (string-suffix? "Z" s) "+0000" (text-subst (substring s 19 (string-length s)) ":" "")))) (string-append (substring s 0 10) " " (substring s 11 19) " " zone " " (if (string=? zone "+0000") "UTC" zone))))
 
 ;;; What they do about it: answered with a line for the page's script to show
 

@@ -33,7 +33,7 @@
       ((files) (name (tr-text (let ((adopt? (setting-on? "repository.ALLOW_ADOPTION_OF_UNADOPTED_REPOSITORIES" #f)) (delete? (setting-on? "repository.ALLOW_DELETION_OF_UNADOPTED_REPOSITORIES" #f)))
                                 (cond ((or (admin? u) (and adopt? delete?)) "form.repository_files_already_exist.adopt_or_delete") (adopt? "form.repository_files_already_exist.adopt") (delete? "form.repository_files_already_exist.delete") (else "form.repository_files_already_exist"))))))
       ((reserved) (name (tr-text "repo.form.name_reserved" what))) ((pattern) (name (tr-text "repo.form.name_pattern_not_allowed" what))) ((chars) (name (string-append (tr-text "form.RepoName") (tr-text "form.alpha_dash_dot_error"))))
-      ((hooks) (wrong! rq "Git hooks of a template can't be taken along on this server. Leave them out.")) ((template) (wrong! rq (string-append "The template can't be used: " what ".")))
+      ((template) (wrong! rq (string-append "The template can't be used: " what ".")))
       (else (wrong! rq (string-append "There is no such choice on this server: " what))))))
 
 ;;; A new repository

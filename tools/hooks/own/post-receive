@@ -1,0 +1,6 @@
+#!/bin/sh
+[ "$1" = 'here?' ] && { echo here; exit 0; }
+[ -d "${GIT_DIR:-.}/hooks/post-receive.d" ] || { cat > /dev/null; exit 0; }
+. "${0%/*}/run"
+cat > "$kept"
+run_own

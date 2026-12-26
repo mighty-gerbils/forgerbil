@@ -16,7 +16,7 @@
       (case kind
         ((exists) (stop 409 "The repository with the same name already exists.")) ((forked) (stop 409 "repository is already forked by user")) ((files) (stop 409 "There are files of a repository by this name already. An administrator has to look at them."))
         ((limit) (stop 409 (string-append "user has reached maximum limit of repositories [limit: " (number->string what) "]"))) ((reserved) (stop 422 (string-append "name is reserved [name: " what "]"))) ((pattern) (stop 422 (string-append "name pattern is not allowed [pattern: " what "]")))
-        ((chars) (stop 422 "[Name]: AlphaDashDot")) ((hooks) (stop 501 "Git hooks of a template can't be taken along on this server.")) ((template) (stop 422 (string-append "The template can't be used: " what))) (else (stop 422 (string-append "There is no such choice on this server: " what)))))))
+        ((chars) (stop 422 "[Name]: AlphaDashDot")) ((template) (stop 422 (string-append "The template can't be used: " what))) (else (stop 422 (string-append "There is no such choice on this server: " what)))))))
 
 (def (make-asked! c owner given)
   (let* ((of (lambda (k) (given k ""))) (branch (of "default_branch")) (labels (of "issue_labels")) (readmes (option-names "readme")) (names '(("init" . "auto_init") ("labels" . "issue_labels") ("branch" . "default_branch") ("format" . "object_format_name") ("trust" . "trust_model"))))

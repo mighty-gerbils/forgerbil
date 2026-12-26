@@ -65,17 +65,6 @@
       (cond ((< n 1000000) (string-append (part n 1000) "µs")) ((< n second) (string-append (part n 1000000) "ms"))
             (else (let* ((minutes (quotient n (* 60 second))) (hours (quotient minutes 60)) (rest (string-append (part (remainder n (* 60 second)) second) "s")))
                     (string-append (if (> hours 0) (string-append (number->string hours) "h") "") (if (> minutes 0) (string-append (number->string (remainder minutes 60)) "m") "") rest))))))))
-(def units `(("ns" . 1) ("us" . 1000) ("µs" . 1000) ("ms" . 1000000) ("s" . ,second) ("m" . ,(* 60 second)) ("h" . ,(* 3600 second))))
-(def (parse-duration s)                     ; => nanoseconds, or #f
-  (let* ((minus? (string-prefix? "-" s)) (s (if (or minus? (string-prefix? "+" s)) (substring s 1 (string-length s)) s)))
-    (cond
-     ((string=? s "0") 0) ((or (string=? s "") (> (string-length s) 60)) #f)
-     (else
-      (let loop ((s s) (sum 0))
-        (if (string=? s "") (and (< sum 9223372036854775808) (if minus? (- sum) sum))
-          (let (m (rx-find "^([0-9]*)(?:\\.([0-9]*))?(ns|us|µs|ms|s|m|h)(.*)$" s))
-            (and m (let* ((whole (cadr m)) (after (or (caddr m) "")) (digits (string-append whole after)))
-                     (and (not (string=? digits "")) (loop (list-ref m 4) (+ sum (floor (/ (* (string->number digits) (cdr (assoc (cadddr m) units))) (expt 10 (string-length after))))))))))))))))
 
 ;;; What brings a repository here. status: 0 waiting, 1 at work, 3 failed, 4 done
 

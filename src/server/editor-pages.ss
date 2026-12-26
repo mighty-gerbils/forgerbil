@@ -39,7 +39,7 @@
 (def (editing! rq u repo directory branch id)
   (let-values (((may? said) (commit-rights u repo branch)))
     (put! rq 'CanCommitToBranch said 'CanCreatePullRequest (and (pulls-somewhere repo) #t) 'CommitMails (addresses-of u) 'DefaultCommitMail (user-email u) 'commit_summary "" 'commit_message "" 'commit_choice (if may? "direct" "commit-to-new-branch")
-      'new_branch_name (free-branch-name directory u) 'last_commit (or id "") 'LineWrapExtensions (setting "repository.editor.LINE_WRAP_EXTENSIONS" ".txt,.md,.markdown,.mdown,.mkd,.livemd,") 'PreviewableExtensions previewable)
+      'new_branch_name (free-branch-name directory u) 'last_commit (or id "") 'LineWrapExtensions (setting "repository.editor.LINE_WRAP_EXTENSIONS" ".txt,.md,.markdown,.mdown,.mkd,.livemd,") 'PreviewableExtensions (previewable))
     may?))
 (def (paths! rq names) (put! rq 'TreeNames names 'TreePaths (let loop ((l names) (before "")) (if (null? l) [] (let (p (string-append before (car l))) (cons p (loop (cdr l) (string-append p "/"))))))))
 
@@ -53,7 +53,7 @@
 ;; use: (lambda (message new-branch identity signoff?) …) => (values a commit, what else), or (values #f [why words]); then: (lambda (branch commit more) an answer)
 (def (commit-asked rq u repo directory branch id form default-message again use then)
   (let* ((of (lambda (name) (form-value form name))) (choice (of "commit_choice")) (new? (string=? choice "commit-to-new-branch")) (name (string-trim (of "new_branch_name"))) (to (if new? name branch)) (may? (editing! rq u repo directory branch id)) (mail (whole (of "commit_mail_id")))
-         (address (cond ((eqv? mail -1) (placeholder-address u)) ((eqv? mail 0) #f) (else (value "SELECT email FROM email_address WHERE id = ? AND uid = ? AND is_activated = 1" mail (id-of u))))) (summary (string-trim (of "commit_summary"))) (more (string-trim (string-subst (of "commit_message") "\r" ""))))
+         (address (cond ((eqv? mail -1) (placeholder-address u)) ((eqv? mail 0) #f) (else (value "SELECT email FROM email_address WHERE id = ? AND uid = ? AND is_activated = 1" mail (id-of u))))) (summary (string-trim (of "commit_summary"))) (more (string-trim (text-subst (of "commit_message") "\r" ""))))
     (def (refused words . marks) (apply wrong! rq words marks) (again))
     (put! rq 'PageHasPosted #t 'commit_summary (of "commit_summary") 'commit_message (of "commit_message") 'commit_choice choice 'new_branch_name (of "new_branch_name"))
     (cond
@@ -109,7 +109,7 @@
   (lambda (rq u repo o mode directory rest form)
     (on-branch rq repo o mode directory rest
       (lambda (branch id names)
-        (let* ((path (form-value form "tree_path")) (content (string-subst (form-value form "content") "\r" "")) (again (lambda () (page rq 200 "repo/editor/edit"))) (from (joined names "/")) (last (form-value form "last_commit")) (old (and (not new?) (object-id? last) (pair? names) (commit-id directory last) (entry-at directory last names))))
+        (let* ((path (form-value form "tree_path")) (content (text-subst (form-value form "content") "\r" "")) (again (lambda () (page rq 200 "repo/editor/edit"))) (from (joined names "/")) (last (form-value form "last_commit")) (old (and (not new?) (object-id? last) (pair? names) (commit-id directory last) (entry-at directory last names))))
           (put! rq 'PageIsEdit #t 'IsNewFile new? 'TreePath path 'FileContent (form-value form "content") 'EditorconfigJson (settings-json repo path)) (paths! rq (if (string=? path "") [""] (string-split path #\/)))
           (cond
            ((or (string=? (string-trim path) "") (longer? path 500)) (editing! rq u repo directory branch id) (wrong! rq (string-append (tr-text "form.TreePath") (if (longer? path 500) (tr-text "form.max_size_error" "500") (tr-text "form.require_error"))) 'Err_TreePath) (again))
@@ -131,9 +131,9 @@
           (cond
            ((not e) (not-found rq)) ((not (equal? (entry-type e) "blob")) (plain 422 "This is not a file.\n"))
            (else
-            (let* ((root (commit-tree (read-commit directory id))) (path (joined names "/")) (new (string-trim (or (git-fed directory ["hash-object" "-w" "--stdin"] (string->utf8 (string-subst (form-value form "content") "\r" "")) []) "")))
+            (let* ((root (commit-tree (read-commit directory id))) (path (joined names "/")) (new (string-trim (or (git-fed directory ["hash-object" "-w" "--stdin"] (string->utf8 (text-subst (form-value form "content") "\r" "")) []) "")))
                    (tree (with-index directory (lambda (git) (and (git ["read-tree" root] "") (git ["update-index" "-z" "--index-info"] (string-append (entry-mode e) " " new "\t" path "\x0;")) (string-trim (or (git ["write-tree"] "") ""))))))
-                   (files (if tree (read-diff directory [root tree "--"] 1000) [])))
+                   (files (if tree (read-diff directory [root tree "--"] (most-lines)) [])))
               (if (null? files) (plain 200 (tr-text "repo.editor.no_changes_to_show"))
                 (let* ((lines (lambda (blob) (delay (blob-lines directory (make-entry "100644" "blob" blob 0 (entry-name e)))))) (f (file-object (car files) #f #f (lines (entry-id e)) (lines new) (make-budget 2) #f)))
                   (put! rq 'File f) (html-answer (fragment rq "repo/editor/diff_preview" (rq-data rq)))))))))))))
@@ -169,7 +169,7 @@
 (def (uploads-on?) (setting-on? "repository.upload.ENABLED" #t))
 (def (upload-page! rq repo)
   (let (link (repo-link repo))
-    (put! rq 'PageIsUpload #t 'UploadUrl (string-append link "/upload-file") 'UploadRemoveUrl (string-append link "/upload-remove") 'UploadLinkUrl (string-append link "/upload-file") 'UploadAccepts (string-subst (setting "repository.upload.ALLOWED_TYPES" "") "|" ",")
+    (put! rq 'PageIsUpload #t 'UploadUrl (string-append link "/upload-file") 'UploadRemoveUrl (string-append link "/upload-remove") 'UploadLinkUrl (string-append link "/upload-file") 'UploadAccepts (text-subst (setting "repository.upload.ALLOWED_TYPES" "") "|" ",")
       'UploadMaxFiles (upload-setting "MAX_FILES" "5") 'UploadMaxSize (upload-setting "FILE_MAX_SIZE" "50"))))
 (define-repo-page! "_upload"
   (lambda (rq repo o mode directory refs home rest)
@@ -249,7 +249,7 @@
            ((not id) (not-found rq)) ((moved-on rq repo id form) => (lambda (words) (editing! rq u repo directory branch id) (wrong! rq words) (again)))
            (else
             (commit-asked rq u repo directory branch id form (tr-text "repo.editor.patch") again
-              (lambda (message to who signoff?) (apply-patch! u repo (string-subst (form-value form "content") "\r" "") branch to message who who (seconds-now) (seconds-now) signoff? #f))
+              (lambda (message to who signoff?) (apply-patch! u repo (text-subst (form-value form "content") "\r" "") branch to message who who (seconds-now) (seconds-now) signoff? #f))
               (lambda (new-branch made _) (to-commit-or-pull rq repo branch new-branch (string-append "/commit/" made)))))))))))
 
 ;;; Taking over a commit from elsewhere, or taking one back

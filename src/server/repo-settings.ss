@@ -3,8 +3,8 @@
 ;;; (routers/web/repo/setting, routers/web/repo/repo.go, topic.go, view.go). Who may is decided here, what happens is in repo-changes.ss.
 ;;; Not here yet, so left out of the pages or said so: Actions, pictures, federation.
 (import "../text/lists" (only-in "action-settings" settings-of-actions make-actions-place) (only-in "lfs" lfs-on?) (only-in "lfs-pages" lfs-page lfs-form) (only-in "mirrors" convert-mirror!) :std/net/http/server :std/string/misc "../text/patterns"
-        "pictures" (only-in "own-key" own-key) "../template/value" "settings" "locale" "helpers" "db" "events" "model" "web" "page" "repo" (only-in "issues" set-field!) (only-in "issue-write" id-of blocked?) (only-in "issue-view" unit-config config-on?)
-        (only-in "pulls" text-of-config styles) "issue-forms" (only-in "settings-pages" told sent-on wrong! try-to) (only-in "accounts" words site? site-schemes key-line-of) "orgs" "repositories" "repo-changes"
+        "git-hooks" "pictures" (only-in "own-key" own-key) "../template/value" "settings" "locale" "helpers" "db" "events" "model" "web" "page" "repo" (only-in "issues" set-field!) (only-in "issue-write" id-of blocked?) (only-in "issue-view" unit-config config-on?)
+        (only-in "pulls" text-of-config styles) "issue-forms" (only-in "settings-pages" told sent-on wrong! try-to) (only-in "accounts" words site? site-schemes key-line-of) "orgs" "repositories" "repo-changes" (only-in "code-write" rename-branch!)
         "protection-pages" "hook-pages" "migrate-pages" (only-in "create-pages" say-why! limit-words) (only-in "org-pages" org-object team-object units-shown) (only-in "api" make-call) (only-in "api-objects" user-for))
 (export candidates outside-url? tracker-format? unit-changes)
 
@@ -24,10 +24,19 @@
    ((equal? rest '("keys")) (put! rq 'Title (string-append (tr-text "repo.settings.deploy_keys") " / " (tr-text "secrets.secrets"))) (keys-page rq repo))
    ((member (car rest) '("branches" "tags")) (rules-page rq repo o mode home rest))
    ((string=? (car rest) "lfs") (lfs-page rq repo o (cdr rest)))
+   ((and (string=? (car rest) "hooks") (pair? (cdr rest)) (string=? (cadr rest) "git")) (git-hooks-page rq repo (cddr rest) #f))
    ((string=? (car rest) "hooks") (hooks-page rq (hooks-here rq repo) (cdr rest) #f))
    ((and (string=? (car rest) "actions") (memv 10 (repo-units repo))) (settings-of-actions rq (actions-here repo) (cdr rest) #f))
    (else (hash-remove! (rq-data rq) 'PageIsRepoSettings) (no-such-page rq))))
 (define-repo-page! "settings" settings-page)
+;; the hooks git runs at a push (git-hooks.ss); form: #f for the page
+(def (git-hooks-page rq repo rest form)
+  (let* ((u (rq-user rq)) (h (and (= (length rest) 1) (hook-of (repo-path repo) (car rest)))) (shown (lambda (h) (go-map 'Name (git-hook-name h) 'IsActive (git-hook-active? h) 'Content (git-hook-content h) 'Sample (git-hook-sample h)))))
+    (cond ((or (not (may-edit-hooks? u)) (not (or h (and (null? rest) (not form))))) (not-found rq))
+          (form (set-hook! (repo-path repo) (git-hook-name h) (form-value form "content")) (redirect (settings-link repo "/hooks/git")))
+          (else (put! rq 'Title (tr-text "repo.settings.githooks") 'PageIsSettingsGitHooks #t)
+                (if h (put! rq 'Hook (shown h)) (put! rq 'Hooks (map shown (git-hooks-of (repo-path repo)))))
+                (page rq 200 (if h "repo/settings/githook_edit" "repo/settings/githooks"))))))
 (def (actions-here repo) (make-actions-place (cons 0 (id-of repo)) 'repo (settings-link repo "/actions") void))
 (def (hooks-here rq repo)
   (make-hooked (cons 'repo (id-of repo)) (settings-link repo "/hooks") "repo/settings/webhook/base" "repo/settings/webhook/new" (tr-text "repo.settings.hooks") (tr "repo.settings.hooks_desc" "https://forgejo.org/docs/v17.0/user/repository/webhooks/") repo void))
@@ -86,6 +95,15 @@
 
 ;;; Forms
 
+(def (rename-form rq u repo mode from to)
+  (let ((back (lambda (kind key . names) (told rq (string-append (repo-link repo) "/branches") kind (if (string-prefix? "form." key) (string-append (car names) (apply tr-text key (cdr names))) (apply tr-text key names))))) (bad (find (lambda (p) (or (string=? (cadr p) "") (longer? (cadr p) 100))) [["From" from] [(tr-text "form.To") to]])))
+    (cond
+     ((or (on? (hash-ref repo 'is_archived)) (on? (hash-ref repo 'is_empty)) (not (can? mode repo 1 2))) (not-found rq))
+     (bad (back "error" (if (string=? (cadr bad) "") "form.require_error" "form.max_size_error") (car bad) "100"))
+     (else
+      (case (let (done (rename-branch! u repo from to (at-least? mode 3))) (if (string? done) 'rule done))
+        ((#t) (back "success" "repo.settings.rename_branch_success" from to)) ((there) (back "error" "repo.settings.rename_branch_failed_exist" to)) ((gone) (back "error" "repo.settings.rename_branch_failed_not_exist" from))
+        ((rule) (back "error" "repo.settings.rename_branch_failed_protected" to)) ((name) (back "error" "form.git_ref_name_error" (tr-text "form.To"))) (else (back "error" "repo.branch.branch_name_conflict" to from)))))))
 (define-form! "settings"
   (lambda (rq u repo o mode directory rest form)
     (def of (cut form-value form <>)) (def here (settings-link repo)) (def people (settings-link repo "/collaboration"))
@@ -98,6 +116,7 @@
          (if why (told rq (settings-link repo "/units") "error" why)
            (begin (set-units! repo on off (yes? (of "enable_close_issues_via_commit_in_any_branch"))) (told rq (settings-link repo "/units") "success" (words "repo.settings.update_settings_success"))))))
       (["avatar"] (let (why (picture-form! 'repository repo of)) (if why (told rq here "error" why) (told rq here "success" (words "repo.settings.update_avatar_success"))))) (["avatar" "delete"] (drop-picture! 'repository repo) (go-to here))
+      (["rename_branch"] (rename-form rq u repo mode (of "from") (of "to")))
       (["collaboration"] (new-collaborator! rq repo (string-trim (of "collaborator")) people))
       (["collaboration" "access_mode"]
        (let ((uid (whole (of "uid"))) (mode (whole (of "mode")))) (when (and (<= 1 mode 3) (collaborator repo uid)) (in-transaction (lambda () (set-collaborator! repo uid mode)))) (make-answer 200 [] (u8vector))))
@@ -119,6 +138,7 @@
          (cond (key (in-transaction (lambda () (drop-deploy-key! key))) (sent-on rq back "success" (words "repo.settings.deploy_key_deletion_success"))) (else (sent-on rq back "error" "This repository has no such key.")))))
       (["migrate" . rest] (migrate-form rq repo rest))
       (["lfs" . rest] (lfs-form rq u repo rest form))
+      (["hooks" "git" . rest] (git-hooks-page rq repo rest form))
       (["hooks" . rest] (hooks-page rq (hooks-here rq repo) rest form))
       (["actions" . rest] (if (memv 10 (repo-units repo)) (begin (put! rq 'PageIsRepoSettings #t) (settings-of-actions rq (actions-here repo) rest form)) (not-found rq)))
       ([(or "branches" "tags") . _] (rules-form rq u repo o mode directory rest form))

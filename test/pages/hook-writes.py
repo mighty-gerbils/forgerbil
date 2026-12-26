@@ -20,7 +20,9 @@ def words(body):                             # of a page: what it says went wron
 f.words = words
 def sent_all(base):
     end = time.time() + 30
-    while time.time() < end and hooked.sql(w, base, "SELECT count(*) FROM hook_task WHERE is_delivered = FALSE OR (response_content = '' AND request_content <> '')").strip() not in ("", "0"): time.sleep(.2)
+    # what sourcehut isn't told of waits for ever in Forgejo: three seconds are enough for the rest of its deliveries
+    t0 = time.time(); waits = lambda which: hooked.sql(w, base, f"SELECT count(*) FROM hook_task WHERE (is_delivered = FALSE OR (response_content = '' AND request_content <> '')) AND hook_id {which} (SELECT id FROM webhook WHERE type = 'sourcehut_builds')").strip() not in ("", "0")
+    while time.time() < end and (waits("NOT IN") or (time.time() < t0 + 3 and waits("IN"))): time.sleep(.2)
     time.sleep(.5); return (0, None, None, "")
 sent_all.__doc__ = "until all is sent"
 TALK, MINE, GUILD = "/drew/talk/settings/hooks", "/user/settings/hooks", "/org/guild/settings/hooks"
@@ -30,6 +32,7 @@ def new(kind, at=TALK, who=D, meant=None, **k):
     elif kind == "gogs": base = {**base, "payload_url": AT + "ok/gogs", "content_type": "1", "secret": ""}
     elif kind == "telegram": base = {**base, "bot_token": "12:ab", "chat_id": "-5", "thread_id": ""}
     elif kind == "matrix": base = {**base, "homeserver_url": AT + "ok", "room_id": "!room:x", "access_token": "tok", "message_type": "1"}
+    elif kind == "sourcehut_builds": base = {**base, "payload_url": AT + "ok/sourcehut", "manifest_path": ".build.yml", "visibility": "PRIVATE", "access_token": "tok"}
     elif kind == "packagist": base = {**base, "username": "u", "api_token": "t", "package_url": "https://p.test/x"}
     else: base = {**base, "payload_url": AT + "ok/" + kind, **({"channel": "#talk", "username": "bot", "icon_url": "", "color": ""} if kind == "slack" else {"username": "bot", "icon_url": ""} if kind == "discord" else {})}
     return sent(who, f"{at}/{kind}/new", {**base, **k}, meant)
@@ -45,10 +48,28 @@ C = lambda url, **k: {"type": "forgejo", "config": {"url": AT + url, "content_ty
 def conf(**k): c = {"url": AT + "ok/api", "content_type": "json", **k}; return {"type": "forgejo", "config": {a: b for a, b in c.items() if b is not None}}
 API = "repos/drew/talk/hooks"
 issue = lambda title, repo="/drew/talk", who=D, **k: sent(who, repo + "/issues/new", {"title": title, "content": "See #1", **k})
+MANIFEST = """image: alpine/edge
+packages:
+  - go
+sources:
+  - https://git.sr.ht/~emersion/soju
+  - https://other.test/x#v1
+environment:
+  ZED: "yes"
+  GIT_REF: mine
+  NUMBER: 012
+tasks:
+  - build: |
+      cd soju
+      go build ./...   # a remark
+  - test: 'go test "x"'
+triggers: [{action: email, condition: failure, to: "a <a@x.test>"}]
+"""
 STEPS = [
   # by the pages: each kind, then what is wrong with a form
   get(D, TALK), new("forgejo", secret="a secret", authorization_header="Bearer abc", branch_filter="{main,rel*}"), new("gitea", payload_url=AT + "ok/gitea?a=1&payload=x#y", http_method="GET", secret="s"), new("gogs", content_type="2", secret="gö"),
-  *[new(k) for k in ("slack", "discord", "dingtalk", "telegram", "msteams", "feishu", "matrix", "wechatwork", "packagist")], new("nothing"), new("sourcehut_builds", meant=(422, 404)), new("forgejo", who=R), new("forgejo", who=N),
+  *[new(k) for k in ("slack", "discord", "dingtalk", "telegram", "msteams", "feishu", "matrix", "wechatwork", "packagist")], new("nothing"), new("sourcehut_builds", secrets="on"), new("sourcehut_builds", payload_url=AT + "ok/sourcehut-other", manifest_path="builds/odd.yml", visibility="UNLISTED"), new("sourcehut_builds", payload_url=AT + "ok/sourcehut-none", manifest_path="not/there.yml", visibility="PUBLIC"),
+  *[new("sourcehut_builds", **{k: v}) for k, v in (("manifest_path", ""), ("manifest_path", "/a"), ("manifest_path", "a/../b"), ("manifest_path", "a//b"), ("visibility", "SECRET"), ("visibility", ""), ("access_token", ""), ("payload_url", "x"))], new("forgejo", who=R), new("forgejo", who=N),
   new("forgejo", payload_url=""), new("forgejo", payload_url="ftp://x"), new("forgejo", payload_url="x"), new("forgejo", http_method=""), new("forgejo", http_method="PUT"), new("forgejo", content_type=""), new("gogs", content_type="0"), new("forgejo", branch_filter="[a"), new("slack", channel=""), new("slack", channel="a b"),
   new("slack", channel="##"), new("discord", username=""), new("discord", username="x" * 81), new("discord", icon_url="x"), new("discord", icon_url="https://x.test/" + "y" * 2048), new("telegram", bot_token=""), new("telegram", chat_id=""), new("matrix", homeserver_url=""), new("matrix", room_id=""), new("matrix", access_token=""),
   new("packagist", username=""), new("packagist", api_token=""), new("packagist", package_url=""), new("packagist", package_url="x"), new("dingtalk", payload_url="x"),
@@ -62,7 +83,8 @@ STEPS = [
   at(D, "FORM", TALK + "/#/test", of("ok/person")), at(D, "FORM", TALK + "/#/test", of("ok/off")), at(D, "FORM", MINE + "/#/test", of("ok/mine"), meant=(404, 404)), at(R, "FORM", TALK + "/#/test", of("ok/person")), at(D, "FORM", TALK + "/#/test", of("ok/mine"), meant=(500, 404)), sent_all,
   replay("ok/person"), replay("ok/person", R), replay("ok/person", base=MINE), sent_all, sent(D, TALK + "/1/replay/nothing", {}), 
   issue("Told *to all*", label_ids="1"), sent(D, "/drew/talk/issues/2/comments", {"content": "A <b>remark</b> & more"}), sent(D, "/drew/talk/issues/2/title", {"title": "New title"}), sent_all,
-  p.pushing("main", ("on", "main", "o/main"), ("write", "a.txt", "1\n", "One <i>commit</i>\n\nIts body"), ("push", "main")), sent_all, p.pushing("other", ("on", "other", "o/main"), ("write", "b.txt", "1\n", "Another"), ("push", "other")), sent_all, p.pushing("rel", ("push", "HEAD:refs/heads/rel-1")), p.pushing("a tag", ("tag", "t1"), ("push", "t1")), sent_all, p.pushing("gone", ("push", ":rel-1", ":refs/tags/t1")), sent_all,
+  p.pushing("main", ("on", "main", "o/main"), ("write", "a.txt", "1\n", "One <i>commit</i>\n\nIts body"), ("push", "main")), sent_all, p.pushing("other", ("on", "other", "o/main"), ("write", "b.txt", "1\n", "Another"), ("push", "other")), sent_all, p.pushing("a manifest", ("write", ".build.yml", MANIFEST, "A manifest"), ("push", "other")), sent_all,
+  p.pushing("others", ("folder", "builds"), ("write", "builds/odd.yml", "image: alpine/edge\ntasks: [{a: 'echo 1'}]\n", "Without sources"), ("push", "other")), sent_all, p.pushing("a wrong one", ("write", ".build.yml", "sources: what\nenvironment: [1]\n", "A wrong one"), ("push", "other")), sent_all, p.pushing("a right one", ("write", ".build.yml", MANIFEST, "A right one"), ("push", "other")), sent_all, p.pushing("rel", ("push", "HEAD:refs/heads/rel-1")), p.pushing("a tag", ("tag", "t1"), ("push", "t1")), sent_all, p.pushing("gone", ("push", ":rel-1", ":refs/tags/t1")), sent_all,
   issue("Of the guild", "/guild/open"), issue("Of robin's", "/robin/notes" if False else "/drew/sample"), sent_all,
   # by the API
   ask(A, "GET", API), ask(A, "GET", API + "?limit=2&page=2"), ask(A, "GET", "user/hooks"), ask(A, "GET", "orgs/guild/hooks"), ask(B, "GET", "orgs/guild/hooks"), ask(B, "GET", API), ask(N, "GET", API), ask(A, "GET", "admin/hooks"), ask(B, "GET", "admin/hooks"), ask(B, "GET", "user/hooks"),
@@ -123,8 +145,15 @@ def compared():
 numbered = lambda path, url: (path, url)
 if __name__ == "__main__":
     w.IGNORED = w.IGNORED + ("header_authorization_encrypted",); w.BY_ID.append("webhook"); listen()
-    PAGES = [TALK, MINE, GUILD] + [f"{x}/{k}/new" for x in (TALK, MINE, GUILD) for k in ("forgejo", "gitea", "gogs", "slack", "discord", "dingtalk", "telegram", "msteams", "feishu", "matrix", "wechatwork", "packagist", "nothing")] + [f"{TALK}/{n}" for n in range(1, 30)] + [f"{MINE}/{n}" for n in range(24, 32)] + [f"{GUILD}/{n}" for n in range(24, 32)]
-    fetched = w.compare.fetch; menu = rb'(?s)<a class="item" href="[^"]*/sourcehut_builds/new">.*?</a>'
-    w.compare.fetch = lambda o, base, path: (lambda r: (*r[:2], re.sub(menu, b"", w.compare.org_left_out("drew", path, r[2]) if path.startswith("/org/") else w.compare.repo_left_out(r[2]) if "/user/" not in path else r[2])))(fetched(o, base, path))
-    w.PAGE = lambda path, lines, ours: [re.sub(r"\bsha(1|256)=[0-9a-f]{40,64}$|^[0-9a-f]{64}$", "signed", re.sub(r'^Delivery: Post "[^"]*": (dial tcp [^ ]*: )?', "Delivery: ", l)) for l in lines]   # over times too; looked at in what came in. Go says where a delivery went once more
+    PAGES = [TALK, MINE, GUILD] + [f"{x}/{k}/new" for x in (TALK, MINE, GUILD) for k in ("forgejo", "gitea", "gogs", "slack", "discord", "dingtalk", "telegram", "msteams", "feishu", "matrix", "wechatwork", "packagist", "sourcehut_builds", "nothing")] + [f"{TALK}/{n}" for n in range(1, 34)] + [f"{MINE}/{n}" for n in range(24, 37)] + [f"{GUILD}/{n}" for n in range(24, 37)]
+    fetched = w.compare.fetch
+    w.compare.fetch = lambda o, base, path: (lambda r: (*r[:2], (w.compare.org_left_out("drew", path, r[2]) if path.startswith("/org/") else w.compare.repo_left_out(r[2]) if "/user/" not in path else r[2])))(fetched(o, base, path))
+    # what sourcehut isn't told of waits for ever in Forgejo, here it is said why; how a connection failed is said in other words
+    SAID = (("context deadline exceeded (Client.Timeout exceeded while awaiting headers)", "no answer within 3 seconds"), ("connect: connection refused", "Connection refused connect"))
+    def same_words(path, l):
+        for x, y in SAID: l = l.replace(x, y)
+        l = re.sub(r"(deny 'packagist\.org\()[0-9.]+", r"\1…", l)
+        return "" if re.search(r"/talk/settings/hooks/1[345]$", path) and re.search(r'class="text (orange|red)"|octicon-(stopwatch|alert)|^<path d="M(5\.75|6\.457)', l) else l
+    w.PAGE = lambda path, lines, ours: [same_words(path, l) for l in shown(path, lines, ours)]
+    shown = lambda path, lines, ours: [re.sub(r"\bsha(1|256)=[0-9a-f]{40,64}$|^[0-9a-f]{64}$", "signed", re.sub(r'^Delivery: Post "[^"]*": (dial tcp [^ ]*: )?', "Delivery: ", l)) for l in lines]   # over times too; looked at in what came in. Go says where a delivery went once more
     r = w.main(STEPS, ["webhook", "issue", "repository"], PAGES, p.before); bad = compared(); print(f"{bad} differ"); [x.stdin.close() for x in running]; sys.exit(bool(r or bad))

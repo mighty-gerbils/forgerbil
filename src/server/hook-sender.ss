@@ -4,7 +4,7 @@
 ;;; connection goes to exactly the address that was looked at, and each redirect is looked at in the same way.
 (import "../text/lists" :std/error :std/io :std/string/misc "../text/patterns" :std/net/http/client (only-in :std/net/http/client/request http-connect) :std/net/url :std/net/uri :std/net/address :std/net/ssl
         :std/crypto/hmac (only-in :std/crypto/digest sha256) :std/encoding/hex :std/encoding/base64
-        "../template/value" "settings" "helpers" "db" "git" "model" "glob" (only-in "web" log-line) (only-in "issue-write" id-of now) (only-in "pushes" seconds-of) "webhooks" "hook-formats")
+        "../template/value" "settings" "helpers" "db" "git" "model" "glob" (only-in "web" log-line) (only-in "issue-write" id-of now) (only-in "pushes" seconds-of) "webhooks" "hook-formats" (only-in "sourcehut" builds-message))
 (export hooks-waiting why fetch-outside ask-by make-rules header-in read-by-parts further cleanup! start-sending! allowed-address? address-bytes addresses-of request-for web-address? parts-of)
 
 ;;; Which addresses
@@ -67,7 +67,8 @@
 (def hosts-allowed (make-parameter #f))      ; #f: those of webhooks
 (def most-of-an-answer 1048576)
 (def (seconds-to-wait) (let (n (string->number (setting "webhook.DELIVER_TIMEOUT" "5"))) (if (and (real? n) (> n 0)) (min n 300) 5)))
-(def (tls-context) (if (setting-on? "webhook.SKIP_TLS_VERIFY" #f) (insecure-client-ssl-context) (default-client-ssl-context)))
+(def verified (make-parameter #f))        ; what is asked for keys that tell who somebody is is checked whatever webhooks may skip
+(def (tls-context) (if (and (not (verified)) (setting-on? "webhook.SKIP_TLS_VERIFY" #f)) (insecure-client-ssl-context) (default-client-ssl-context)))
 (def (parts-of url)                         ; => host port, or #f
   (let (m (rx-find "^([Hh][Tt][Tt][Pp][Ss]?)://(?:[^/?#@]*@)?(\\[[0-9A-Fa-f:.]+\\]|[^/?#:@\\[\\]]+)(?::([0-9]{0,5}))?(?:[/?#].*)?$" url))
     (and m (not (or (rx-find "[\\s[:cntrl:]]" url) (string-index url #\\)))
@@ -113,9 +114,9 @@
                (let* ((there (further url to)) (same? (equal? (map* string-downcase (car (or (parts-of url) '("")))) (map* string-downcase (car (or (parts-of there) '("" ))))))  (headers (if same? headers (without headers "authorization"))) (again? (memv status '(307 308))))
                  (if again? (loop there method headers body (- left 1)) (loop there (if (string=? method "HEAD") method "GET") (without headers "content-type") #f (- left 1))))))))))
 ;; what is at an address of another server that somebody else named: only from these hosts (as ALLOWED_HOST_LIST has them). => status, bytes; raises when it doesn't come in time
-(def (fetch-outside url hosts seconds: (seconds 10))
+(def (fetch-outside url hosts seconds: (seconds 10) redirects?: (redirects? #t) verify?: (verify? #f)) ; without: what leads on is the answer
   (let* ((open #f) (late? #f) (close (lambda (x) (with-catch void (lambda () (cond ((Request? x) (Request-close x)) (else (using (s x : StreamSocket) (s.close)))))))) (keep! (lambda (x) (set! open x) (when late? (close x) (error "too late"))))
-         (t (spawn (lambda () (with-catch (lambda (e) (cons #f e)) (lambda () (parameterize ((hosts-allowed hosts)) (let-values (((status _ content) (ask keep! url "GET" '(("User-Agent" . "Forgerbil")) #f))) (cons status (content)))))))))
+         (t (spawn (lambda () (with-catch (lambda (e) (cons #f e)) (lambda () (parameterize ((hosts-allowed hosts) (verified verify?)) (let-values (((status _ content) ((if redirects? ask ask-once) keep! url "GET" '(("User-Agent" . "Forgerbil")) #f))) (cons status (content)))))))))
          (a (thread-join! t seconds #f)))
     (set! late? #t) (when open (close open))
     (cond ((not a) (error "no answer in time" url)) ((not (car a)) (raise (cdr a))) (else (values (car a) (cdr a))))))
@@ -160,11 +161,11 @@
       (let* ((payload (if (and (string=? type "gitea") (memq kind '(create delete))) (let (p (parsed-payload payload)) (hash-put! p 'ref (short-ref (hash-ref p 'ref))) (go-json p)) payload)) (bytes (string->utf8 payload)) (ours (our-headers h t kind bytes)) (form (lambda () (string-append "payload=" (query-escape payload)))))
         (cond ((string=? method "GET") [(with-field url (form)) "GET" ours #f payload]) ((not (member method '("" "POST"))) (error "invalid http method" method))
               ((eqv? (hash-ref h 'content_type) 2) [url "POST" (cons (cons "Content-Type" "application/x-www-form-urlencoded") ours) (string->utf8 (form)) payload]) (else [url "POST" (cons json ours) bytes payload]))))
-     ((message-for type (parsed (text (hash-ref h 'meta))) kind payload)
+     ((if (string=? type "sourcehut_builds") (builds-message (parsed (text (hash-ref h 'meta))) kind (parsed-payload payload)) (message-for type (parsed (text (hash-ref h 'meta))) kind payload))
       => (lambda (m)
            (let* ((s (indented-json m 2)) (bytes (string->utf8 s)))
              (cond ((string=? type "matrix") [(string-append url "/" (nameless (base64-encode (sha256 (string->utf8 payload))))) "PUT" [json] bytes s])
-                   (else [url (if (string=? method "") "POST" method) (cons json (if (string=? type "packagist") [] (our-headers h t kind bytes))) bytes s])))))
+                   (else [url (if (string=? method "") "POST" method) (cons json (if (member type '("packagist" "sourcehut_builds")) [] (our-headers h t kind bytes))) bytes s])))))
      (else (error "webhooks of this type aren't sent by this server yet" type)))))
 (def (nameless s) (rx-replace* "=" (rx-replace* "/" (rx-replace* "\\+" s "-") "_") "")) ; base64 for addresses
 (def (with-field url field)                 ; the query as Go writes it again: by name
@@ -184,10 +185,10 @@
     (when (and t (not (on? (hash-ref t 'is_delivered))))
       (run! "UPDATE hook_task SET is_delivered = 1 WHERE id = ?" id) ; before it is sent: whatever happens, never twice
       (when h
-        (let* ((asked #f) (answered (vector "status" 0 "headers" (hash) "body" "")) (fine? #f)
+        (let* ((asked #f) (answered (vector "status" 0 "headers" (hash) "body" "")) (fine? #f) (said? #t)
                (failed (lambda (s) (set! answered (vector "status" 0 "headers" (hash) "body" s)))))
           (with-catch
-           (lambda (e) (failed (string-append "Delivery: " (why e))))
+           (lambda (e) (when (and (Error? e) (equal? (Error-message e) "unsupported webhook event")) (set! said? #f)) (failed (string-append "Delivery: " (why e)))) ; what a service isn't told of says nothing about how its webhook is
            (lambda ()
              (let* ((r (request-for h t)) (header (or (header-of h) (error "the header Authorization was sealed with another SECRET_KEY"))) (headers (caddr r)) (some? (not (string=? header ""))))
                (set! asked (vector "url" (car r) "http_method" (cadr r) "headers" (table-of (append headers (if some? (list (cons "Authorization" (redacted header))) []))) "body" (list-ref r 4)))
@@ -198,7 +199,7 @@
           (in-transaction
            (lambda ()
              (run! "UPDATE hook_task SET is_succeed = ?, delivered = ?, request_content = ?, response_content = ? WHERE id = ?" (if fine? 1 0) (nanoseconds) (if asked (go-json asked) "") (go-json answered) id)
-             (run! "UPDATE webhook SET last_status = ?, updated_unix = ? WHERE id = ?" (if fine? 1 2) (current-seconds) (id-of h)))))))))
+             (when said? (run! "UPDATE webhook SET last_status = ?, updated_unix = ? WHERE id = ?" (if fine? 1 2) (current-seconds) (id-of h))))))))))
 (def (proper-name s) (joined (map (lambda (w) (if (string=? w "") w (string-append (string-upcase (substring w 0 1)) (string-downcase (substring w 1 (string-length w)))))) (string-split s #\-)) "-"))
 ;; f: (keep!) => status headers (lambda () bytes). All of it, also reading the answer, has to be over in time
 (def (in-time f)

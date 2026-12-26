@@ -2,8 +2,8 @@
 ;;; applications with. RSA, ECDSA and Ed25519 by OpenSSL, bcrypt by the C library's crypt. A SECURITY BOUNDARY: a token counts only with the
 ;;; algorithm of our own key, whatever it says itself.
 (import :std/ffi :std/crypto/hmac (only-in :std/crypto/digest sha256) (only-in :std/crypto/random random-bytes) :std/encoding/base64 :std/encoding/json :std/string/misc
-        "../template/value" (only-in "helpers" current-seconds) (only-in "password" same?) (only-in "sealed" signature-right? der der-number) (only-in "webauthn" url-base64 url-bytes))
-(export signer-public public-parts der-inside der-after der-number-at sign-bytes sign-digest bcrypt bcrypt-right? algorithms symmetric? new-private-key make-key signer-algorithm signer-id key->jwk sign-token read-token)
+        "../template/value" (only-in "helpers" current-seconds) (only-in "password" same?) (rename-in (only-in "sealed" signature-right? der der-number public-key ec rsa) (ec curve-key) (rsa rsa-key)) (only-in "webauthn" url-base64 url-bytes))
+(export signer-public public-parts der-inside der-after der-number-at sign-bytes sign-digest bcrypt bcrypt-right? algorithms symmetric? new-private-key make-key signer-algorithm signer-id key->jwk sign-token read-token token-right? jwk->public)
 (C-ffi-macrology)
 (C-include "<openssl/evp.h>")
 (C-include "<openssl/pem.h>")
@@ -97,6 +97,20 @@ END-C
       (else (unless (= left 32) (wrong)) ['kty "OKP" 'crv "Ed25519" 'x (url-base64 (subu8vector b bits n))]))))
 (def (key->jwk k) (if (signer-public k) (apply go-map 'alg (signer-algorithm k) 'kid (signer-id k) 'use "sig" (public-numbers k)) (go-map 'alg (signer-algorithm k) 'kty "oct" 'use "sig")))
 
+;; somebody else's public key, a JWK as a table => SubjectPublicKeyInfo, or #f: not one for this algorithm
+(def (jwk->public algorithm t)
+  (with-catch (lambda (_) #f)
+    (lambda ()
+      (with ([_ kind hash . _] (assoc algorithm algorithms))
+        (let ((is? (lambda (k v) (equal? (hash-get t k) v))) (part (lambda (k) (url-bytes (hash-ref t k)))))
+          (case kind
+            ((rsa) (and (is? "kty" "RSA") (let ((n (part "n")) (e (part "e"))) (and (<= 256 (u8vector-length n) 1025) (<= 1 (u8vector-length e) 8) (public-key rsa-key (der 48 (der-number n) (der-number e)))))))
+            ((ec) (let* ((size (coordinate algorithm)) (x (part "x")) (y (part "y")))
+                    (and (is? "kty" "EC") (is? "crv" (case size ((32) "P-256") ((48) "P-384") (else "P-521"))) (<= (u8vector-length x) size) (<= (u8vector-length y) size)
+                         (public-key (u8vector-append curve-key (case size ((32) '#u8(6 8 42 134 72 206 61 3 1 7)) ((48) '#u8(6 5 43 129 4 0 34)) (else '#u8(6 5 43 129 4 0 35)))) (u8vector 4) (padded x size) (padded y size)))))
+            ((ed25519) (let (x (part "x")) (and (is? "kty" "OKP") (is? "crv" "Ed25519") (= 32 (u8vector-length x)) (public-key '#u8(6 3 43 101 112) x))))
+            (else #f)))))))
+(def (token-right? algorithm public data s) (right? (make-signer algorithm #f public "") (string->utf8 data) s)) ; is s the signature of data
 ;;; Signing and checking
 
 (def (hmac-of k data) ((case (caddr (assoc (signer-algorithm k) algorithms)) ((256) hmac-sha256) ((384) hmac-sha384) (else hmac-sha512)) (signer-secret k) data))

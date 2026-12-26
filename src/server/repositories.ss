@@ -3,10 +3,10 @@
 ;;; a big fork must not hold its lock. Then, in one transaction, the rows are written and the folder takes its place.
 ;;; Callers check who may; the limits, the names and what is there already are looked at here.
 (import "../text/lists" (only-in "lfs" copy-lfs!) :std/string/misc "../text/patterns" :std/encoding/hex (only-in :std/crypto/random random-bytes) (only-in :std/crypto/digest sha256)
-        "../template/value" "settings" "locale" "helpers" "db" (only-in "quota" enough-room!) "events" "git" "model" "web" "repo" "glob" "expand" "sealed" "factors" "issues" "issue-write" "issue-sets" (only-in "pulls" branch-commit ref-name?) "pushes" "merges" "will-sign" (only-in "signatures" trust-model) "code-write" "orgs")
+        "../template/value" "settings" "locale" "helpers" "db" (only-in "quota" enough-room!) "events" "git" (only-in "git-hooks" copy-git-hooks!) "model" "web" "repo" "glob" "expand" "sealed" "factors" "issues" "issue-write" "issue-sets" (only-in "pulls" branch-commit ref-name?) "pushes" "merges" "will-sign" (only-in "signatures" trust-model) "code-write" "orgs")
 (export #t)
 
-;; why one can't be made. kind: limit exists files reserved pattern chars option hooks forked template; what: the name or number meant
+;; why one can't be made. kind: limit exists files reserved pattern chars option forked template; what: the name or number meant
 (defstruct fault-of-repo (kind what) final: #t)
 (def (fault! kind what) (raise (make-fault-of-repo kind what)))
 (def (try-making thunk otherwise) (let (r (with-catch (lambda (e) (if (fault-of-repo? e) e (raise e))) thunk)) (if (fault-of-repo? r) (otherwise (fault-of-repo-kind r) (fault-of-repo-what r)) r)))
@@ -34,7 +34,6 @@
 ;;; What a first commit can hold: options/<kind>/, and one's own in custom/options/<kind>/
 
 (def (option-folders kind) (list (string-append (custom-path) "/options/" kind) (string-append (assets) "/options/" kind)))
-(def (custom-path) (or (getenv "GITEA_CUSTOM" #f) (string-append (work-path) "/custom")))
 (def (folder-names path) (with-catch (lambda (_) []) (lambda () (directory-files [path: path ignore-hidden: 'dot-and-dot-dot]))))
 (def kept-options (make-hash-table-string))
 (def (option-names kind)                    ; read once
@@ -49,7 +48,7 @@
     (let (first (filter same first)) (append first (filter (lambda (n) (not (member (string-downcase n) (map string-downcase first)))) all)))))
 
 (def (license-text name owner email repo)
-  (let* ((replace (lambda (s from to) (string-subst s from to))) (year (this-year))
+  (let* ((replace (lambda (s from to) (text-subst s from to))) (year (this-year))
          (all (lambda (names to) (map (cut cons <> to) names)))
          (words (cond
                  ((string=? name "0BSD") (append (all '("AUTHOR") owner) (all '("EMAIL") email) (all '("YEAR") year)))
@@ -66,7 +65,7 @@
           lines))))
 (def (this-year) (substring (zoned-time (now) "+0000") 0 4))
 (def (readme-text name words)               ; {Name}: what words has, else it stays
-  (let (s (option-text "readme" name)) (foldl (lambda (p s) (string-subst s (string-append "{" (car p) "}") (cdr p))) s words)))
+  (let (s (option-text "readme" name)) (foldl (lambda (p s) (text-subst s (string-append "{" (car p) "}") (cdr p))) s words)))
 
 ;;; Folders
 
@@ -206,7 +205,6 @@
   (enough-room! owner "size:repos:all")
   (check-repo-name! name)
   (unless (or (on? (hash-ref doer 'is_admin)) (room-for-repo? owner)) (fault! 'limit (most-repos owner)))
-  (when (given "hooks") (fault! 'hooks name))
   (let* ((of (lambda (k) (or (given k) ""))) (directory (repo-path template)) (home (text (hash-ref template 'default_branch))) (branch (if (string=? (string-trim (of "branch")) "") home (of "branch"))) (format (text (hash-ref template 'object_format_name)))
          (private? (or (and (given "private") #t) (always-private?))) (start (and (given "content") (not (on? (hash-ref template 'is_empty))) (branch-commit directory home))))
     (unless (branch-name? branch) (fault! 'option branch))
@@ -218,6 +216,7 @@
          (parameterize ((more-environment (cons (string-append "GIT_ALTERNATE_OBJECT_DIRECTORIES=" (absolute directory) "/objects") (more-environment))))
            (first-commit! owner (or (hash-ref template 'trust_model) 0) aside (commit-tree (read-commit directory start)) (template-lines aside directory start (template-words owner name (of "description") template)) (identity owner) branch)
            (surely! (git-text aside "repack" "-a" "-d" "-q") "copy the template's files")))
+       (when (given "hooks") (copy-git-hooks! directory aside)) ; anybody may take them along, only who may write hooks changes them
        (finish-folder! aside (shown? private? owner))
        (let (repo (put-in-place! doer owner name aside
                     (lambda ()
@@ -309,3 +308,17 @@
           (let* ((ref (string-append "refs/tags/" name)) (id (ref-commit refs ref)))
             (when (read-commit directory id) (let-values (((words author at count _) (tag-facts directory ref id))) (tag-row! repo name author "" id count words at)))))
         (filter (lambda (n) (not (member n there))) (list-sort string<? (ref-names refs "refs/tags/"))))))))
+
+;;; Made by pushing to it ([repository] ENABLE_PUSH_CREATE_USER, ENABLE_PUSH_CREATE_ORG)
+
+;; => what makes it, or #f: doer may not, or it is switched off. whole?: does the token reach everything of theirs?
+(def (push-maker doer owner name whole?)
+  (let (org? (organization? owner))
+    (and whole? doer (> (id-of doer) 0) (not (actions-user? doer)) (repo-name? name) (setting-on? (if org? "repository.ENABLE_PUSH_CREATE_ORG" "repository.ENABLE_PUSH_CREATE_USER") #f)
+         (or (on? (hash-ref doer 'is_admin)) (if org? (makes-repos-in? doer owner) (eqv? (id-of doer) (id-of owner))))
+         (lambda ()                         ; => is it there now
+           (try-making (lambda () (make-repo! doer owner name (lambda (k) (and (string=? k "private") (setting-on? "repository.DEFAULT_PUSH_CREATE_PRIVATE" #t)))) (log-line "repository made by a push: " (hash-ref owner 'name) "/" name) #t)
+                       (lambda (kind _) (log-line "warning: a push can't make " (hash-ref owner 'name) "/" name ": " (symbol->string kind)) #f))))))
+;; what git is told of a repository that will only be there when it sends something
+(def (nothing-yet answer) (with-folder-aside (lambda (aside) (new-folder! aside "sha1" (usual-branch)) (answer aside))))
+(set-push-maker! push-maker nothing-yet)

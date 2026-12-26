@@ -1,0 +1,11 @@
+#!/usr/bin/env python3
+"""texts.py: texts with a terminal's codes, some written by hand, the others made up: python3 texts.py > texts.json; then gen.go texts.json > cases.json, then check.ss cases.json"""
+import json, random
+E = "\x1b"; r = random.Random(17)
+hand = ["", "a", "a\n", "\n\n", "a\nb\n\n", "one\rtwo", "abc\b\bX", "  a  \t\n b", "<b>&\"'/</b>", f"{E}[31mred{E}[0m plain", f"{E}[1;31;42mx{E}[22my{E}[39mz{E}[49mw", f"{E}[38;5;208mx{E}[48;5;17my{E}[0m", f"{E}[38;2;1;2;3mx{E}[38;2;1;2;4my{E}[mz",
+  f"{E}[90;103mx{E}[3;4;5;9my{E}[23;24;25;29mz", f"a{E}[Kb", f"abc{E}[2D{E}[Kd", f"abc{E}[1K", f"abc\n{E}[1A{E}[2Kx", f"one\ntwo\nthree{E}[2A{E}[Jx", f"one\ntwo{E}[2Jx", f"one\ntwo{E}[1Jx", f"one\ntwo{E}[3Jx", f"a{E}[5;10Hb{E}[Hc", f"{E}[?25lhidden{E}[?25h", f"{E}[10Cx{E}[200Cy", "x" * 330, "x" * 160, "x" * 160 + "\ny", "x" * 161 + f"{E}[A\nz",
+  f"{E}]8;;https://example.test/a?b=c&d{E}\\link{E}]8;;{E}\\ after", f"{E}]8;;https://example.test/a\x07{E}[32mlink{E}]8;;https://example.test/b\x07two{E}[0mthree{E}]8;;\x07", f"{E}]0;a title\x07x", f"{E}]1339;url=https://example.test/;content='a;b'\x07x", f"{E}]1339;url=https://example.test/x\x07",
+  f"{E}(Bx{E})0y", f"a{E}Mb", f"a\nb{E}Mc", f"ab{E}7cd{E}8X", f"{E}=x{E}>y", f"{E}xy", f"{E}[1xy", f"{E}[12~z", f"{E}\xe9t", f"{E}[1\xe9t", f"{E}[\U0001f600t", f"{E}\U0001f600t", f"abc{E}", f"abc{E}[31", f"abc{E}]8;;http", f"{E}_bk;t=x\x07y", "\n" * 150 + f"{E}[200Ax{E}[300By", f"{E}[0Ax{E}[99999999999999999999999Cy", f"{E}[300;31;;1mx", f"{E}[21;2;1mx", f"{E}[38;5mx{E}[31my", f"{E}[38;9;31mx", "\u4e16\u754c\tx", f"{E}[31m  {E}[0m  ", f"{E}[31mx  {E}[0m  \n  "]
+bits = ["a", "bc ", "x\ty", "\n", "\n", "\r", "\b", "<", "\xe9", "  ", "w" * 70] + [f"{E}[{a}m" for a in ("", "0", "1", "2", "3", "4", "5", "9", "22", "31", "32;1", "39", "44", "49", "93", "107", "38;5;9", "48;5;200", "38;2;9;8;7", "0;35")] + [f"{E}[{n}{c}" for n in ("", "1", "3", "40") for c in "ABCDEFGHJKf"] + [f"{E}[{n}{c}" for n in "012" for c in "JK"] + [f"{E}[2;7H", f"{E}7", f"{E}8", f"{E}M", E, f"{E}[", f"{E}]8;;https://example.test/{{}}\x07", f"{E}]8;;\x07"]
+for _ in range(4000): hand.append("".join(r.choice(bits).replace("{}", str(r.randrange(3))) for _ in range(r.randrange(2, 40))))
+print(json.dumps(hand))

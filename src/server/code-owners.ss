@@ -11,7 +11,7 @@
       (cond ((or (null? l) (char=? (car l) #\#)) (reverse (done))) ((char=? (car l) #\\) (if (null? (cdr l)) (reverse (done)) (loop (cddr l) (cons (cadr l) word) out)))
             ((memv (car l) '(#\space #\tab)) (loop (cdr l) [] (done))) (else (loop (cdr l) (cons (car l) word) out))))))
 (def (owners-in s)                          ; => (values rules, what is wrong with it)
-  (let loop ((l (string-split (string-subst s "\r\n" "\n") #\newline)) (n 1) (rules []) (wrong []))
+  (let loop ((l (string-split (text-subst s "\r\n" "\n") #\newline)) (n 1) (rules []) (wrong []))
     (def (says . words) (string-append "Line: " (number->string n) ": " (string-concatenate words)))
     (if (or (null? l) (> n 2000)) (values (reverse rules) (reverse (if (null? l) wrong (cons (string-append "File too big: truncated while on line " (number->string n)) wrong))))
       (let (words (tokens (car l)))

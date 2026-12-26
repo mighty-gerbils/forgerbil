@@ -2,7 +2,7 @@
 ;;; text, whoever wrote it, can make a pattern take long. A pattern is a text, compiled once and kept, or what rx-compile
 ;;; made. \w, \d and \s are ASCII, as in Go. Meant for :std (mighty-gerbils/gerbil).
 (import :std/text/rx)
-(export rx-find rx-positions rx-all rx-replace rx-replace* rx-split rx-quote rx-compile rx-text)
+(export text-subst rx-find rx-positions rx-all rx-replace rx-replace* rx-split rx-quote rx-compile rx-text)
 
 (def kept (make-hash-table-string))
 (def kept-lock (make-mutex 'patterns))
@@ -92,3 +92,12 @@
 ;; a pattern for just this text
 (def (rx-quote s)
   (call-with-output-string (lambda (out) (string-for-each (lambda (c) (when (memv c (string->list "\\.?*+|^$[]{}()-")) (write-char #\\ out)) (write-char c out)) s))))
+
+;; every old in s becomes new, from left to right. (:std/string/misc has string-subst, which misses some until our repair of it is in the
+;; Gerbil we build with: ("aab" "ab" "_") changed nothing)
+(def (text-subst (s : :string) (old : :string) (new : :string)) => :string
+  (let* ((n (string-length old)) (end (fx- (string-length s) n)) (here? (lambda (i) (let loop ((j 0)) (or (fx= j n) (and (eq? (string-ref s (fx+ i j)) (string-ref old j)) (loop (fx+ j 1))))))))
+    (if (fx= n 0) s
+      (let loop ((i 0) (from 0) (out []))
+        (cond ((fx> i end) (if (null? out) s (string-concatenate (reverse (cons (substring s from (string-length s)) out)))))
+              ((here? i) (loop (fx+ i n) (fx+ i n) (cons new (cons (substring s from i) out)))) (else (loop (fx+ i 1) from out)))))))

@@ -1,0 +1,6 @@
+#!/bin/sh
+# in the place of ../pre-receive for repositories that have hooks of their own
+[ "$1" = 'here?' ] && exec "${0%/*}/../pre-receive" 'here?'
+. "${0%/*}/run"
+cat > "$kept" && "$here/../pre-receive" < "$kept" || exit 1
+run_own

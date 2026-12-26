@@ -11,7 +11,9 @@
 (def (mapped name)                          ; [highlight.mapping]: .ending = lexer
   (let* ((b (let (cut (string-rindex name #\/)) (if cut (substring name (+ cut 1) (string-length name)) name))) (dot (string-rindex b #\.)) (l (and dot (setting (string-append "highlight.mapping." (substring b dot (string-length b))) #f))))
     (and l (not (string=? l "")) (lexer-named l))))
-(def (shown-name e) (let (n (lexer-name e)) (cond ((string=? n "Bash") "Shell") ((member n '("fallback" "plaintext")) "Text") (else n))))
+(def (shown-name e) (let (n (lexer-name e)) (cond ((string=? n "Bash") "Shell") ((member n '("fallback" "plaintext")) "Text") (else (titled n)))))
+(def (titled s)                             ; each word with a large letter first; "-", "/" and blanks part words
+  (let (out (string-copy s)) (let loop ((i 0) (first? #t)) (if (= i (string-length out)) out (let (c (string-ref out i)) (when first? (string-set! out i (char-upcase c))) (loop (+ i 1) (not (or (char-alphabetic? c) (char-numeric? c) (memv c '(#\_ #\. #\' #\:))))))))))
 (def (file-language name text) (force folders) (code-language name text))
 (def (lexer-of-file name language text)
   (or (and language (not (string=? language "")) (lexer-named language)) (mapped name)

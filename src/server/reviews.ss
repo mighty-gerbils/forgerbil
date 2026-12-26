@@ -2,14 +2,15 @@
 ;;; someone has seen (routers/web/repo/pull_review.go, services/pull/review.go, models/issues/review.go).
 ;;; git is asked before a transaction begins.
 (import :std/net/http/server :std/string/misc "../text/patterns"
-        "../template/value" "settings" "locale" "helpers" "db" "files" "events" "git" "model" "protection" "web" "repo" "markup" "commits" "issues" "issue-view" "issue-write" "issue-forms" "pulls")
-(export cut-around pending-review last-review submit! keep-pending! known-id stale-for? pointed-at add-remark! tell-of-remark! may-ask? may-be-asked? ask! ask-no-more! may-ask-team? ask-team! ask-team-no-more! asked-team? official?)
+        "../template/value" "settings" "locale" "helpers" "db" "files" "events" "git" "model" "protection" "web" "repo" "markup" "commits" "issues" "issue-view" "issue-write" "issue-forms" "pulls" (only-in "merges" note-form))
+(export code-lines cut-around pending-review last-review submit! keep-pending! known-id stale-for? pointed-at add-remark! tell-of-remark! may-ask? may-be-asked? ask! ask-no-more! may-ask-team? ask-team! ask-team-no-more! asked-team? official?)
 
 (def (pending-review u i) (row "SELECT * FROM review WHERE issue_id = ? AND reviewer_id = ? AND type = 0 ORDER BY id LIMIT 1" (id-of i) (id-of u)))
 (def (last-review i id types) (row (string-append "SELECT * FROM review WHERE issue_id = ? AND reviewer_id = ? AND original_author_id = 0 AND type IN (" types ") ORDER BY id DESC LIMIT 1") (id-of i) id))
 ;; does it count towards an approval
 (def (official? u repo i) (counts-in-review? u repo (text (value "SELECT base_branch FROM pull_request WHERE issue_id = ?" (id-of i)))))
 (def (unofficial! i id) (run! "UPDATE review SET official = 0 WHERE issue_id = ? AND reviewer_id = ?" (id-of i) id))
+(def (code-lines) (let (n (whole-setting "ui.MAX_CODE_COMMENT_LINES" 50)) (if (<= 1 n 1000) n 1000))) ; a remark may be about
 (def (files-of repo i) (string-append (link-to-issue repo i) "/files"))
 (def (at-comment repo i id) (string-append (link-to-issue repo i) "#issuecomment-" (number->string id)))
 ;; may u say something here at all? Forgejo doesn't ask this of reviews, only of comments
@@ -115,7 +116,7 @@
     (cond
      ((or (not (member origin '("timeline" "diff"))) (not (member side '("previous" "proposed"))) (string=? path "")) (plain 400 "This form is not complete.\n"))
      ((string=? content "") (flash! rq "error" (string-append (tr-text "form.Content") (tr-text "form.require_error"))) (redirect (files-of repo i)))
-     ((zero? line) (plain 400 "No such line.\n")) ((not (<= 0 extra 49)) (plain 400 (if (< extra 0) "extra_lines_count must be >= 0\n" "a code comment may span at most 50 lines\n")))
+     ((zero? line) (plain 400 "No such line.\n")) ((not (<= 0 extra (- (code-lines) 1))) (plain 400 (if (< extra 0) "extra_lines_count must be >= 0\n" (string-append "a code comment may span at most " (number->string (code-lines)) " lines\n"))))
      ((and (> reply 0) (not answered)) (not-found rq)) ((kept-out u repo mode i) => values)
      (else
       (let* ((known? (and (> reply 0) (not pending?) (value "SELECT id FROM comment WHERE issue_id = ? AND tree_path = ? AND line = ? AND type = 21 LIMIT 1" (id-of i) path line))) (review (if known? answered (pending-review u i))) (latest (known-id directory (of "latest_commit_id"))))
@@ -235,7 +236,8 @@
   #f)
 (define-long-action! "commits"
   (lambda (rq u repo o mode directory i form rest)
-    (if (and (= (length rest) 3) (rx-find "^[a-f0-9]{4,64}$" (car rest)) (equal? (cdr rest) '("reviews" "submit"))) (submit-form rq u repo mode directory i form) (not-found rq)))
+    (if (and (= (length rest) 3) (rx-find "^[a-f0-9]{4,64}$" (car rest)) (equal? (cdr rest) '("reviews" "submit"))) (submit-form rq u repo mode directory i form)
+      (if (pair? rest) (note-form rq u repo mode directory (car rest) (cdr rest) form (string-append (link-to-issue repo i) "/commits/")) (not-found rq))))
   #f)
 
 ;; {"files": {name: seen?, …}, "headCommitSHA": id}

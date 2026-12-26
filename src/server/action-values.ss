@@ -10,7 +10,7 @@
 (def (value-by-id table whose id) (row (string-append "SELECT * FROM " table " WHERE repo_id = ? AND owner_id = ? AND id = ?") (cdr whose) (if (zero? (cdr whose)) (car whose) 0) id))
 (def (secret-name? s) (and (<= (string-length s) 255) (rx-find "^(?i:[A-Z_][A-Z0-9_]*)$" s) (not (rx-find "^(?i:FORGEJO_|GITEA_|GITHUB_)" s)) #t))
 (def (variable-name? s) (and (secret-name? s) (not (string=? (string-upcase s) "CI"))))
-(def (one-line-ends s) (string-subst s "\r\n" "\n"))
+(def (one-line-ends s) (text-subst s "\r\n" "\n"))
 
 ;;; Variables
 

@@ -278,7 +278,8 @@
 
 (def issue-pages (make-hash-table-string))  ; "new" … => a procedure as below; "" is one issue's page
 (def (define-issue-page! name handler) (hash-put! issue-pages name handler))
-(def pull-download (make-parameter #f))     ; N.diff and N.patch: pulls.ss
+;; N.diff and N.patch: pulls.ss; what scripts ask, and feeds: issue-extras.ss
+(def pull-download (make-parameter #f)) (def issue-suggestions (make-parameter #f)) (def issue-parts (make-parameter #f)) (def issue-feeds (make-parameter #f))
 ;; where its issues are kept elsewhere: that place, or the address of one when it says how those are made
 (def (tracker-place repo rest)
   (let* ((s (value "SELECT config FROM repo_unit WHERE repo_id = ? AND type = 7" (hash-ref repo 'id))) (t (and s (with-catch (lambda (_) #f) (lambda () (string->json (text s) (JSONReadOptions object-as-hash: #t))))))
@@ -286,22 +287,26 @@
     (cond
      ((string=? home "") #f) ((null? rest) home)
      ((and (null? (cdr rest)) (rx-find "^[1-9][0-9]{0,14}$" (car rest)) (member (of 'ExternalTrackerStyle) '("" "numeric")))
-      (if (string=? format "") home (foldl (lambda (p s) (string-subst s (car p) (cdr p))) format (list (cons "{user}" (path-escape (hash-ref repo 'owner_name))) (cons "{repo}" (path-escape (hash-ref repo 'name))) (cons "{index}" (car rest))))))
+      (if (string=? format "") home (foldl (lambda (p s) (text-subst s (car p) (cdr p))) format (list (cons "{user}" (path-escape (hash-ref repo 'owner_name))) (cons "{repo}" (path-escape (hash-ref repo 'name))) (cons "{index}" (car rest))))))
      (else #f))))
 (def (issues-handler pull?)
   (lambda (rq repo o mode directory refs home rest)
     (cond
+     ((and (not pull?) (equal? rest '("suggestions"))) ((issue-suggestions) rq repo mode))
      ((and (not pull?) (can? mode repo 7 1) (tracker-place repo rest)) => redirect)
      ((not (can? mode repo (if pull? 3 2) 1)) (not-found rq))
      ((null? rest) (list-page rq repo o mode pull?))
      ((and pull? (null? (cdr rest)) (rx-find "^([1-9][0-9]{0,14})[.](diff|patch)$" (car rest)))
       => (lambda (m) (let (i (issue-row repo (string->number (cadr m)))) (if (and i (on? (hash-ref i 'is_pull))) ((pull-download) rq directory i (caddr m)) (not-found rq)))))
+     ((and (null? (cdr rest)) (rx-find "^([1-9][0-9]{0,14})[.](rss|atom)$" (car rest)))
+      => (lambda (m) (let (i (issue-row repo (string->number (cadr m)))) (if (and i (eq? pull? (on? (hash-ref i 'is_pull)))) ((issue-feeds) rq repo i (string=? (caddr m) "atom")) (not-found rq)))))
      ((hash-get issue-pages (car rest)) => (lambda (handler) (handler rq repo o mode directory refs pull? (cdr rest))))
      ((and (rx-find "^[1-9][0-9]{0,14}$" (car rest)) (hash-get issue-pages ""))
       => (lambda (handler)
            (let (i (issue-row repo (string->number (car rest))))
              (cond ((or (not i) (not (can? mode repo (if (on? (hash-ref i 'is_pull)) 3 2) 1))) (not-found rq))
-                   ((not (eq? pull? (on? (hash-ref i 'is_pull)))) (redirect (issue-link repo (hash-ref i 'index) (not pull?))))
+                   ((and (pair? (cdr rest)) (member (cadr rest) '("info" "content-history"))) ((issue-parts) rq repo mode i (cdr rest)))
+                   ((and (not (eq? pull? (on? (hash-ref i 'is_pull)))) (not (equal? (cdr rest) '("summary-card")))) (redirect (issue-link repo (hash-ref i 'index) (not pull?))))
                    (else (handler rq repo o mode directory refs i (cdr rest)))))))
      (else (no-such-page rq)))))
 (define-repo-page! "issues" (issues-handler #f))

@@ -72,7 +72,7 @@
 
 ;;; Giving a file out
 
-(def (escaped-name s) (string-subst (string-subst s "\\" "\\\\") "\"" "\\\""))
+(def (escaped-name s) (text-subst (text-subst s "\\" "\\\\") "\"" "\\\""))
 (def (named-as name) (list (cons "Content-Disposition" (string-append "attachment; filename=\"" (escaped-name (list->string (filter (lambda (c) (char<=? #\space c)) (string->list name)))) "\"; filename*=UTF-8''" (path-escape name))) '("Access-Control-Expose-Headers" . "Content-Disposition")))
 (def (give at f (kind "application/octet-stream") (name (hash-ref f 'name)) . headers)
   (let* ((b (blob-by-id (hash-ref f 'blob_id))) (rq (place-rq at)))
@@ -97,7 +97,7 @@
   (let (condition (string-append " FROM package_version JOIN package ON package.id = package_version.package_id WHERE package_version.id IN (SELECT max(package_version.id)" version-from "AND package.owner_id = ? AND package.type = ? AND package.lower_name LIKE ? ESCAPE '\\' GROUP BY package_version.package_id)"))
     (let (args [(id-of (place-owner at)) (place-type at) (string-append "%" (like-text (string-downcase q)) "%")])
       (values (apply rows (string-append "SELECT package_version.*" condition " ORDER BY " order " LIMIT ? OFFSET ?") (append args [take skip])) (apply value (string-append "SELECT count(*)" condition) args)))))
-(def (like-text s) (string-subst (string-subst (string-subst s "\\" "\\\\") "%" "\\%") "_" "\\_"))
+(def (like-text s) (text-subst (text-subst (text-subst s "\\" "\\\\") "%" "\\%") "_" "\\_"))
 
 ;;; Fields of JSON somebody sent, of the kind they should be
 

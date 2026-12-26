@@ -36,12 +36,14 @@
           (else (string-append "/avatars/" a)))))
 (def (visibility n) (new-object 'Visibility 'Number (or n 0) 'IsPublic (eqv? n 0) 'IsLimited (eqv? n 1) 'IsPrivate (eqv? n 2) 'String (case n ((1) "limited") ((2) "private") (else "public"))))
 
+;; may they write programs git runs at a push (git-hooks.ss)?
+(def (may-edit-hooks? u) (and u (not (setting-on? "security.DISABLE_GIT_HOOKS" #t)) (or (on? (hash-ref u 'is_admin)) (on? (hash-ref u 'allow_git_hook)))))
 (def (user-object u)
   (let* ((of (cut hash-ref u <>)) (name (of 'name)) (link (string-append "/" (path-escape name))) (organization? (eqv? (of 'type) 1)))
     (new-object 'User 'OrganisationLink (string-append "/org" link) 'ID (of 'id) 'Name name 'LowerName (of 'lower_name) 'FullName (text (of 'full_name)) 'Email (of 'email) 'Theme (text (of 'theme)) 'IsAdmin (on? (of 'is_admin)) 'IsActive (on? (of 'is_active))
       'HomeLink link 'HTMLURL (string-append (app-url) (path-escape name)) 'IsOrganization organization? 'IsIndividual (eqv? (of 'type) 0) 'DisplayName (if (string=? (string-trim (text (of 'full_name))) "") name (of 'full_name)) 'GetDisplayName (display-name u)
       'Visibility (visibility (of 'visibility)) 'AvatarLink (lambda _ (outside-link (avatar-link u 0)))
-      'AvatarLinkWithSize (lambda (ctx size) (avatar-link u size)) 'CanCreateOrganization (or (on? (of 'is_admin)) (on? (of 'allow_create_organization)))
+      'AvatarLinkWithSize (lambda (ctx size) (avatar-link u size)) 'CanEditGitHook (may-edit-hooks? u) 'CanCreateOrganization (or (on? (of 'is_admin)) (on? (of 'allow_create_organization)))
       'EnableRepoUnitHints (on? (of 'enable_repo_unit_hints)) 'NumRepos (or (of 'num_repos) 0) 'ShortName (cut ellipsis name <>) 'KeepEmailPrivate (on? (of 'keep_email_private)) 'GetShortDisplayNameLinkHTML (html (string-append "<a class=\"author text black tw-font-semibold muted\" href=\"" link "\">" (html-text (display-name u)) "</a>")))))
 
 (def avatar-utils
@@ -137,7 +139,7 @@
     (and owner
          (or (repo-by-name owner repo-name) (let (r (row "SELECT redirect_repo_id FROM repo_redirect WHERE owner_id = ? AND lower_name = ?" (hash-ref owner 'id) (string-downcase repo-name))) (and r (repo-by-id (hash-ref r 'redirect_repo_id))))))))
 (def (mode-of doer repo-id) (let* ((r (repo-by-id repo-id)) (owner (and r (user-by-id (hash-ref r 'owner_id))))) (if owner (access-mode doer owner r) 0)))
-(def (repo-units repo) (map (cut hash-ref <> 'type) (rows "SELECT type FROM repo_unit WHERE repo_id = ?" (hash-ref repo 'id))))
+(def (repo-units repo) (let (off ((vector-ref switched-off 0))) (filter (lambda (t) (not (memv t off))) (map (cut hash-ref <> 'type) (rows "SELECT type FROM repo_unit WHERE repo_id = ?" (hash-ref repo 'id))))))
 (def (permission-object mode units)
   (let (can (lambda (least) (lambda (u) (let (unit (unit-number u)) (and (>= (unit-mode mode unit) least) (memv unit units) #t)))))
     (new-object 'Permission 'AccessMode mode 'IsAdmin (at-least? mode 3) 'IsOwner (at-least? mode 4) 'HasAccess (at-least? mode 1) 'CanRead (can 1) 'CanWrite (can 2)
@@ -155,13 +157,15 @@
 (def (ssh-link repo)
   (let ((user (setting "server.SSH_USER" (setting "server.BUILTIN_SSH_SERVER_USER" (setting "RUN_USER" "git")))) (domain (setting "server.SSH_DOMAIN" (setting "server.DOMAIN" "localhost"))) (port (setting "server.SSH_PORT" "22"))
         (path (string-append (path-escape (hash-ref repo 'owner_name)) "/" (path-escape (hash-ref repo 'name)) ".git")))
-    (if (string=? port "22") (string-append user "@" domain ":" path) (string-append "ssh://" user "@" domain ":" port "/" path))))
+    (let (domain (if (and (string-index domain #\:) (not (string-prefix? "[" domain))) (string-append "[" domain "]") domain))
+      (cond ((not (string=? port "22")) (string-append "ssh://" user "@" domain ":" port "/" path)) ((setting-on? "repository.USE_COMPAT_SSH_URI" #t) (string-append "ssh://" user "@" domain "/" path)) (else (string-append user "@" domain ":" path))))))
 (def (url-host url) (let (m (rx-find "^[a-zA-Z][a-zA-Z0-9+.-]*://([^/?#]*)" url)) (if m (last (string-split (cadr m) #\@)) "")))
 (def switched-off (vector (lambda () [])))         ; the units switched off for the whole server: `repositories` says which
 ;; is all on that Forgejo proposes to switch on? One of a group is enough; releases aren't among them
 (def (all-units? has)
   (let (off ((vector-ref switched-off 0)))
     (andmap (lambda (group) (let (there (filter (lambda (u) (not (memv u off))) group)) (or (null? there) (ormap has there)))) '((1) (3) (8) (9) (10) (2 7) (5 6)))))
+(def (flags-of repo) (map (cut hash-ref <> 'name) (rows "SELECT name FROM forgejo_repo_flag WHERE repo_id = ? ORDER BY id" (hash-ref repo 'id)))) ; flags.ss
 (def (repo-object repo owner units)
   (let* ((of (cut hash-ref repo <>)) (link (repo-link repo)) (full (string-append (of 'owner_name) "/" (of 'name))) (url (string-append (app-url) (substring link 1 (string-length link))))
          (has (lambda (u) (and (memv u units) #t))) (int (lambda (n) (or (of n) 0))))
@@ -171,8 +175,9 @@
       'NumStars (int 'num_stars) 'NumWatches (int 'num_watches) 'NumForks (int 'num_forks) 'NumOpenIssues (lambda _ (count-issues repo #f #f)) 'NumOpenPulls (lambda _ (count-issues repo #t #f))
       'NumOpenProjects (- (int 'num_projects) (int 'num_closed_projects)) 'NumOpenMilestones (- (int 'num_milestones) (int 'num_closed_milestones)) 'ObjectFormatName (of 'object_format_name)
       'Size (int 'size) 'SizeDetailsString (lambda _ (if (and (zero? (int 'lfs_size)) (not (setting-on? "server.LFS_START_SERVER" #f))) (tr-text "repo.size_format.no_lfs" "git" (size-text (int 'git_size))) (tr-text "repo.size_format" "git" (size-text (int 'git_size)) "lfs" (size-text (int 'lfs_size))))) 'ArchivedUnix (int 'archived_unix) 'UpdatedUnix (int 'updated_unix)
+      'IsFlagged (lambda _ (pair? (flags-of repo))) 'ListFlags (lambda _ (map (lambda (name) (new-object 'RepoFlag 'Name name)) (flags-of repo)))
       'CanCreateBranch (not (on? (of 'is_mirror))) 'CanEnableEditor (not (or (on? (of 'is_mirror)) (on? (of 'is_archived)))) 'CanEnablePulls (not (or (on? (of 'is_mirror)) (on? (of 'is_empty)))) 'AllowsPulls (lambda _ (has 3))
       'UnitEnabled (lambda (ctx u) (has (unit-number u))) 'AllUnitsEnabled (lambda _ (all-units? has)) 'DescriptionHTML (lambda _ ((vector-ref describe 0) (text (of 'description))))
-      'RelAvatarLink (lambda _ (let (a (text (of 'avatar))) (if (string=? a "") "" (string-append "/repo-avatars/" (path-escape a))))) 'CommitLink (lambda (id) (string-append link "/commit/" id)) 'CloneLink (clone-object repo url) 'GetWikiBranchName (let (b (text (of 'wiki_branch))) (if (string=? b "") (setting "repository.DEFAULT_BRANCH" "main") b)))))
+      'RelAvatarLink (lambda _ (let (a (text (of 'avatar))) (if (string=? a "") (if (string=? (setting "picture.REPOSITORY_AVATAR_FALLBACK" "none") "random") (string-append "/repo-avatars/" (number->string (of 'id))) (if (string=? (setting "picture.REPOSITORY_AVATAR_FALLBACK" "none") "image") (setting "picture.REPOSITORY_AVATAR_FALLBACK_IMAGE" "/assets/img/repo_default.png") "")) (string-append "/repo-avatars/" (path-escape a))))) 'CommitLink (lambda (id) (string-append link "/commit/" id)) 'CloneLink (clone-object repo url) 'GetWikiBranchName (let (b (text (of 'wiki_branch))) (if (string=? b "") (setting "repository.DEFAULT_BRANCH" "main") b)))))
 (def (clone-object repo url) (new-object 'CloneLink 'HTTPS (string-append url ".git") 'SSH (ssh-link repo)))
 

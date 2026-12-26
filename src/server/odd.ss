@@ -1,6 +1,6 @@
 ;;; odd.ss: text with the characters marked that can hide what it says: invisible ones, those that turn the direction, and
 ;;; those that look like another (modules/charset/escape_stream.go; data/odd-characters.tsv).
-(import :std/string/misc "../template/value" "settings" "locale" "helpers")
+(import (only-in "../text/patterns" text-subst) :std/string/misc "../template/value" "settings" "locale" "helpers")
 (export mark-odd mark-odd-html escape-status)
 
 ;; where the text is shown: "file-view", "diff" or "wiki"; [ui].SKIP_ESCAPE_CONTEXTS leaves some of them alone
@@ -58,7 +58,7 @@
 (def (all-plain? s) (let loop ((i 0)) (or (= i (string-length s)) (and (plain? (string-ref s i)) (loop (+ i 1))))))
 (def (words-in s)
   (if (not (string-index s #\&)) s
-    (let loop ((l '(("&lt;" . "<") ("&gt;" . ">") ("&#34;" . "\"") ("&#39;" . "'") ("&amp;" . "&"))) (s s)) (if (null? l) s (loop (cdr l) (string-subst s (caar l) (cdar l)))))))
+    (let loop ((l '(("&lt;" . "<") ("&gt;" . ">") ("&#34;" . "\"") ("&#39;" . "'") ("&amp;" . "&"))) (s s)) (if (null? l) s (loop (cdr l) (text-subst s (caar l) (cdar l)))))))
 (def (mark-odd-html s (where "file-view"))
   (if (or (all-plain? s) (not (looked-at? where))) (values s [])
     (let ((found []) (n (string-length s)))

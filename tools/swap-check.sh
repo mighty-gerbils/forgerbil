@@ -21,13 +21,10 @@ if [ "$v" = 305/44 ]; then
   else m=$(($(grep -c . "$here/migrations.txt") - $(q "$db" "SELECT count(*) FROM forgejo_migration WHERE id IN ($all)"))); [ $m = 0 ] || echo "The tables are of an older Forgejo: Forgerbil makes $m changes at its first start. Keep a copy of the database."; fi
 fi
 echo "Not served yet, and used here:"
-n "\"user\" WHERE type = 0 AND passwd <> '' AND passwd_hash_algo NOT LIKE 'pbkdf2\$%'" "accounts whose password is kept another way than pbkdf2: can't sign in until they did so once on Forgejo"
-n "login_source WHERE is_active" "other ways to sign in (LDAP, OAuth, ...)"
+n "\"user\" WHERE type = 0 AND passwd <> '' AND passwd_hash_algo <> '' AND passwd_hash_algo NOT LIKE 'pbkdf2%' AND passwd_hash_algo NOT LIKE 'argon2%' AND passwd_hash_algo NOT LIKE 'scrypt%' AND passwd_hash_algo NOT LIKE 'bcrypt%'" "accounts whose password is kept in a way that isn't known: can't sign in until it is set anew"
+n "login_source WHERE is_active AND type NOT IN (2, 3, 5, 6)" "sources of accounts that aren't there (PAM, SSPI): LDAP, SMTP, OAuth2 and OpenID Connect are"
+n "login_source WHERE is_active AND type = 6 AND cfg LIKE '%\"Provider\":\"twitter\"%'" "Twitter as a service to sign in by"
+n "user_open_id" "addresses to sign in by OpenID 2: not served, OpenID Connect is"
 n "public_key WHERE type = 3" "SSH certificates (principals): refused; ordinary and deploy keys work"
-n "protected_branch WHERE require_signed_commits" "protected branches that take signed commits only: pushes work, merging by the pages doesn't (no key of the server's own)"
-n "webhook WHERE is_active AND type = 'sourcehut_builds'" "webhooks for sourcehut builds: not sent"
-n "action_run" "runs of Actions"
-n "package WHERE type NOT IN ('generic', 'container', 'npm', 'pypi', 'go', 'helm', 'composer', 'maven', 'cargo')" "packages of kinds that aren't there"
-n "mirror WHERE lfs_enabled" "mirrors that bring LFS files along: only the code comes"
 [ $bad = 0 ] && echo "      0  nothing found"
 exit $((bad > 0))

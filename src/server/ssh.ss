@@ -3,7 +3,7 @@
 ;;; server whose a key is, and what a session may do, at /api/internal/ssh/…, with a secret made at each start (cmd/serv.go,
 ;;; routers/private/serv.go). The script then runs the one git command it is told, and says when a push is over.
 (import (only-in "lfs" lfs-on? lfs-token) :std/error :std/io :std/os/process :std/string/misc "../text/patterns" :std/encoding/hex :std/encoding/base64 (only-in :std/crypto/random random-bytes) (only-in :std/crypto/digest sha256)
-        "../template/value" "settings" "helpers" "db" "git" "model" "web" "repo" "protection" "pushes" (only-in "password" same?))
+        "../template/value" "settings" "helpers" "db" "git" (only-in "git-hooks" own-hooks?) "model" "web" "repo" "protection" "pushes" (only-in "password" same?) (only-in "repositories" push-maker))
 (export start-ssh! ssh-call)
 
 (def folder "/tmp/forgerbil-ssh")
@@ -54,7 +54,7 @@
       (let* ((large? (string=? (car words) "git-lfs-authenticate")) (need (if large? (if (string=? (caddr words) "upload") 2 1) (cdr (assoc (car words) verbs)))) (path (let (p (cadr words)) (if (string-prefix? "/" p) (substring p 1 (string-length p)) p))) (i (or (string-index path #\/) (no! "Invalid repository path")))
              (owner-name (substring path 0 i)) (asked (without-git (substring path (+ i 1) (string-length path)))) (wiki (wiki-name asked)) (name (or wiki asked)) (unit (if wiki 5 1)) (u (and (not deploy?) (key-user key))))
         (when (or (not (rx-find "^[0-9A-Za-z_.-]+$" name)) (not (rx-find "^[0-9A-Za-z_.-]+$" owner-name))) (no! "Invalid repo name"))
-        (let* ((full (string-append owner-name "/" asked)) (gone (lambda () (no! "Cannot find repository: " full))) (owner (or (user-by-name owner-name) (gone))) (repo (let (r (or (repo-by-name owner name) (gone))) (if wiki (as-wiki r) r)))
+        (let* ((full (string-append owner-name "/" asked)) (gone (lambda () (no! "Cannot find repository: " full))) (owner (or (user-by-name owner-name) (gone))) (repo (let (r (or (repo-by-name owner name) (let (make! (and u (= need 2) (not large?) (not wiki) (pushes-checked?) (push-maker u owner name #t))) (and make! (make!) (repo-by-name owner name))) (gone))) (if wiki (as-wiki r) r)))
                (deploy (and deploy? (or (row "SELECT * FROM deploy_key WHERE key_id = ? AND repo_id = ?" (hash-ref key 'id) (hash-ref repo 'id)) (gone))))
                (allowed (if deploy? (if (memv unit (repo-units repo)) (min 2 (or (hash-ref deploy 'mode) 0)) 0) (let (mode (access-mode u owner repo)) (cond ((can? mode repo unit 2) 2) ((can? mode repo unit 1) 1) (else 0))))))
           (when (or (= allowed 0) (and (eqv? (hash-ref owner 'type) 0) (not (on? (hash-ref owner 'is_active))))) (gone)) ; the same as for one that isn't there: Forgejo tells the difference
@@ -71,7 +71,7 @@
           (if large?                     ; who asks gets a token for this repository only (a deploy key's: its owner's name), good for a day
             (say 0 (go-json (go-map 'header (go-map 'Authorization (string-append "Bearer " (lfs-token (hash-ref repo 'id) (hash-ref (or u owner) 'id) (caddr words) (seconds-of (setting "server.LFS_HTTP_AUTH_EXPIRY" "24h") 86400))))
                                     'href (string-append (app-url) (path-escape (hash-ref repo 'owner_name)) "/" (path-escape (hash-ref repo 'name)) ".git/info/lfs"))))
-          (string-append "run\n" (if (> need 1) (push-begins! (or u owner) repo deploy?) "-") "\n" (substring (car words) 4 (string-length (car words))) "\n" (repo-path repo) "\n"))))))))
+          (string-append "run\n" (if (> need 1) (push-begins! (or u owner) repo deploy?) "-") "\n" (substring (car words) 4 (string-length (car words))) "\n" (repo-path repo) "\n" (if (and (> need 1) (own-hooks? (repo-path repo))) "own\n" "")))))))))
 
 (def (key-user key)
   (let (u (or (user-by-id (hash-ref key 'owner_id)) (no! "Cannot find the owner of key: " (number->string (hash-ref key 'id)))))
@@ -170,7 +170,7 @@
                 (write-private! (string-append folder "/secret") (string-append secret "\n"))
                 (write-private! (string-append folder "/address") (string-append (server-address) "\n"))
                 (write-private! (string-append folder "/environment") (joined (cons (string-append "FORGERBIL_ADDRESS=" (server-address)) (environment [])) "\n"))
-                (write-private! (string-append folder "/receive") (joined push-arguments " "))
+                (write-private! (string-append folder "/receive") (joined push-arguments " ")) (write-private! (string-append folder "/receive-own") (joined (with-own push-arguments) " "))
                 (write-private! (string-append folder "/config") (settings-text user port keys))
                 (spawn keep-running!) (spawn (lambda () (let loop () (thread-sleep! 3600) (sweep!) (loop))))
                 (log-line "forgerbil: git over SSH at port " port " as " user)))))))))) 

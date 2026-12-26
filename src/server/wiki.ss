@@ -19,18 +19,18 @@
           (else (loop (cdr l) (cons (if (and plus? (= (car l) 43)) 32 (car l)) out))))))
 (def (dashed? s) (string-suffix? ".-" s))
 (def (without-end s end) (if (string-suffix? end s) (substring s 0 (- (string-length s) (string-length end))) s))
-(def (plain-name s) (let (s (if (dashed? s) (without-end s ".-") (string-subst s "-" " "))) (or (unescaped s #t) s)))
-(def (web-name s dashed?) (query-escape (if (or dashed? (string-index s #\-) (string-suffix? ".md" s)) (string-append s ".-") (string-subst s " " "-"))))
+(def (plain-name s) (let (s (if (dashed? s) (without-end s ".-") (text-subst s "-" " "))) (or (unescaped s #t) s)))
+(def (web-name s dashed?) (query-escape (if (or dashed? (string-index s #\-) (string-suffix? ".md" s)) (string-append s ".-") (text-subst s " " "-"))))
 (def (flat s)                               ; one name, however many slashes were in it
-  (let loop ((l (string-split (string-subst s "\\" "/") #\/)) (out []))
+  (let loop ((l (string-split (text-subst s "\\" "/") #\/)) (out []))
     (cond ((null? l) (joined (reverse out) "%2F")) ((member (car l) '("" ".")) (loop (cdr l) out)) ((string=? (car l) "..") (loop (cdr l) (if (pair? out) (cdr out) out))) (else (loop (cdr l) (cons (car l) out))))))
 
 (def (file-of web)                          ; one that ends with .md is a file's own name
-  (if (string-suffix? ".md" web) (string-subst (flat (or (unescaped web #f) "")) "%2F" "/")
-    (string-append (string-subst (string-subst (web-name (plain-name web) (dashed? web)) "%20" " ") "+" " ") ".md")))
+  (if (string-suffix? ".md" web) (text-subst (flat (or (unescaped web #f) "")) "%2F" "/")
+    (string-append (text-subst (text-subst (web-name (plain-name web) (dashed? web)) "%20" " ") "+" " ") ".md")))
 (def (web-of file)                          ; #f: not a page
   (and (string-suffix? ".md" file)
-       (let* ((s (without-end file ".md")) (name (unescaped (if (dashed? s) (without-end s ".-") (string-subst s "-" " ")) #t))) (and name (web-name name (dashed? s))))))
+       (let* ((s (without-end file ".md")) (name (unescaped (if (dashed? s) (without-end s ".-") (text-subst s "-" " ")) #t))) (and name (web-name name (dashed? s))))))
 (def (title-of web) (plain-name (if (string-suffix? ".md" web) (let (s (without-end web ".md")) (or (unescaped s #f) s)) web)))
 (def (web-from-title title) (let (s (flat (web-name (string-trim title) #f))) (if (string=? s "") "unnamed" s)))
 (def (reserved? web) (member (plain-name web) '("_pages" "_new" "_edit" "raw")))

@@ -1,0 +1,20 @@
+;;; check.ss: gen.go's cases, tried with reply.ss, html-text.ss, mime.ss and incoming.ss: gxi test/incoming/check.ss <cases.json>
+(import :std/encoding/json :std/encoding/base64 :std/encoding/base32 :std/string/misc :forgerbil/src/text/reply :forgerbil/src/text/html-text :forgerbil/src/text/mime (only-in :forgerbil/src/server/incoming gob-int gob-byte gob-bytes unpack))
+(def (part-line p) (string-append (mail-part-type p) " " (mail-part-file-name p) " " (number->string (u8vector-length (mail-part-body p)))))
+(def (main file)
+  (let ((tried 0) (bad 0) (l (string->json (call-with-input-file [path: file char-encoding: 'UTF-8] (lambda (in) (read-line in #f))) (JSONReadOptions object-as-hash: #t))))
+    (for-each
+     (lambda (c)
+       (let* ((of (cut hash-ref c <>)) (kind (of "kind"))
+              (check (lambda (what want got) (set! tried (+ tried 1)) (unless (equal? want got) (set! bad (+ bad 1)) (displayln "FAILED " kind " " (of "name") " " what ":\n   got " (object->string got) "\n  want " (object->string want)))))
+              (in (hash-get c "in")))
+         (with-catch
+          (lambda (e) (set! bad (+ bad 1)) (displayln "FAILED " kind " " (of "name") ": " (call-with-output-string (cut display-exception e <>))))
+          (lambda ()
+            (case (string->symbol kind)
+              ((reply) (check "" (string-trim (of "want")) (string-trim (mail-reply in)))) ((html) (check "" (of "want") (html->plain-text in)))
+              ((gob) (let* ((n (of "n")) (x (make-u8vector (bitwise-and n 255) 120)) (b (u8vector-append (gob-int n) (gob-byte 2) (gob-bytes x)))) (check "" (of "want") (base32-encode b)) (check "back" [n 2 x] (unpack b 0 '(int byte bytes)))))
+              (else (let (m (read-mail (base64-decode in))) (check "text" (string-trim (of "want")) (string-trim (mail-text m html->plain-text))) (check "subject" (of "subject") (mail-header m "subject")) (check "to" (of "to") (string-join (mail-addresses m "to") " ")) (check "files" (of "files") (map part-line (mail-files m))))))))))
+     l)
+    (displayln tried " tried, " bad " failed") (exit (if (zero? bad) 0 1))))
+(main (car (reverse (command-line))))

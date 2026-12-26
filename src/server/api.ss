@@ -34,13 +34,18 @@
          (asked (if (setting-on? "security.DISABLE_QUERY_AUTH_TOKEN" #f) "" (let (t (query rq "token")) (if (string=? t "") (query rq "access_token") t))))
          (bearer (cond ((not (string=? asked "")) asked) ((and (= (length words) 2) (member (string-downcase (car words)) '("token" "bearer"))) (cadr words)) (else #f))))
     (cond
-     (bearer (let (t (token-row bearer)) (or (if t (by-token rq t) (or (by-task rq bearer) (by-grant rq bearer))) (refused))))
+     (bearer (let (t (token-row bearer)) (or (if t (by-token rq t) (or (by-task rq bearer) (by-grant rq bearer) (integration-callers rq bearer))) (refused))))
      ((and (pair? words) (string=? (string-downcase (car words)) "basic") (>= (string-length h) 6))
       (let (c (by-basic rq h)) (if (call? c) c (case c ((tries) (stop 429 "Too many wrong passwords. Try again in ten minutes.")) ((factor) (stop 401 "This account has a second factor: a token is needed, or the right one-time code in X-Forgejo-OTP.")) (else (refused))))))
+     ((and (null? words) (proxied-caller rq #t)) => identity)
      (else (make-call rq #f #f 'all #f #f #f 0 [])))))
 ;; a job of a workflow, by its own token while it runs (action-tasks.ss). It is nobody: no account of its own, no organisations, no administration
 (def task-callers (lambda (token) #f)) (def (set-task-callers! f) (set! task-callers f))
 (def task-scopes '("write:repository" "write:issue" "write:package" "read:organization" "read:user" "read:misc"))
+;; somebody the proxy names (proxied.ss): (rq api?) => a call, or #f
+(def proxied-caller (lambda _ #f)) (def (set-proxied-caller! f) (set! proxied-caller f))
+;; a token another server signed (integrations.ss) => a call, or #f
+(def integration-callers (lambda (rq token) #f)) (def (set-integration-callers! f) (set! integration-callers f))
 (def (by-task-number rq id) (let (u (task-callers id)) (and u (make-call rq u task-scopes 'all 'token #f #f 0 []))))
 (def (by-task rq token) (let (u (task-callers token)) (and u (make-call rq u task-scopes 'all 'token #f #f 0 []))))
 (def (refused) (stop 401 "The token or the password is not right.\n"))
@@ -61,7 +66,7 @@
     (if (not pair) 'wrong
       (let* ((name (car pair)) (password (cdr pair)) (secret (if (member password '("" "x-oauth-basic")) name password)) (t (token-row secret)))
         (cond
-         ((and (not t) (or (by-task rq secret) (by-grant rq secret))) => identity)
+         ((and (not t) (or (by-task rq secret) (by-grant rq secret) (integration-callers rq secret))) => identity)
          (t (or (by-token rq t) 'wrong)) ((not (setting-on? "service.ENABLE_BASIC_AUTHENTICATION" #t)) 'wrong) ((too-many-tries? name) 'tries)
          (else (let (u (checked-user name password)) (cond ((not u) (wrong-try! name) 'wrong) ((second-factor-fault rq u) => identity) (else (make-call rq u #f 'all 'password #f #f 0 []))))))))))
 ;; a password isn't enough for who has a second factor: a one-time code has to come with it (X-Forgejo-OTP), and who has security keys needs a token
@@ -71,7 +76,8 @@
 ;; who git over HTTP is for: the same names, passwords and tokens, but only as "Basic". => a call, or #f: nobody, or not right
 (def (git-caller rq)
   (let (h (string-trim (or (header rq "Authorization") "")))
-    (and (>= (string-length h) 6) (string=? (string-downcase (substring h 0 6)) "basic ") (let (c (by-basic rq h)) (and (call? c) (not (barred? (call-user c))) (not (and (eq? (call-how c) 'password) (second-factor? (call-user c)))) c)))))
+    (if (string=? h "") (let (c (proxied-caller rq #f)) (and c (not (barred? (call-user c))) c))
+     (and (>= (string-length h) 6) (string=? (string-downcase (substring h 0 6)) "basic ") (let (c (by-basic rq h)) (and (call? c) (not (barred? (call-user c))) (not (and (eq? (call-how c) 'password) (second-factor? (call-user c)))) c))))))
 ;; a token's owner may have been shut out since
 (def (barred? u) (or (not (on? (hash-ref u 'is_active))) (on? (hash-ref u 'prohibit_login)) (on? (hash-ref u 'must_change_password)) (lacks-second-factor? u)))
 (def (git-allowed? c push?) (or (not (call-scope c)) (has-scope? (call-scope c) push? "repository")))

@@ -84,7 +84,7 @@
        (and (or (is? "PUT") (is? "DELETE"))
             (begin
               (may-write! at)
-              (let (v (if (is? "PUT") (or (version-named (place-owner at) "npm" name (string-subst (utf8->string (whole-body at 1024)) "\"" "")) (gone!)) (let (l (versions name)) (and (pair? l) (car l)))))
+              (let (v (if (is? "PUT") (or (version-named (place-owner at) "npm" name (text-subst (utf8->string (whole-body at 1024)) "\"" "")) (gone!)) (let (l (versions name)) (and (pair? l) (car l)))))
                 (when v (unless (name-and-version-ok? tag) (loses! 400 "The tag name is invalid")) (in-transaction (lambda () (set-tag! (hash-ref v 'package_id) (and (is? "PUT") v) tag)))) (bare 200)))))
       (else #f)))
   (def (one name rest)

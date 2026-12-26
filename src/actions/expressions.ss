@@ -1,7 +1,7 @@
 ;;; expressions.ss: the language in `${{ … }}` of workflows, as Forgejo's runner reads it (act's exprparser and rhysd/actionlint, which are MIT): the same
 ;;; values, coercions and words of errors. What is evaluated comes from repositories: nothing here reaches further than the contexts it is given.
 ;;; Values: #!void (null), #t, #f, exact integers, floats, texts, lists, hashes with texts for keys, and the contexts below.
-(import :std/string/misc :std/encoding/json)
+(import (only-in "../text/patterns" text-subst) :std/string/misc :std/encoding/json)
 (export #t)
 
 (defstruct expression-error (words what key more)) ; what: #f, or what couldn't be known here: job-output (key: job, more: output), matrix, env, secrets
@@ -50,7 +50,7 @@
     (let loop ()
       (set! at (+ at 1))
       (cond ((end?) (unexpected "end of string literal" "'''"))
-            ((char=? (peek) #\') (set! at (+ at 1)) (if (char=? (peek) #\') (loop) (vector 'STRING (string-subst (substring s (+ from 1) (- at 1)) "''" "'"))))
+            ((char=? (peek) #\') (set! at (+ at 1)) (if (char=? (peek) #\') (loop) (vector 'STRING (text-subst (substring s (+ from 1) (- at 1)) "''" "'"))))
             (else (loop)))))
   (def (next)
     (skip (lambda (c) (memv c '(#\space #\newline #\return #\tab))))
@@ -132,7 +132,7 @@
   (def (level e) (case (car e) ((or) 0) ((and) 1) ((cmp) 2) ((not) 3) (else 4)))
   (def (in least e) (let (s (expression->text e)) (if (< (level e) least) (string-append "(" s ")") s)))
   (case (car e)
-    ((const) (let (v (cadr e)) (if (string? v) (string-append "'" (string-subst v "'" "''") "'") (as-text* v))))
+    ((const) (let (v (cadr e)) (if (string? v) (string-append "'" (text-subst v "'" "''") "'") (as-text* v))))
     ((var) (cadr e)) ((dot) (string-append (in 4 (cadr e)) "." (caddr e))) ((star) (string-append (in 4 (cadr e)) ".*"))
     ((at) (string-append (in 4 (cadr e)) "[" (expression->text (caddr e)) "]")) ((not) (string-append "!" (in 3 (cadr e))))
     ((cmp) (string-append (in 3 (caddr e)) " " (symbol->string (cadr e)) " " (in 2 (cadddr e))))
@@ -167,7 +167,7 @@
             (if (not start)
               (let* ((all (reverse (cons (substring s at size) texts))) (found (reverse found)))
                 (if (and (not always?) (= (length found) 1) (andmap (cut string=? "" <>) all)) s
-                    (string-append "format('" (string-subst (with-places all) "'" "''") "', " (string-join found ", ") ")")))
+                    (string-append "format('" (text-subst (with-places all) "'" "''") "', " (string-join found ", ") ")")))
               (let (end (end-of-expression s (+ start 3)))
                 (loop (+ end 2) (cons (substring s at start) texts) (cons (trimmed (substring s (+ start 3) end)) found)))))))))
 (def (end-of-expression s at)               ; of the `}}` that isn't in a text
@@ -177,7 +177,7 @@
             ((and (not in?) (char=? (string-ref s at) #\}) (< (+ at 1) size) (char=? (string-ref s (+ at 1)) #\})) at) (else (loop (+ at 1) in?))))))
 (def (with-places texts)
   (let loop ((l texts) (n 0))
-    (let (t (string-subst (string-subst (car l) "{" "{{") "}" "}}")) (if (null? (cdr l)) t (string-append t "{" (number->string n) "}" (loop (cdr l) (+ n 1)))))))
+    (let (t (text-subst (text-subst (car l) "{" "{{") "}" "}}")) (if (null? (cdr l)) t (string-append t "{" (number->string n) "}" (loop (cdr l) (+ n 1)))))))
 
 ;;; What an expression can ask for
 

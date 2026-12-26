@@ -1,7 +1,7 @@
 ;;; repo.ss: a repository's code pages, and git over HTTP.
 (import "../text/lists" (only-in "webauthn" url-base64) (only-in "lfs" lfs-path pointed-to lock-on first-of-file file-answer) :std/error :std/io :std/net/http/server :std/string/misc :std/encoding/zlib :std/crypto/digest "../text/patterns"
         "../template/value" "settings" "locale" "helpers" "db" "model" (only-in "choices" chosen-editors usual-editors) (only-in "signatures" verification-of-row signed-commit?) "reports" "git" "web" "mirror-rows" "language" "colours" "markup" "renderers" "odd" "funding" "protection" (only-in "editorconfig" parse-editorconfig editorconfig-for tab-width-of) (only-in "api" git-caller git-allowed? call-user call-only mode-by reach))
-(export file-warnings file-faults media-file lines-of plain-status editorconfig-in no-such-path sections-of fork-state status-object statuses-said put-statuses! pull-statuses! seen-elsewhere watching text? proposals! can-propose? raw-headers named-inline after-push follower with-repo assign-repo! reference-names previewer anywhere no-such-page repo-page git-request define-repo-page! assign-ref! resolve ref-commit known-commit commit-object author first-line take lines-of raw-file without-git natural<? plain-status init-wiki! wiki-name)
+(export file-warnings file-faults media-file lines-of plain-status editorconfig-in no-such-path sections-of fork-state status-object statuses-said put-statuses! pull-statuses! seen-elsewhere watching text? proposals! can-propose? raw-headers named-inline after-push follower with-repo assign-repo! reference-names previewer anywhere no-such-page set-push-maker! repo-page git-request define-repo-page! assign-ref! resolve ref-commit known-commit commit-object author first-line take lines-of raw-file without-git natural<? plain-status init-wiki! wiki-name)
 
 ;; the pages other modules serve below a repository: the first name after it => (rq repo o mode directory refs home rest)
 (def repo-pages (make-hash-table-string))
@@ -125,11 +125,12 @@
 ;; these check the rights to their own part of a repository; everything else needs those to its code
 (def without-code '("projects" "packages" "issues" "pulls" "labels" "milestones" "milestone" "releases" "releases.rss" "releases.atom" "settings" "stars" "watchers" "activity" "badges" "activity_author_data" "wiki" "actions"))
 ;; these are there before the first commit is
-(def without-commits '("projects" "packages" "settings" "stars" "watchers" "issues" "labels" "milestones" "milestone" "_new" "_upload" "badges" "activity" "wiki" "actions"))
+(def without-commits '("-" "projects" "packages" "settings" "stars" "watchers" "issues" "labels" "milestones" "milestone" "_new" "_upload" "badges" "activity" "wiki" "actions"))
 (def (repo-page rq owner-name repo-name rest)
   (with-repo rq owner-name repo-name
     (lambda (owner repo mode)
       (let* ((o (assign-repo! rq owner repo mode)) (directory (repo-path repo)) (refs (all-refs directory)) (default (field o 'DefaultBranch [])) (home (ref-commit refs (string-append "refs/heads/" default))))
+       (let at-place ((rest rest))
         (cond
          ;; still on its way here: only that is shown, and the settings
          ((and (being-made? repo) (not (equal? rest '())) (not (equal? (car rest) "settings"))) (redirect (repo-link repo)))
@@ -138,6 +139,10 @@
           (let (other (and (or (null? rest) (and (equal? (car rest) "src") (pair? (cdr rest)))) (find (lambda (p) (can? mode repo (cdr p) 1)) '(("issues" . 2) ("pulls" . 3) ("releases" . 4))))) (if other (redirect (string-append (repo-link repo) "/" (car other))) (not-found rq))))
          ((and (null? rest) (not home)) (put! rq 'PageIsViewCode #t 'RepositoryUploadEnabled (setting-on? "repository.upload.ENABLED" #t)) (page rq 200 "repo/empty"))
          ((null? rest) (code-page rq repo o mode directory refs 'branch default home []))
+         ((and home (pair? (cdr rest)) (member (car rest) '("src" "raw" "media" "commits" "render" "blame")) (standing-for rq repo directory refs default home (car rest) (cdr rest)))
+          => (lambda (to) (if (string? to) (redirect to) (at-place (cons (car rest) to)))))
+         ((and (member (car rest) '("raw" "media")) (= (length rest) 3) (string=? (cadr rest) "blob") (rx-find "^([0-9a-f]{40}|[0-9a-f]{64})$" (caddr rest)))
+          (let (id (caddr rest)) (if (equal? (string-trim (or (git-text directory "cat-file" "-t" id) "")) "blob") (raw-file directory (entry "100644" "blob" id #f ".")) (not-found rq))))
          ((and (equal? (car rest) "src") (pair? (cdr rest)) (member (cadr rest) '("branch" "tag" "commit")))
           (let-values (((type name id names) (resolve directory refs (string->symbol (cadr rest)) (cddr rest))))
             (if type (code-page rq repo o mode directory refs type name id names) (not-found rq))))
@@ -147,7 +152,42 @@
               (if (and e (equal? (entry-type e) "blob")) (if (string=? (car rest) "media") (media-file rq (hash-ref repo 'id) directory e) (raw-file directory e)) (not-found rq)))))
          ((and (or home (member (car rest) without-commits)) (hash-get repo-pages (car rest))) => (lambda (handler) (handler rq repo o mode directory refs home (cdr rest))))
          ((hash-get repo-pages (car rest)) (not-found rq))  ; a repository with nothing in it
-         (else (no-such-page rq)))))))
+         (else (no-such-page rq))))))))
+;; branch/HEAD and commit/HEAD stand for the default branch: => the path as it is meant. A branch renamed since, and addresses from
+;; before they said what kind of name follows (src/main/a.txt): => the link to go to. Or #f
+(def (standing-for rq repo directory refs default home kind rest)
+  (let ((called (lambda (type) (let-values (((found name id names) (resolve directory refs type (cdr rest)))) found))))
+    (cond
+     ((null? (cdr rest)) (and (member kind '("src" "raw" "media" "commits")) (not (member (car rest) '("branch" "tag" "commit" "blob"))) (older-link repo directory refs default kind rest)))
+     ((string=? (car rest) "branch")
+      (cond ((called 'branch) #f) ((string=? (cadr rest) "HEAD") (cons "branch" (cons default (cddr rest))))
+            ((renamed-since repo (cdr rest))
+             => (lambda (r) (flash! rq "info" (tr-text "repo.branch.renamed" (car r) (cadr r))) (string-append (repo-link repo) "/" kind "/branch/" (path-escape-segments (cadr r)) (below (caddr r)))))
+            (else #f)))
+     ((string=? (car rest) "commit") (and (string=? (cadr rest) "HEAD") (cons "commit" (cons home (cddr rest)))))
+     ((or (member (car rest) '("tag" "blob")) (not (member kind '("src" "raw" "media" "commits")))) #f)
+     ((string=? (car rest) "HEAD") (string-append (repo-link repo) "/" kind "/branch/" (path-escape-segments default) (below (cdr rest))))
+     (else (older-link repo directory refs default kind rest)))))
+(def (below names) (string-concatenate (map (lambda (n) (string-append "/" (path-escape n))) names)))
+(def (older-link repo directory refs default kind rest)
+  (let ((at (lambda (type name names) (string-append (repo-link repo) "/" kind "/" type "/" (path-escape-segments name) (below names)))) (as (lambda (type) (let-values (((found name id names) (resolve directory refs type rest))) (and found (cons name names))))))
+    (cond ((as 'branch) => (lambda (p) (at "branch" (car p) (cdr p)))) ((as 'tag) => (lambda (p) (at "tag" (car p) (cdr p))))
+          ((rx-find "^([0-9a-f]{40}|[0-9a-f]{64})$" (car rest)) (at "commit" (car rest) (cdr rest))) (else (at "branch" default rest)))))
+(def (renamed-since repo names)              ; => old name, new name, the rest of the path
+  (let try ((n 1))
+    (and (<= n (min 20 (length names)))
+         (let* ((name (joined (take names n) "/")) (r (row "SELECT * FROM renamed_branch WHERE repo_id = ? AND \"from\" = ? ORDER BY id DESC" (hash-ref repo 'id) name)))
+           (if r [name (text (hash-ref r 'to)) (list-tail names n)] (try (+ n 1)))))))
+;; render/…: a file as the page would show it, by itself: what is safe as HTML, everything else as its text
+(define-repo-page! "render"
+  (lambda (rq repo o mode directory refs home rest)
+    (let-values (((type name id names) (if (and (pair? rest) (pair? (cdr rest)) (member (car rest) '("branch" "tag" "commit"))) (resolve directory refs (string->symbol (car rest)) (cdr rest)) (values #f #f #f []))))
+      (let (e (and type (pair? names) (entry-at directory id names)))
+        (if (not (and e (equal? (entry-type e) "blob"))) (not-found rq)
+          (let* ((bytes (blob directory e)) (path (path-escape-segments (joined names "/"))) (ref (string-append (symbol->string type) "/" (path-escape-segments name))) (raw (string-append (repo-link repo) "/raw/" ref "/"))
+                 (h (file->html (entry-name e) bytes (make-links (repo-link repo) ref (joined (take names (- (length names) 1)) "/") #t) (string-append raw path) (string-append raw (path-escape (joined names "/"))) (document-names repo (rq-user rq) directory) alone?: #t))
+                 (headers (lambda (type) (list (cons "Content-Type" type) '("X-Content-Type-Options" . "nosniff") '("Content-Security-Policy" . "frame-src 'self'; sandbox allow-scripts")))))
+            (cond (h (make-answer 200 (headers "text/html; charset=utf-8") (string->utf8 (go-text h)))) ((text? bytes) (make-answer 200 (headers "text/plain; charset=utf-8") bytes)) (else (plain 500 "Unsupported file type render\n")))))))))
 
 ;; a file as it is: never as a type a browser would run
 (def (raw-file directory e) (let (bytes (blob directory e)) (make-answer 200 (raw-headers (entry-name e) bytes) bytes)))
@@ -339,17 +379,22 @@
 
 ;; what is shown as a page as HTML that is safe, anything else as its own text
 (def plain-status (new-object 'EscapeStatus 'Escaped #f 'HasAmbiguous #f 'HasInvisible #f 'HasBadRunes #f 'HasError #f))
-(def (show-text! rq name bytes folder)
-  (let* ((type (shown-as name)) (data (rq-data rq)) (path (if (string=? folder "") name (string-append folder "/" name))) (raw (string-append (hash-ref data 'RepoLink) "/raw/" (hash-ref data 'BranchNameSubURL) "/")) (repo (repo-by-id (field (hash-ref data 'Repository) 'ID [])))
+(def (show-text! rq name bytes folder type: (type (shown-as name)))
+  (let* ( (data (rq-data rq)) (path (if (string=? folder "") name (string-append folder "/" name))) (raw (string-append (hash-ref data 'RepoLink) "/raw/" (hash-ref data 'BranchNameSubURL) "/")) (repo (repo-by-id (field (hash-ref data 'Repository) 'ID [])))
          (kept (if (text-at (text-of bytes) "/src/commit/") (lambda (key make) (make)) remembered)) ; lines of another repository are shown only as long as they may be read
          (markup (and (not (string=? type ""))
                       (kept ['markup (language) (sha256 bytes) (hash-ref data 'RepoLink) (hash-ref data 'BranchNameSubURL) path (and (rq-user rq) (hash-ref (rq-user rq) 'id))]
                         (lambda ()
-                          (let (h (file->html name bytes (make-links (hash-ref data 'RepoLink) (hash-ref data 'BranchNameSubURL) folder #t) (string-append raw (path-escape-segments path)) (string-append raw (path-escape path)) (and repo (document-names repo (rq-user rq) (repo-path repo)))))
+                          (let (h (file->html name bytes (make-links (hash-ref data 'RepoLink) (hash-ref data 'BranchNameSubURL) folder #t) (string-append raw (path-escape-segments path)) (string-append raw (path-escape path)) (and repo (document-names repo (rq-user rq) (repo-path repo))) type: type))
                             (and h (let-values (((s found) (mark-odd-html (go-text h)))) (cons (html s) found)))))))))
     (let-values (((text found) (if markup (values (car markup) (cdr markup)) (mark-odd (text-of bytes)))))
       (if markup (put! rq 'IsMarkup #t 'MarkupType type) (put! rq 'IsPlainText #t))
       (put! rq 'FileContent (if markup text (html text)) 'EscapeStatus (escape-status found)))))
+;; a text of no known kind whose first 1024 bytes have a terminal's codes is shown as one would
+(def (or-console type name bytes)
+  (if (string=? type "")
+    (let (first (text-of (if (> (u8vector-length bytes) 1024) (subu8vector bytes 0 1024) bytes))) (if (and (string-index first #\x1b) (string=? (file-language name first) "")) "console" ""))
+    type))
 (def (show-readme! rq directory e target folder below)
   (let*-values (((bytes size lfs) (what-it-holds (field (hash-ref (rq-data rq) 'Repository) 'ID []) (blob directory target))))
     (when lfs (put! rq 'CanEditReadmeFile #f))
@@ -369,7 +414,7 @@
   (let*-values (((data) (rq-data rq)) ((repo-id) (field (hash-ref data 'Repository) 'ID [])) ((bytes size lfs) (what-it-holds repo-id (blob directory e))) ((lock) (lock-on repo-id (joined names "/"))) ((locked?) (and lock (not (and (rq-user rq) (eqv? (hash-ref lock 'owner_id) (hash-ref (rq-user rq) 'id)))))))
   (let* ((text? (text? bytes)) (path (joined names "/")) (name (entry-name e)) (repo (hash-ref data 'Repository))
          (last (last-change directory (hash-ref data 'CommitID) path)) (raw (string-append (repo-link* rq) (if lfs "/media/" "/raw/") (hash-ref data 'BranchNameSubURL) "/" (path-escape-segments path)))
-         (source? (and text? (equal? (query rq "display") "source"))) (type (if text? (shown-as name) "")) (markup? (not (string=? type ""))) (large? (>= size 8388608)) (may-edit? (hash-ref data 'CanEditReadmeFile)) (branch? (hash-ref data 'IsViewBranch))
+         (source? (and text? (equal? (query rq "display") "source"))) (type (if text? (or-console (shown-as name) name bytes) "")) (markup? (not (string=? type ""))) (large? (>= size 8388608)) (may-edit? (hash-ref data 'CanEditReadmeFile)) (branch? (hash-ref data 'IsViewBranch))
          (title (tr "repo.file.title" (string-append (field repo 'Name []) "/" path) (hash-ref data 'RefName))) (tip (lambda (yes no) (tr (cond ((and may-edit? locked?) "repo.editor.this_file_locked") (may-edit? yes) ((not branch?) "repo.editor.must_be_on_a_branch") (else no))))))
     (latest! rq directory last)
     (when lock (let (u (row "SELECT * FROM user WHERE id = ?" (hash-ref lock 'owner_id))) (put! rq 'LFSLock #t 'LFSLockOwner (if u (hash-ref u 'name) "Ghost") 'LFSLockOwnerHomeLink (if u (string-append "/" (path-escape (hash-ref u 'name))) "") 'LFSLockHint (tr "repo.editor.this_file_locked"))))
@@ -384,7 +429,7 @@
     (cond
      ((not text?) (cond ((image-type name) (put! rq 'IsImageFile #t 'CanCopyContent #t)) (large? (put! rq 'IsFileTooLarge #t))))
      (large? (put! rq 'IsFileTooLarge #t))
-     ((and markup? (not source?)) (put! rq 'ReadmeExist (readme-name? name)) (show-text! rq name bytes (joined (take names (- (length names) 1)) "/")))
+     ((and markup? (not source?)) (put! rq 'ReadmeExist (readme-name? name)) (show-text! rq name bytes (joined (take names (- (length names) 1)) "/") type: type))
      (else
       (let* ((shown (remembered ['coloured (language) (sha256 bytes) name] (lambda () (let-values (((l lexer) (file-colours path #f (text-of bytes)))) (cons l lexer)))))
              (marked (or (car shown) (map (lambda (l) (let-values (((h f) (mark-odd l))) (cons h f))) (lines-of (text-of bytes))))) (all (append-all (map cdr marked))))
@@ -406,6 +451,8 @@
           (create-directory path)
           (unless (and (git-text path "init" "--quiet" "--bare" "--template=" (string-append "--object-format=" (hash-ref w 'object_format_name))) (git-text path "symbolic-ref" "HEAD" (string-append "refs/heads/" (wiki-branch w)))) (error "git could not make a wiki")))))))
 (def (wiki-name name) (and (string-suffix? ".wiki" name) (substring name 0 (- (string-length name) 5)))) ; "name.wiki" => "name"
+;; set by repositories.ss, which comes later: who may make a repository by pushing to it, and what git hears of one that isn't there yet
+(def push-maker (lambda _ #f)) (def nothing-yet void) (def (set-push-maker! maker told) (set! push-maker maker) (set! nothing-yet told))
 (def (git-request rq owner-name repo-name action)
   (let* ((service (cond ((equal? action "info/refs") (query rq "service")) (else action))) (push? (equal? service "git-receive-pack"))
          (asked (without-git repo-name)) (wiki (wiki-name asked)) (name (or wiki asked)) (unit (if wiki 5 1)) (owner (user-by-name owner-name)) (row (and owner (repo-by-name owner name))) (repo (and row (if wiki (as-wiki row) row))) (caller (git-caller rq)) (doer (and caller (call-user caller))) (mode (cond ((not repo) 0) (caller (mode-by caller owner repo)) (else (access-mode #f owner repo)))))
@@ -416,6 +463,9 @@
      ((and caller (not (git-allowed? caller push?))) (plain 403 (string-append "This token needs the scope " (if push? "write" "read") ":repository.\n")))
      ((and (not repo) (equal? action "info/refs") (equal? (rq-method rq) "GET") (seen-elsewhere owner-name name (lambda (owner repo) (if caller (mode-by caller owner repo) (access-mode #f owner repo)))))
       => (lambda (to) (moved (string-append (repo-link to) (if wiki ".wiki" "") ".git/info/refs") (string-append "service=" service))))
+     ((and push? owner caller (not row) (not wiki) (or (equal? action "info/refs") (equal? (header rq "Content-Type") (string-append "application/x-" service "-request"))) (pushes-checked?) (push-maker doer owner name (eq? (call-only caller) 'all)))
+      => (lambda (make!) (cond ((equal? action "info/refs") (if (equal? (rq-method rq) "GET") (nothing-yet (lambda (folder) (advertised rq folder service))) (plain 405 "Method not allowed")))
+                               ((and (equal? (rq-method rq) "POST") (make!)) (git-request rq owner-name repo-name action)) (else (plain 404 "Repository not found")))))
      ((or (not repo) (not (can? mode repo unit (if (and push? (not (begins? caller owner repo wiki))) 2 1))) (and wiki (not push?) (not (file-exists? (repo-path repo))))) (plain 404 "Repository not found"))
      ((being-made? repo) (plain 503 "Repository is being created, you could retry after it finished\n"))
      ((and push? (on? (hash-ref repo 'is_archived))) (plain 403 "This repo is archived. You can view files and clone it, but cannot push or open issues/pull-requests."))
@@ -431,9 +481,10 @@
 (def (protocol rq) (let (p (header rq "Git-Protocol")) (if (and p (rx-find "^[0-9a-zA-Z]+=[0-9a-zA-Z]+(:[0-9a-zA-Z]+=[0-9a-zA-Z]+)*$" p)) [(string-append "GIT_PROTOCOL=" p)] [])))
 (def no-cache '(("Expires" . "Fri, 01 Jan 1980 00:00:00 GMT") ("Pragma" . "no-cache") ("Cache-Control" . "no-cache, max-age=0, must-revalidate")))
 
-(def (advertise rq repo service)
+(def (advertise rq repo service) (advertised rq (repo-path repo) service))
+(def (advertised rq folder service)
   (let* ((out (u8vector)) (first (string-append "# service=" service "\n")))
-    (let-values (((code errors) (run-git (repo-path repo) (append (if (equal? service "git-receive-pack") push-arguments []) [(substring service 4 (string-length service)) "--stateless-rpc" "--advertise-refs" "."]) #f (lambda (r) (set! out (all-of r))) env: (protocol rq))))
+    (let-values (((code errors) (run-git folder (append (if (equal? service "git-receive-pack") (push-arguments-for folder) []) [(substring service 4 (string-length service)) "--stateless-rpc" "--advertise-refs" "."]) #f (lambda (r) (set! out (all-of r))) env: (protocol rq))))
       (if (eqv? code 0)
         (make-answer 200 (cons (cons "Content-Type" (string-append "application/x-" service "-advertisement")) no-cache)
                      (u8vector-append (string->utf8 (string-append (pad (number->string (+ 4 (string-length first)) 16) 4 #f #t) first "0000")) out))
@@ -443,7 +494,7 @@
 (def (serve rq (req : Request) (res : ResponseHandler) repo doer service push? (name (and push? (push-begins! doer repo #f))))
   (using (writer (res.begin! (status-code->status 200) (cons (cons "Content-Type" (string-append "application/x-" service "-result")) no-cache)) : BufferedWriter)
     (let-values (((code errors)
-                  (run-git (repo-path repo) (append (if push? push-arguments []) [(substring service 4 (string-length service)) "--stateless-rpc" "."])
+                  (run-git (repo-path repo) (append (if push? (push-arguments-for (repo-path repo)) []) [(substring service 4 (string-length service)) "--stateless-rpc" "."])
                            (lambda ((stdin : Writer))
                              (if (equal? (header rq "Content-Encoding") "gzip")
                                (using (body (open-inflate-reader req.body) : Reader) (drain body (lambda (b n) (stdin.write b 0 n))))

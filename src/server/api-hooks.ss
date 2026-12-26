@@ -1,14 +1,14 @@
 ;;; api-hooks.ss: the API's addresses for webhooks of a repository, an organisation, one's own account and, for administrators, of
 ;;; everybody (routers/api/v1/{repo,org,user,admin}/hook.go, utils/hook.go).
 (import "../text/lists" :std/string/misc "../text/patterns"
-        "../template/value" "settings" "helpers" "db" "model" "glob" "web" "api" "api-objects" (except-in "api-read" words) (only-in "api-write" nothing) (only-in "api-repo-settings" define-admin!) (only-in "api-orgs" define-org! owner! whole-token!)
+        "../template/value" "settings" "helpers" "db" "model" "git-hooks" "glob" "web" "api" "api-objects" (except-in "api-read" words) (only-in "api-write" nothing) (only-in "api-repo-settings" define-admin!) (only-in "api-orgs" define-org! owner! whole-token!)
         (only-in "git" branch-commit) "webhooks" (only-in "hook-sender" web-address?) (only-in "hook-pages" check-hook-types slack-channel? meta-of))
 (export #t)
 
 (def (content-name h) (case (hash-ref h 'content_type) ((1) "json") ((2) "form") (else "")))
 (def (hook-json h)
-  (let* ((of (lambda (k) (text (hash-ref h k)))) (type (of 'type)) (e (events-of h)) (m (parsed (of 'meta))) (said (lambda (k) (let (v (hash-get m k)) (if (or (string? v) (number? v)) v "")))) (config (hash (url (of 'url)) (content_type (content-name h))))
-         (fields (assoc type '(("slack" channel username icon_url color) ("discord" username icon_url) ("telegram" bot_token chat_id thread_id) ("matrix" homeserver_url room_id message_type) ("packagist" username api_token package_url)))))
+  (let* ((of (lambda (k) (text (hash-ref h k)))) (type (of 'type)) (e (events-of h)) (m (parsed (of 'meta))) (said (lambda (k) (let (v (hash-get m k)) (cond ((or (string? v) (number? v) (eq? v #t)) v) ((eq? k 'secrets) #f) (else ""))))) (config (hash (url (of 'url)) (content_type (content-name h))))
+         (fields (assoc type '(("slack" channel username icon_url color) ("discord" username icon_url) ("telegram" bot_token chat_id thread_id) ("matrix" homeserver_url room_id message_type) ("packagist" username api_token package_url) ("sourcehut_builds" manifest_path visibility secrets)))))
     (when (string=? type "slack") (for-each (lambda (k) (hash-put! config k (said k))) (cdr fields)))
     (vector "id" (id-of* h) "type" type "branch_filter" (chosen-events-filter e) "url" (of 'url) "config" config "events" (kinds-wanted e) "authorization_header" (or (header-of h) "") "content_type" (content-name h)
       "metadata" (if fields (list->vector (append-all (map (lambda (k) [(symbol->string k) (let (v (said k)) (if (and (eq? k 'message_type) (string? v)) 0 v))]) (cdr fields)))) null)
@@ -35,7 +35,7 @@
 
 (def (created c whose)
   (let* ((given (body c hook-fields)) (type (string-trim (given "type" ""))) (config (config-of given)))
-    (when (string=? type "") (stop 422 "[Type]: Required")) (when (string=? type "sourcehut_builds") (stop 501 "Webhooks for sourcehut builds aren't sent by this server yet.")) (unless (check-hook-types type) (stop 422 (string-append "Invalid hook type: " type)))
+    (when (string=? type "") (stop 422 "[Type]: Required")) (unless (check-hook-types type) (stop 422 (string-append "Invalid hook type: " type)))
     (for-each (lambda (name) (unless (config name) (stop 422 (string-append "Missing config option: " name)))) '("url" "content_type"))
     (let* ((content (content! (config "content_type"))) (url (url! (config "url"))) (system (or (config "is_system_webhook") "")) (yes? (member system '("1" "t" "T" "TRUE" "true" "True"))))
       (unless (or yes? (member system '("" "0" "f" "F" "FALSE" "false" "False"))) (stop 422 "Invalid is_system_webhook value"))
@@ -52,6 +52,21 @@
       (ok (hook-json (in-transaction (lambda () (change-hook! h new))))))))
 (def (listed c whose) (let (w (whose-condition whose)) (let-values (((l total) (found-page c "webhook" (car w) (cdr w) "webhook.id"))) (listed! c (map hook-json l) total))))
 (def (dropped whose id) (delete-hook! (the-hook whose id)) (nothing 204))
+
+;; hooks/git before hooks/<number>: the hooks git runs at a push (git-hooks.ss, routers/api/v1/repo/git_hook.go)
+(def (define-git-hook! method pattern handler)
+  (define-admin! method (string-append "hooks/git" pattern)
+    (lambda (c repo . rest)
+      (unless (may-edit-hooks? (call-user c)) (stop 403 "must be allowed to edit Git hooks"))
+      (apply handler c (repo-path repo) (map (lambda (name) (or (hook-of (repo-path repo) name) (missing))) rest)))))
+(def (git-hook-json h) (let (s (git-hook-content h)) (apply vector "name" (git-hook-name h) "is_active" (git-hook-active? h) (if (equal? s "") [] ["content" s]))))
+(define-git-hook! "GET" "" (lambda (c directory) (ok (map git-hook-json (git-hooks-of directory)))))
+(define-git-hook! "GET" "/:" (lambda (c directory h) (ok (git-hook-json h))))
+(define-git-hook! "PATCH" "/:"
+  (lambda (c directory h)
+    (set-hook! directory (git-hook-name h) ((body c '(("content" text))) "content" ""))
+    (ok (git-hook-json (hook-of directory (git-hook-name h))))))
+(define-git-hook! "DELETE" "/:" (lambda (c directory h) (set-hook! directory (git-hook-name h) "") (nothing 204)))
 
 ;; define!: (method pattern (lambda (c id …))); whose: of what it is given
 (def (define-hooks! define! whose)

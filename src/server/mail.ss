@@ -145,7 +145,7 @@
 
 ;;; What is in them
 
-(def mail-templates (make-template-set (lambda (name) (let (path (string-append (assets) "/templates/mail/" name ".tmpl")) (and (file-exists? path) (read-text path)))) helper-functions))
+(def mail-templates (make-template-set (lambda (name) (own-template (string-append "mail/" name))) helper-functions))
 (def (written template . fields) (render mail-templates template (apply go-map 'locale (locale) 'Language (language) fields) (new-object 'TemplateContext 'Locale (locale))))
 (def (friendly-minutes n)                   ; 180 => "3 hours"
   (let loop ((left (* 60 n)) (units '((31104000 "tool.1y" "tool.years") (2592000 "tool.1mon" "tool.months") (604800 "tool.1w" "tool.weeks") (86400 "tool.1d" "tool.days") (3600 "tool.1h" "tool.hours") (60 "tool.1m" "tool.minutes"))) (out []))

@@ -135,7 +135,7 @@
 ;; where a remark points: [path line extra text commit line-there patch invalidated?], or it is refused (Forgejo keeps one on any line)
 (def (placed c i pr review given commit)
   (let* ((directory (repo-path (call-repo c))) (old (or (given "old_position") 0)) (line (if (> old 0) (- old) (or (given "new_position") 0))) (extra (or (given "extra_lines_count") 0)) (path (or (given "path") "")) (content (or (given "body") "")))
-    (unless (<= 0 extra 49) (stop 422 (if (< extra 0) "extra_lines_count must be >= 0" "a code comment may span at most 50 lines")))
+    (unless (<= 0 extra (- (code-lines) 1)) (stop 422 (if (< extra 0) "extra_lines_count must be >= 0" (string-append "a code comment may span at most " (number->string (code-lines)) " lines"))))
     (when (blank-text? content) (stop 422 "[body]: Required")) (when (or (zero? line) (> (abs line) 100000000) (string=? path "")) (stop 422 "A comment needs a path and a line."))
     (let-values (((sha at patch invalidated?) (pointed-at directory i pr review path line extra (known-id directory (text (hash-ref pr 'merge_base))) commit)))
       (unless sha (stop 422 (string-append "There is no such line in " path)))

@@ -62,7 +62,7 @@
 (def (trimmed-slashes s) (rx-replace "/+$" (rx-replace "^/+" s "") ""))
 (def (group-name? s) (and (<= (string-length s) 200) (or (string=? s "") (andmap place-name? (split-on s #\/)))))
 (def (split-on s c) (let loop ((i 0) (from 0) (out [])) (cond ((= i (string-length s)) (reverse (cons (substring s from i) out))) ((char=? (string-ref s i) c) (loop (+ i 1) (+ i 1) (cons (substring s from i) out))) (else (loop (+ i 1) from out)))))
-(def (kept-lines s) (map (lambda (l) (if (string-suffix? "\r" l) (substring l 0 (- (string-length l) 1)) l)) (split-on (string-subst s "\x0;" "") #\newline)))
+(def (kept-lines s) (map (lambda (l) (if (string-suffix? "\r" l) (substring l 0 (- (string-length l) 1)) l)) (split-on (text-subst s "\x0;" "") #\newline)))
 (def (whole-number s) (or (and (rx-find "^[+-]?[0-9]{1,18}$" s) (string->number s)) 0))
 ;; "key = value" lines, without those that begin with #: each is given both
 (def (each-setting s proc) (for-each (lambda (l) (unless (string-prefix? "#" l) (let (i (string-index l #\=)) (when i (proc (string-trim (substring l 0 i)) (string-trim (substring l (+ i 1) (string-length l)))))))) (kept-lines s)))
@@ -152,7 +152,7 @@
                                                                     (sums "MD5Sum" 'hash_md5) (sums "SHA1" 'hash_sha1) (sums "SHA256" 'hash_sha256) (sums "SHA512" 'hash_sha512)))
              (props [(cons "debian.distribution" distribution)]))
         (put! v "debian" "Release" s distribution props) (put! v "debian" "Release.gpg" (pgp-detached key (string->utf8 s)) distribution props) (put! v "debian" "InRelease" (pgp-clear-signed key s) distribution props)))))
-(def (utc-date t) (string-subst (http-date t) " GMT" " UTC"))
+(def (utc-date t) (text-subst (http-date t) " GMT" " UTC"))
 (def (debian-file at key name)
   (match name
     ([file] (give-index at file key))
@@ -272,7 +272,7 @@
       (tar-find open all?: #t most: 34359738368
         (lambda (name size read)
           (let (base (rx-replace "^.*/([^/]+/?)$" name "\\1"))
-            (cond ((string=? base ".PKGINFO") (set! info (name-text (read 4194304)))) ((string=? base ".MTREE") (set! tree? #t)) ((not (string-prefix? "." base)) (set! files (cons (string-subst name "\n" "") files)))) #f)))
+            (cond ((string=? base ".PKGINFO") (set! info (name-text (read 4194304)))) ((string=? base ".MTREE") (set! tree? #t)) ((not (string-prefix? "." base)) (set! files (cons (text-subst name "\n" "") files)))) #f)))
       (unless info (loses! 400 ".PKGINFO file not found")) (unless tree? (loses! 400 ".MTREE file not found"))
       (values kind info (reverse files)))))
 (def arch-lists '(("group" "groups") ("provides" "provides") ("license" "license") ("depend" "depends") ("optdepend" "opt_depends") ("makedepend" "make_depends") ("checkdepend" "check_depends") ("conflict" "conflicts") ("replaces" "replaces") ("backup" "backup") ("xdata" "xdata")))
@@ -290,7 +290,7 @@
               '(("checkdepend" "check dependency") ("depend" "dependency") ("makedepend" "make dependency") ("provides" "provides") ("conflict" "conflicts") ("replaces" "replaces") ("optdepend" "optional dependency")))
     (when (find (cut string-prefix? "/" <>) (all "backup")) (loses! 400 "backup file contains leading forward slash"))
     (values all of)))
-(def (go-quoted s) (string-append "\"" (string-subst (string-subst s "\\" "\\\\") "\"" "\\\"") "\""))
+(def (go-quoted s) (string-append "\"" (text-subst (text-subst s "\\" "\\\\") "\"" "\\\"") "\""))
 (define-index! "arch"
   (lambda (owner keys)
     (let (key (signer-of owner "arch"))

@@ -127,7 +127,7 @@
 (def (picture u) (outside-link (avatar-link u 0)))
 ;; organisations, and "organisation:team"
 (def (groups-of u scope)
-  (let* ((l (string-split (string-subst scope "," " ") #\space)) (public? (and (setting-on? "oauth2.ENABLE_ADDITIONAL_GRANT_SCOPES" #f) (not (ormap (cut member <> l) '("all" "read:organization" "read:admin"))))))
+  (let* ((l (string-split (text-subst scope "," " ") #\space)) (public? (and (setting-on? "oauth2.ENABLE_ADDITIONAL_GRANT_SCOPES" #f) (not (ormap (cut member <> l) '("all" "read:organization" "read:admin"))))))
     (append-map* (lambda (o)
                    (cons (hash-ref o 'name)
                          (map (lambda (t) (string-append (hash-ref o 'name) ":" (hash-ref t 'lower_name)))

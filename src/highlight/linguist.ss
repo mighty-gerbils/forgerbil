@@ -1,6 +1,6 @@
 ;;; linguist.ss: which language a file is in, by its name and what it holds, as go-enry has it (data/linguist.ss, made by tools/linguist).
 ;;; Left out: its last step, a guess by how often words occur; where the rules leave several, the first is taken.
-(import "../text/lists" :std/string/misc "regex")
+(import (only-in "../text/patterns" text-subst) "../text/lists" :std/string/misc "regex")
 (export linguist-file code-language language-kind language-group vendored? documentation? configuration? dot-file? generated?)
 
 (def (last l) (if (null? (cdr l)) (car l) (last (cdr l))))
@@ -27,7 +27,7 @@
   (let* ((name (string-downcase name)) (n (string-length name)) (t (table 'extension)))
     (let loop ((dot (string-index name #\.))) (if dot (or (hash-get t (substring name dot n)) (loop (string-index name #\. (+ dot 1)))) []))))
 (def (by-name name) (hash-ref (table 'filename) (base-name name) []))
-(def (by-alias a) (hash-get (table 'alias) (string-subst (string-downcase (let (c (string-index a #\,)) (if c (substring a 0 c) a))) " " "_")))
+(def (by-alias a) (hash-get (table 'alias) (text-subst (string-downcase (let (c (string-index a #\,)) (if c (substring a 0 c) a))) " " "_")))
 
 ;; the first n lines (all when there are fewer), and the last five
 (def (head text n) (let loop ((i 0) (n n)) (let (e (string-index text #\newline i)) (cond ((not e) text) ((= n 1) (substring text 0 e)) (else (loop (+ e 1) (- n 1)))))))

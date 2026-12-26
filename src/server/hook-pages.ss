@@ -1,14 +1,14 @@
 ;;; hook-pages.ss: webhooks in the settings of a repository, an organisation or one's own account (routers/web/repo/setting/webhook.go and
-;;; the forms of services/webhook). Whoever calls hooks-page has asked who it is. Not here: sourcehut builds, git's hooks.
+;;; the forms of services/webhook). Whoever calls hooks-page has asked who it is. Git's own hooks are in git-hooks.ss.
 (import "../text/lists" :std/net/http/server :std/string/misc "../text/patterns"
         "../template/value" "settings" "locale" "helpers" "db" "git" "model" "glob" "web" "page" (only-in "issue-write" id-of) (only-in "issue-forms" whole yes? longer?) (only-in "settings-pages" told sent-on wrong! define-pages-below!) (only-in "pulls" branch-commit)
-        "webhooks" (only-in "hook-sender" web-address?))
+        "webhooks" (only-in "sourcehut" manifest-path?) (only-in "hook-sender" web-address?))
 (export hook-shown handler-object hooks-page make-hooked check-hook-types slack-channel? meta-of types)
 
 ;; type, its icon, what it is told by: 'any (address, method and kind chosen), 'post (POST), 'chat (an address only), or a form of its own
 (def types
   '(("forgejo" svg "gitea-forgejo" any) ("gitea" svg "gitea-gitea" any) ("gogs" img "gogs.ico" post) ("slack" img "slack.png" slack) ("discord" img "discord.png" discord) ("dingtalk" img "dingtalk.ico" chat) ("telegram" img "telegram.png" telegram)
-    ("msteams" img "msteams.png" chat) ("feishu" img "feishu.png" chat) ("matrix" svg "gitea-matrix" matrix) ("wechatwork" img "wechatwork.png" chat) ("packagist" img "packagist.png" packagist)))
+    ("msteams" img "msteams.png" chat) ("feishu" img "feishu.png" chat) ("matrix" svg "gitea-matrix" matrix) ("wechatwork" img "wechatwork.png" chat) ("packagist" img "packagist.png" packagist) ("sourcehut_builds" img "sourcehut.svg" sourcehut)))
 (def (check-hook-types type) (and (assoc type types) #t))
 (def (handler-object t)
   (new-object 'Handler 'Type (car t)
@@ -21,12 +21,12 @@
 
 (def meta-fields                            ; as the JSON has them, and the templates
   '((slack ("channel" . Channel) ("username" . Username) ("icon_url" . IconURL) ("color" . Color)) (discord ("username" . Username) ("icon_url" . IconURL)) (telegram ("bot_token" . BotToken) ("chat_id" . ChatID) ("thread_id" . ThreadID))
-    (matrix ("homeserver_url" . HomeserverURL) ("room_id" . Room) ("message_type" . MessageType)) (packagist ("username" . Username) ("api_token" . APIToken) ("package_url" . PackageURL))))
+    (matrix ("homeserver_url" . HomeserverURL) ("room_id" . Room) ("message_type" . MessageType)) (packagist ("username" . Username) ("api_token" . APIToken) ("package_url" . PackageURL)) (sourcehut ("manifest_path" . ManifestPath) ("visibility" . Visibility) ("secrets" . Secrets))))
 ;; the values in the same order => what is kept; "" for a kind without any
 (def (meta-of kind values*) (let (f (assq kind meta-fields)) (if f (go-json (list->vector (append-all (map (lambda (p v) [(car p) v]) (cdr f) values*)))) "")))
 (def (meta-object type meta)
   (let* ((t (assoc type types)) (f (and t (assq (cadddr t) meta-fields))) (m (parsed meta)))
-    (if f (apply new-object 'Metadata (append-all (map (lambda (p) [(cdr p) (let (v (hash-get m (string->symbol (car p)))) (if (or (string? v) (number? v)) v ""))]) (cdr f)))) (void))))
+    (if f (apply new-object 'Metadata (append-all (map (lambda (p) [(cdr p) (let (v (hash-get m (string->symbol (car p)))) (if (or (string? v) (number? v) (boolean? v)) v ""))]) (cdr f)))) (void))))
 
 (def (hook-object id url method content secret events active? type status header)
   (using (events : chosen-events)
@@ -86,7 +86,7 @@
 
 (def (slack-channel? s) (and (rx-find "^#?[a-z0-9_-]{1,80}$" s) #t))
 (def (read-form t form)
-  (let* ((of (cut form-value form <>)) (kind (cadddr t)) (filter* (of "branch_filter")) (header (if (eq? kind 'matrix) (string-append "Bearer " (string-trim (of "access_token"))) (of "authorization_header"))) (fault #f)
+  (let* ((of (cut form-value form <>)) (kind (cadddr t)) (filter* (of "branch_filter")) (header (if (memq kind '(matrix sourcehut)) (string-append "Bearer " (string-trim (of "access_token"))) (of "authorization_header"))) (fault #f)
          (fault! (lambda (name words) (unless fault (set! fault [(string-append (tr-text (string-append "form." (symbol->string name))) words) (string->symbol (string-append "Err_" (symbol->string name)))]))))
          (needed (lambda (field name) (when (string=? (of field) "") (fault! name (tr-text "form.require_error"))))) (address (lambda (field name) (unless (or (string=? (of field) "") (web-address? (of field))) (fault! name (tr-text "form.url_error" "Url")))))
          (content (lambda () (let (n (whole (of "content_type"))) (when (= n 0) (fault! 'ContentType (tr-text "form.require_error"))) (if (= n 2) 2 1)))) (number (lambda (s) (if (rx-find "^[0-9]{1,9}$" s) (string->number s) 0))))
@@ -115,6 +115,10 @@
       ((matrix)
        (needed "homeserver_url" 'HomeserverURL) (address "homeserver_url" 'HomeserverURL) (needed "room_id" 'RoomID) (needed "access_token" 'AccessToken)
        (kept (string-append (of "homeserver_url") "/_matrix/client/v3/rooms/" (path-escape (of "room_id")) "/send/m.room.message") "PUT" 1 "" (meta-of 'matrix [(of "homeserver_url") (of "room_id") (number (of "message_type"))])))
+      ((sourcehut)
+       (needed "manifest_path" 'ManifestPath) (unless (or fault (manifest-path? (of "manifest_path"))) (set! fault [(tr-text "repo.settings.add_webhook.invalid_path") 'Err_ManifestPath]))
+       (needed "visibility" 'Visibility) (unless (member (of "visibility") '("" "PUBLIC" "UNLISTED" "PRIVATE")) (fault! 'Visibility (tr-text "form.in_error" "PUBLIC,UNLISTED,PRIVATE"))) (needed "access_token" 'AccessToken)
+       (kept (of "payload_url") "POST" 1 "" (meta-of 'sourcehut [(of "manifest_path") (of "visibility") (yes? (of "secrets"))])))
       ((packagist)
        (needed "username" 'Username) (needed "api_token" 'APIToken) (needed "package_url" 'PackageURL) (address "package_url" 'PackageURL)
        (kept (string-append "https://packagist.org/api/update-package?username=" (query-escape (of "username")) "&apiToken=" (query-escape (of "api_token"))) "POST" 1 "" (meta-of 'packagist [(of "username") (of "api_token") (of "package_url")]))))))

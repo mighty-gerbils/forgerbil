@@ -141,4 +141,4 @@
   (let (u (user-by-name owner)) (unless (and u (left-folder? u name)) (missing)) (work u)) (nothing* 204))
 (define-admin-api! "POST" "unadopted/:/:"
   (lambda (c owner name) (with-left-folder c owner name (lambda (u) (let (why (try-making (lambda () (adopt! (call-user c) u name) #f) (lambda (kind what) (symbol->string kind)))) (when why (stop 422 (string-append "it can't become a repository: " why))))))))
-(define-admin-api! "DELETE" "unadopted/:/:" (lambda (c owner name) (with-left-folder c owner name (cut delete-left-folder! <> name))))
+(define-admin-api! "DELETE" "unadopted/:/:" (lambda (c owner name) (with-left-folder c owner name (lambda (u) (unless (delete-left-folder! u name) (missing))))))

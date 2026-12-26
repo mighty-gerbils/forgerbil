@@ -59,7 +59,7 @@
 (defstruct person (name full-name email keys admin? restricted? picture groups) final: #t) ; admin?, restricted?: 'unsaid: the source has no word on it; picture: bytes or #f
 
 (def (set? s) (not (string=? (string-trim s) "")))
-(def (filled-in template name) (string-subst (string-subst template "%[1]s" name) "%s" name))
+(def (filled-in template name) (text-subst (text-subst template "%[1]s" name) "%s" name))
 (def (none-of? s letters) (not (find (lambda (c) (string-index letters c)) (string->list s))))
 (def (full-name-of first last* name) (cond ((and (string=? first "") (string=? last* "")) name) ((string=? first "") last*) ((string=? last* "") first) (else (string-append first " " last*))))
 (def (connected cfg use)

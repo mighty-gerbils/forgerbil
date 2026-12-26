@@ -1,7 +1,7 @@
 ;;; helpers.ss: the functions Forgejo's templates call (modules/templates/helper.go). One that isn't here yet raises
 ;;; "not ported" when a page calls it.
 (import :std/error :std/string/misc "../text/patterns" "../template/value" "../template/render" "settings" "locale" "db")
-(export describe (rename: functions helper-functions) rfc3339 day-seconds ellipsis unported! define-helper! milliseconds since templates svg html-text path-escape path-escape-segments time-html moment-parts date-of no-time? split-all (struct-out moment) avatar-html current-seconds)
+(export describe (rename: functions helper-functions) rfc3339 day-seconds ellipsis unported! define-helper! milliseconds since templates svg html-text path-escape path-escape-segments time-html moment-parts date-of no-time? split-all (struct-out moment) avatar-html time-since own-template current-seconds)
 
 (def (html-text s) (safe-text ((lambda (v) (tr-html v)) s)))
 (def (tr-html s)
@@ -162,11 +162,12 @@
    ("AppNextDocsURL" (lambda (path) (string-append "https://forgejo.org/docs/next" (if (string-prefix? "/" path) "" "/") path)))
    ("RepoFlagsEnabled" (lambda () (setting-on? "repository.ENABLE_FLAGS" #f))) ("DefaultShowFullName" (lambda () (setting-on? "ui.DEFAULT_SHOW_FULL_NAME" #f)))
    ("ShowFooterTemplateLoadTime" (lambda () (setting-on? "other.SHOW_FOOTER_TEMPLATE_LOAD_TIME" #t))) ("LoadTimes" since) ("ShowFooterPoweredBy" (lambda () (setting-on? "other.SHOW_FOOTER_POWERED_BY" #t)))
-   ("AllowedReactions" (constant '("+1" "-1" "laugh" "hooray" "confused" "heart" "rocket" "eyes"))) ("CustomEmojis" (constant '("git" "gitea" "codeberg" "gitlab" "github" "gogs" "forgejo")))
+   ("AllowedReactions" (lambda () (words-setting "ui.REACTIONS" "+1,-1,laugh,hooray,confused,heart,rocket,eyes"))) ("CustomEmojis" (lambda () (words-setting "ui.CUSTOM_EMOJIS" "git,gitea,codeberg,gitlab,github,gogs,forgejo")))
    ("MetaAuthor" (lambda () (setting "ui.meta.AUTHOR" "Forgejo – Beyond coding. We forge."))) ("MetaDescription" meta-description) ("MetaKeywords" (lambda () (setting "ui.meta.KEYWORDS" "git,forge,forgejo")))
-   ("EnableTimetracking" (lambda () (setting-on? "service.ENABLE_TIMETRACKING" #t))) ("DisableGitHooks" (constant #t)) ("DisableWebhooks" (lambda () (setting-on? "security.DISABLE_WEBHOOKS" #f))) ("DisableImportLocal" (constant #t))
+   ("EnableTimetracking" (lambda () (setting-on? "service.ENABLE_TIMETRACKING" #t))) ("DisableGitHooks" (lambda () (setting-on? "security.DISABLE_GIT_HOOKS" #t))) ("DisableWebhooks" (lambda () (setting-on? "security.DISABLE_WEBHOOKS" #f))) ("DisableImportLocal" (constant #t))
    ("ThemeName" (lambda (user) (let (t (field user 'Theme [])) (if (and (string? t) (not (string=? t ""))) t (setting "ui.DEFAULT_THEME" "forgejo-auto")))))
-   ("NotificationSettings" (constant (go-map 'MinTimeout 10000 'TimeoutStep 10000 'MaxTimeout 60000 'EventSourceUpdateTime 10000))) ("MermaidMaxSourceCharacters" (constant 50000)) ("FederationEnabled" (constant #f))
+   ("NotificationSettings" (lambda () (let (n (lambda (name default) (milliseconds-setting (string-append "ui.notification." name) default))) (go-map 'MinTimeout (n "MIN_TIMEOUT" "10s") 'TimeoutStep (n "TIMEOUT_STEP" "10s") 'MaxTimeout (n "MAX_TIMEOUT" "60s") 'EventSourceUpdateTime (n "EVENT_SOURCE_UPDATE_TIME" "10s")))))
+   ("MermaidMaxSourceCharacters" (lambda () (or (string->number (setting "markup.MERMAID_MAX_SOURCE_CHARACTERS" "50000")) 50000))) ("FederationEnabled" (constant #f))
    ;; the subject shown whole and escaped; no links to issues yet
    ("RenderCommitMessage" (lambda (ctx message . _) (tr-html (first-line message)))) ("RenderCommitMessageLinkSubject" commit-subject) ("RenderCommitBody" commit-body)
    ("IsMultilineCommitMessage" (lambda (m) (> (length (filter (lambda (l) (not (string=? (string-trim l) ""))) (string-split (string-trim m) #\newline))) 1)))
@@ -199,9 +200,11 @@
 (def (define-helper! name procedure) (hash-put! functions name procedure))
 (def (unported! . names) (for-each (lambda (name) (hash-put! functions name (lambda _ (error (string-append name " is not ported yet"))))) names))
 
+;; one's own in custom/templates/ comes before Forgejo's
+(def (own-template name) (ormap (lambda (folder) (let (path (string-append folder "/templates/" name ".tmpl")) (and (file-exists? path) (read-text path)))) (list (custom-path) (assets))))
 (def templates
   (make-template-set
-   (lambda (name) (let (path (string-append (assets) "/templates/" name ".tmpl")) (and (file-exists? path) (read-text path))))
+   (lambda (name) (own-template name))
    functions))
 
 ;; how a repository's description becomes HTML: markup.ss puts it here, model.ss, which it needs, asks for it

@@ -1,6 +1,6 @@
 ;;; csv.ss: files of comma separated values as tables, and what changed in one, cell by cell
 ;;; (Forgejo's modules/csv, modules/markup/csv and services/gitdiff/csv.go).
-(import :std/string/misc "../template/value" "settings" "locale" "helpers" "git" "diff")
+(import (only-in "../text/patterns" text-subst) :std/string/misc "../template/value" "settings" "locale" "helpers" "git" "diff")
 (export csv-name? csv-table csv-changes read-all-csv delimiter-of)
 
 (def (csv-name? name) (or (string-suffix? ".csv" (string-downcase name)) (string-suffix? ".tsv" (string-downcase name))))
@@ -15,7 +15,7 @@
 (defstruct wrong (kind line column) final: #t) ; kind: count, bare or quote
 
 (def (unix-lines s)
-  (let (s (if (string-index s #\return) (string-subst s "\r\n" "\n") s))
+  (let (s (if (string-index s #\return) (text-subst s "\r\n" "\n") s))
     (if (string-suffix? "\r" s) (substring s 0 (- (string-length s) 1)) s)))
 (def (space? c) (or (memv c '(#\space #\tab #\newline #\return #\x0b #\page #\x85 #\xa0)) #f))
 

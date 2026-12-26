@@ -122,8 +122,8 @@
 (def (unlock! id) (run! "DELETE FROM lfs_lock WHERE id = ?" id))
 
 ;; `created` is a DATETIME: "2026-12-24 08:15:00", in UTC
-(def (db-time seconds) (substring (string-subst (rfc3339 (make-moment seconds "+0000")) "T" " ") 0 19))
-(def (lock-time l) (string-append (string-subst (substring (text (hash-ref l 'created)) 0 19) " " "T") "Z"))
+(def (db-time seconds) (substring (text-subst (rfc3339 (make-moment seconds "+0000")) "T" " ") 0 19))
+(def (lock-time l) (string-append (text-subst (substring (text (hash-ref l 'created)) 0 19) " " "T") "Z"))
 (def (lock-seconds l) (let (m (rx-find "^(.{10}).([0-9]{2}):([0-9]{2}):([0-9]{2})" (text (hash-ref l 'created)))) (if m (+ (day-seconds (cadr m)) (* 3600 (string->number (caddr m))) (* 60 (string->number (cadddr m))) (string->number (list-ref m 4))) 0)))
 
 ;;; Tokens git-lfs gets over SSH: for one repository, for loading or for sending, and soon over (LFS_HTTP_AUTH_EXPIRY)

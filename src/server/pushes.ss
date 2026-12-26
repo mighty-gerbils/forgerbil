@@ -25,6 +25,8 @@
       ((directory) (foldl (lambda (name sum) (+ sum (folder-size (string-append path "/" name)))) 0 (with-catch (lambda (_) []) (lambda () (directory-files [path: path ignore-hidden: 'dot-and-dot-dot])))))
       (else 0))))
 
+;; set by orgs.ss, which comes later: (user's id, repository's id)
+(def watch-pushed! void) (def (on-watch-pushed! to) (set! watch-pushed! to))
 ;; repo's row may be old by now: its default branch and so on are read again
 (def (pushed! u repo changes)
   (let* ((repo (repo-by-id (id-of repo))) (directory (repo-path repo)) (size (folder-size directory)))
@@ -36,6 +38,7 @@
           ((string-prefix? "refs/tags/" ref) (tag-pushed! u repo directory ref old new))
           ((string-prefix? "refs/heads/" ref) (branch-pushed! u repo directory ref (substring ref 11 (string-length ref)) old new)))))
      changes)
+    (when (and u (setting-on? "service.AUTO_WATCH_ON_CHANGES" #f) (ormap (lambda (c) (string-prefix? "refs/heads/" (car c))) changes)) (in-transaction (lambda () (watch-pushed! (id-of u) (id-of repo)))))
     (run! "UPDATE repository SET updated_unix = ? WHERE id = ?" (now) (id-of repo))
     (count-languages! repo directory)))
 

@@ -4,7 +4,7 @@
 ;;; decided in `readers`: only who may read the thing now, and wants mail.
 (import :std/string/misc "../text/patterns" :std/encoding/json
         "../template/value" "settings" "locale" "helpers" "db" "events" "model" "markup" "mail" "repo" "issues" "pulls" (only-in "web" log-line) (only-in "issue-write" id-of comment-row)
-        (only-in "issue-view" comment-link issue-by-id) (only-in "release-pages" release-object listed-files))
+        (only-in "issue-view" comment-link issue-by-id) (only-in "release-pages" release-object listed-files) (only-in "incoming" incoming? reply-token unsubscribe-token reply-address reply-reference))
 (export start-letters!)
 
 (def writer #f)
@@ -70,13 +70,16 @@
          (subject (subject-text (string-append (if (eq? kind 'new) "" "Re: ") "[" (full-name repo) "] " title " (" (if pull? "PR" "Issue") " #" (number->string index) ")")))
          (remarks (if (eq? kind 'review) (map (lambda (r) (new-object 'Comment 'TreePath (text (hash-ref r 'tree_path)) 'Patch (text (hash-ref r 'patch)) 'RenderedContent (whole-text (hash-ref r 'content) repo u))) (rows "SELECT * FROM comment WHERE type = 21 AND review_id = ? ORDER BY id" (id-of review))) []))
          (body (written (if (eq? kind 'assigned) "issue/assigned" "issue/default") 'FallbackSubject subject 'Subject subject 'Body (whole-text content repo u) 'Link link 'Issue issue 'Comment (if c (comment-for c issue review pull?) (void)) 'IsPull pull? 'User (user-object owner) 'Repo (full-name repo) 'Doer (user-object u)
-                        'IsMention mention? 'SubjectPrefix (if (eq? kind 'new) "" "Re: ") 'ActionType (if pull? "pull" "issue") 'ActionName name 'ReviewComments remarks 'CanReply #f 'CloseIssueByCommit (if pull? "" commit) 'CloseIssueByCommitInRepo (if (or pull? (string=? commit "")) "" (new-object 'Repository 'HTMLURL (url-of where)))))
+                        'IsMention mention? 'SubjectPrefix (if (eq? kind 'new) "" "Re: ") 'ActionType (if pull? "pull" "issue") 'ActionName name 'ReviewComments remarks 'CanReply (and (incoming?) (not (and c (eqv? 29 (hash-ref c 'type))))) 'CloseIssueByCommit (if pull? "" commit) 'CloseIssueByCommitInRepo (if (or pull? (string=? commit "")) "" (new-object 'Repository 'HTMLURL (url-of where)))))
          (path (string-append (full-name repo) (if pull? "/pulls/" "/issues/") (number->string index))) (now (lambda (what) (string-append "/" what "/" (number->string (inexact->exact (floor (* 1000 (time->seconds (current-time)))))))))
          (id (lambda (more) (string-append "<" path more "@" (domain) ">"))) (about (id "")))
     (for-each
      (lambda (w)
        (send-mail! (hash-ref w 'email) subject body (string-append "issue " (full-name repo) "#" (number->string index) ", " name ", for " (hash-ref w 'name)) (sender-name u)
-                   (append [(cons "Message-ID" (id (if c (string-append "/comment/" (number->string (id-of c))) (case kind ((close) (now "close")) ((reopen) (now "reopen")) ((merge) (now "merge")) ((ready) (now "ready")) (else ""))))) (cons "In-Reply-To" about) (cons "References" about) (cons "List-Unsubscribe" (string-append "<" url ">"))]
+                   (append [(cons "Message-ID" (id (if c (string-append "/comment/" (number->string (id-of c))) (case kind ((close) (now "close")) ((reopen) (now "reopen")) ((merge) (now "merge")) ((ready) (now "ready")) (else ""))))) (cons "In-Reply-To" about)]
+                           (if (not (incoming?)) (list (cons "References" about) (cons "List-Unsubscribe" (string-append "<" url ">")))
+                             (let ((reply (and (or (not c) (memv (hash-ref c 'type) '(0 1 2 9 21 22 28 32))) (reply-token w i c))) (no-more (cons "List-Unsubscribe" (string-append "<" url ">, <mailto:" (reply-address (unsubscribe-token w i)) ">"))))
+                               (if reply (list (cons "Reply-To" (reply-address reply)) (cons "List-Post" (string-append "<mailto:" (reply-address reply) ">")) (cons "References" (string-append about " " (reply-reference reply))) no-more) (list (cons "References" about) no-more))))
                            (headers-for u repo index url (if pull? "pull" "issue") w))))
      l)))
 (def (headers-for u repo index url reason w)

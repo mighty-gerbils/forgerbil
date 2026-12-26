@@ -32,7 +32,7 @@
        (inside m "dependencies"))
       [name (normal-version v) symbols?
        (without-empty "title" (of "title") "language" (of "language") "description" (of "description") "release_notes" (of "releaseNotes")
-         "readme" (let (z (and (not (string=? readme "")) (find (lambda (z) (string=? (zipped-name z) readme)) entries))) (if z (string-subst (name-text (from-archive (lambda () (zip-file path z 1048576 cut?: #t)))) "\x0;" "") ""))
+         "readme" (let (z (and (not (string=? readme "")) (find (lambda (z) (string=? (zipped-name z) readme)) entries))) (if z (text-subst (name-text (from-archive (lambda () (zip-file path z 1048576 cut?: #t)))) "\x0;" "") ""))
          "authors" (of "authors") "owners" (of "owners") "copyright" (of "copyright") "project_url" (web-link (of "projectUrl")) "repository_url" (let (l (inside m "repository")) (if (null? l) "" (web-link (attribute (last l) "url")))) "license_url" (of "licenseUrl") "icon_url" (of "iconUrl")
          "min_client_version" (attribute m "minClientVersion") "tags" (of "tags") "development_dependency" (truth (of "developmentDependency")) 'always "require_license_acceptance" (truth (of "requireLicenseAcceptance")) "dependencies" deps)
        bytes])))
@@ -145,7 +145,7 @@
 ;;; v2
 
 (def (xml s) (make-answer 200 '(("Content-Type" . "application/atom+xml; charset=utf-8") ("X-Content-Type-Options" . "nosniff")) (string->utf8 (string-append "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" s))))
-(def (plain-xml s) (string-subst (string-subst (string-subst (markup-text (rx-replace* "[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f]" s "\xfffd;")) "\t" "&#x9;") "\n" "&#xA;") "\r" "&#xD;"))
+(def (plain-xml s) (text-subst (text-subst (text-subst (markup-text (rx-replace* "[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f]" s "\xfffd;")) "\t" "&#x9;") "\n" "&#xA;") "\r" "&#xD;"))
 (def (tag name s . attributes) (string-append "<" name (string-concatenate (let loop ((l attributes)) (if (null? l) [] (cons* " " (car l) "=\"" (plain-xml (cadr l)) "\"" (loop (cddr l)))))) ">" s "</" name ">"))
 (def (texted name s . attributes) (apply tag name (plain-xml s) attributes))
 (def (index-v2 at)

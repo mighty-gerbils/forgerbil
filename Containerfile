@@ -11,6 +11,8 @@ COPY data /usr/share/forgerbil/data
 COPY LICENSE LICENSES /usr/share/licenses/forgerbil/
 COPY .gerbil/bin/forgerbil .gerbil/bin/gxexec tools/forgerbil-ssh /usr/local/bin/
 COPY tools/hooks /usr/local/lib/forgerbil/hooks
+# scripts that call Forgejo's program for accounts and runners go on working
+RUN ln -s forgerbil /usr/local/bin/forgejo && ln -s forgerbil /usr/local/bin/gitea
 USER 1000:1000
 ENV FORGERBIL_ASSETS=/usr/share/forgerbil FORGERBIL_CONFIG=/var/lib/gitea/custom/conf/app.ini FORGERBIL_LISTEN=inet4:0.0.0.0:3000 FORGERBIL_GIT_HOME=/tmp FORGERBIL_GXEXEC=/usr/local/bin/gxexec LANG=C.UTF-8
 VOLUME /var/lib/gitea

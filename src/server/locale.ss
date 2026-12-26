@@ -29,7 +29,7 @@
              (cond ((hash-table? v) (walk v whole)) ((not (string? v)) (void)) ((member k '("zero" "one" "two" "few" "many")) (hash-put! new (string-append at " " k) v)) ((string=? k "other") (hash-put! new at v)) (else (hash-put! new whole v)))))
          j)))
     (let (t (make-tongue name (cond ((assoc name languages) => cdr) (else name)) new old (plural-rule-of name) (numbers-of name) #f #f)) (set! (tongue-locale t) (locale-of t)) t)))
-(def (words-of name) (let (file (string-append (assets) "/options/locale/locale_" name ".ini")) (if (file-exists? file) (let (words (parse-ini (read-text file))) (for-each (lambda (p) (let (s (unmarked (cdr p))) (unless (eq? s (cdr p)) (hash-put! words (car p) s)))) (hash->list words)) words) (make-hash-table-string))))
+(def (words-of name) (let ((file (string-append (assets) "/options/locale/locale_" name ".ini")) (own (string-append (custom-path) "/options/locale/locale_" name ".ini"))) (if (or (file-exists? file) (file-exists? own)) (let (words (if (file-exists? file) (parse-ini (read-text file)) (make-hash-table-string))) (when (file-exists? own) (hash-for-each (lambda (k v) (hash-put! words k v)) (parse-ini (read-text own)))) (for-each (lambda (p) (let (s (unmarked (cdr p))) (unless (eq? s (cdr p)) (hash-put! words (car p) s)))) (hash->list words)) words) (make-hash-table-string))))
 ;; "\;" is a semicolon; some translators forgot the ` at a text's end (Forgejo takes the next line in as well then)
 (def (unmarked s)
   (let (s (if (text-at s "\\;") (rx-replace* "\\\\;" s ";") s)) (if (and (string-prefix? "`" s) (not (string-index s #\` 1))) (substring s 1 (string-length s)) s)))

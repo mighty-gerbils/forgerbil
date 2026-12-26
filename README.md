@@ -7,7 +7,7 @@
 - **Made to be swapped in.** Its first job is to replace the Forgejo at [git.cons.io](https://git.cons.io): see [Replacing a Forgejo](#replacing-a-forgejo).
 - **Checked against the original.** The tests do the same things to Forgejo and to Forgerbil and compare pages, API answers and database rows.
 
-> **Early days.** Swapping it in is easy, and so is going back, but parts that a busy forge needs are missing: see below. Good for trying out and hacking on; not yet for a forge people depend on.
+> **New.** Nearly all that Forgejo does is there and is compared with Forgejo itself, answer by answer and row by row, on SQLite and PostgreSQL. But no forge that people depend on has run on it yet: try it on a copy of yours first. Swapping it in is easy, and so is going back.
 
 ## What works
 
@@ -41,7 +41,7 @@
 | Administration | accounts, organisations, repositories, webhooks for all, notices, reported content, tasks done by themselves; by page and API |
 | Languages | all of Forgejo's own, for pages and mails |
 
-**Not there yet:** bringing issues from OneDev, Codebase, Pagure and Bitbucket (code comes from anywhere), signing in with OpenID 2, Twitter or PAM. An address it doesn't know is a 404, though Forgejo's pages link to it. [AGENTS.md](AGENTS.md) has the whole list, and every known difference from Forgejo.
+**Not there yet:** bringing issues from OneDev, Codebase, Pagure and Bitbucket (code comes from anywhere), signing in with OpenID 2, Twitter or PAM, files kept in S3, `[proxy]`, an index for searching all code, federation, and Forgejo's commands `dump`, `doctor`, `manager` and `admin auth`. An address it doesn't know is a 404, though Forgejo's pages link to it. [AGENTS.md](AGENTS.md) has the whole list, and every known difference from Forgejo.
 
 ## Try it
 
@@ -55,32 +55,26 @@ podman build -t localhost/forgerbil-gerbil -f Containerfile.gerbil .
 tools/image.sh
 ```
 
-**2. Make some data with Forgejo.** Forgerbil can't create a database yet, so Forgejo does that, once:
+**2. Start it.** Data, database and settings go into the volume `forge`:
 
 ```sh
 podman volume create forge
-podman run -d --name forgejo -p 127.0.0.1:3000:3000 -v forge:/var/lib/gitea \
-  -e FORGEJO__security__INSTALL_LOCK=true -e FORGEJO__database__DB_TYPE=sqlite3 \
-  -e FORGEJO__server__ROOT_URL=http://localhost:3000/ codeberg.org/forgejo/forgejo:17.0.4-rootless
-sleep 5
-podman exec forgejo forgejo admin user create --admin --username me --password 'change-Me-1' \
-  --email me@example.test --must-change-password=false
-```
-
-Sign in at <http://localhost:3000>, make a repository or two if you like, then stop it. Never run both on one volume at the same time.
-
-```sh
-podman stop forgejo
-```
-
-**3. Start Forgerbil on it.**
-
-```sh
 podman run -d --name forgerbil -p 127.0.0.1:3000:3000 -p 127.0.0.1:2222:2222 -v forge:/var/lib/gitea \
   --read-only --tmpfs /tmp --cap-drop all --security-opt no-new-privileges localhost/forgerbil:latest
 ```
 
-Same address, same account, same repositories. `podman logs forgerbil` shows what it does.
+**3. Fill in the page** at <http://localhost:3000>: SQLite or PostgreSQL, the address, and an administrator under the last heading. Whoever comes first decides, so do it before others can reach the server.
+
+Without a page, for scripts: settings by the environment (`FORGEJO__section__KEY`, as for Forgejo's own image), and accounts from the shell.
+
+```sh
+podman run -d --name forgerbil … -e FORGEJO__security__INSTALL_LOCK=true -e FORGEJO__server__ROOT_URL=https://code.example.org/ localhost/forgerbil:latest
+podman exec forgerbil forgerbil admin user create --admin --username me --password 'change-Me-1' --email me@example.test
+```
+
+`podman exec forgerbil forgerbil help` lists the commands. They are called and answer as Forgejo's do, and `forgejo` is another name for the same program, so scripts written for Forgejo find it.
+
+`podman logs forgerbil` shows what it does.
 
 TLS, rate limits and a firewall aren't its work: before it faces the internet, put a reverse proxy in front.
 
@@ -99,7 +93,13 @@ There is nothing to convert by hand: Forgerbil opens the database, repositories 
    tools/swap-check.sh "host=localhost dbname=NAME user=USER"       # PostgreSQL; the password in PGPASSWORD
    ```
 
-   Go on when the list is empty, or when you can live without what is on it.
+   The settings are looked at the same way: this reads `app.ini`, says what in it Forgerbil can't do, and ends. (Files kept in S3 or MinIO are the one thing that stops it.)
+
+   ```sh
+   podman run --rm -v /path/to/app.ini:/var/lib/gitea/custom/conf/app.ini:ro localhost/forgerbil check
+   ```
+
+   Go on when both find nothing, or when you can live without what they say.
 4. **Rehearse on a copy.** Stop Forgejo, copy its data (`cp -a`; with PostgreSQL also `pg_dump` into another database, named in the copy's `app.ini`), start Forgejo again, and do the steps below with the copy on another port. That copy is your backup too.
 
 ### The swap
@@ -133,7 +133,7 @@ For a Forgejo **installed without a container**, the same rules apply (tried the
 - the same goes for a mail server at `localhost` (`[mailer]`), and `PROTOCOL = sendmail` or `smtp+unix` doesn't work from the container: there is no sendmail in it;
 - the server runs as the user who owns the files: `--user UID:GID`, and with rootless podman `--userns keep-id:uid=UID,gid=GID`.
 
-Use the ports Forgejo had (the first number of each `-p`), and the proxy in front needs no change: addresses, links, access tokens, SSH keys and the host key stay the same, so git asks nobody anything. People sign in once more. Settings given to Forgejo as `FORGEJO__section__KEY` are in `app.ini` already; Forgerbil reads only that file.
+Use the ports Forgejo had (the first number of each `-p`), and the proxy in front needs no change: addresses, links, access tokens, SSH keys and the host key stay the same, so git asks nobody anything. People sign in once more. Settings given as `FORGEJO__section__KEY` in the environment count before those in `app.ini`, as with Forgejo.
 
 **Git over SSH** is served by OpenSSH inside the container, when `START_SSH_SERVER = true` in `app.ini` (as in the rootless image), at `SSH_LISTEN_PORT`, for the user `BUILTIN_SSH_SERVER_USER` (or `RUN_USER`). That user has to exist in the image: `git`, `gitea`, `forgejo` and `gogs` do. If your host's own `sshd` runs `forgejo serv` instead, that way isn't supported: let Forgerbil have a port. Not supported either: certificates and the proxy protocol.
 

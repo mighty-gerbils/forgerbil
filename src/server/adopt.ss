@@ -25,10 +25,15 @@
              (filter-map (lambda (n) (and (name? n) (not (hash-key? known n)) (string-append top "/" n))) (names-in top))))))
      (list-sort string<? (filter (lambda (n) (string=? n (string-downcase n))) (folder-names (repositories)))))))
 (def (append-map f l) (append-all (map f l)))
-(def (delete-left-folder! owner name) (forget-folder! (folder-of owner name)) (remove-folder! (folder-of owner name)))
+;; one folder at a time is adopted or deleted: two who ask at once don't both get it. => was it there?
+(def folder-lock (make-mutex 'left-folders))
+(def (delete-left-folder! owner name)
+  (with-lock folder-lock
+    (lambda () (let (place (folder-of owner name)) (and (folder? place) (not (repo-by-name owner name)) (begin (forget-folder! place) (remove-folder! place) #t))))))
 
 ;; => the new repository, private; raises a fault-of-repo, and then the folder is where it was
-(def (adopt! doer owner name)
+(def (adopt! doer owner name) (with-lock folder-lock (lambda () (adopted! doer owner name))))
+(def (adopted! doer owner name)
   (check-repo-name! name)
   (unless (or (admin? doer) (room-for-repo? owner)) (fault! 'limit (most-repos owner)))
   (when (repo-by-name owner name) (fault! 'exists name))

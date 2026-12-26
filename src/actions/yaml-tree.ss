@@ -36,11 +36,11 @@
         ((member s '(".inf" ".Inf" ".INF" "+.inf" "+.Inf" "+.INF")) +inf.0) ((member s '("-.inf" "-.Inf" "-.INF")) -inf.0) ((member s '(".nan" ".NaN" ".NAN")) +nan.0)
         ((not (memv (string-ref s 0) '(#\0 #\1 #\2 #\3 #\4 #\5 #\6 #\7 #\8 #\9 #\+ #\- #\.))) s)
         (else
-         (let (t (string-subst s "_" ""))
+         (let (t (text-subst s "_" ""))
            (cond ((rx-find "^([-+]?)0[xX]([0-9a-fA-F]+)$" t) => (cut based 16 <>)) ((rx-find "^([-+]?)0[oO]?([0-7]+)$" t) => (cut based 8 <>)) ((rx-find "^([-+]?)0[bB]([01]+)$" t) => (cut based 2 <>))
                  ((rx-find "^[-+]?[1-9][0-9]*$|^[-+]?0$" t) (let (n (string->number (if (char=? (string-ref t 0) #\+) (substring t 1 (string-length t)) t))) (if (and (<= (- (expt 2 63)) n) (< n (expt 2 64))) n (exact->inexact n))))
                  ((rx-find "^[-+]?(\\.[0-9]+|[0-9]+(\\.[0-9]*)?)([eE][-+]?[0-9]+)?$" t)
-                  (let (n (string->number (let* ((u (if (char=? (string-ref t 0) #\+) (substring t 1 (string-length t)) t)) (u (if (rx-find "^-?\\." u) (string-subst u "." "0.") u))) (string-subst u "E" "e")))) (if (and n (finite? (exact->inexact n))) (exact->inexact n) s)))
+                  (let (n (string->number (let* ((u (if (char=? (string-ref t 0) #\+) (substring t 1 (string-length t)) t)) (u (if (rx-find "^-?\\." u) (text-subst u "." "0.") u))) (text-subst u "E" "e")))) (if (and n (finite? (exact->inexact n))) (exact->inexact n) s)))
                  (else s))))))
 (def (based base m) (let (n (string->number (caddr m) base)) (if (string=? (cadr m) "-") (- n) n)))
 
@@ -83,7 +83,7 @@
 ;;; Reading: a place in the text, and what begins there. A column tells how deep something is.
 
 (def (parse-tree text)
-  (def s (let (t (string-subst text "\r\n" "\n")) (if (and (positive? (string-length t)) (= (char->integer (string-ref t 0)) #xfeff)) (substring t 1 (string-length t)) t)))
+  (def s (let (t (text-subst text "\r\n" "\n")) (if (and (positive? (string-length t)) (= (char->integer (string-ref t 0)) #xfeff)) (substring t 1 (string-length t)) t)))
   (def n (string-length s))
   (def i 0)                                 ; where we are
   (def anchors (make-hash-table-string))

@@ -140,7 +140,7 @@
          (metadata (changed-files directory (append [before id "--"] wanted) files-shown)) (total (length metadata)) (here (first-of (from-place metadata (* files-shown (- at 1))) files-shown))
          (names (append-map* (lambda (m) (let ((n (field m 'Name [])) (old (field m 'OldName []))) (if (string? old) [n old] [n]))) here))
          (space (assoc (hash-ref (rq-data rq) 'WhitespaceBehavior) '(("ignore-all" . "-w") ("ignore-change" . "-b") ("ignore-eol" . "--ignore-space-at-eol")))) (flags (if space [(cdr space)] []))
-         (files (if (null? names) [] (read-diff directory (append flags [before id "--"] names) (if (and only? (<= 1 total 2)) #f 1000)))) (marks (file-marks directory id (map dfile-name files))) (budget (make-budget 2))
+         (files (if (null? names) [] (read-diff directory (append flags [before id "--"] names) (if (and only? (<= 1 total 2)) #f (most-lines))))) (marks (file-marks directory id (map dfile-name files))) (budget (make-budget 2))
          (objects (map (lambda (f mark) (let (lines (lambda (commit) (delay (let (e (and commit (blob-at directory commit (dfile-name f)))) (if e (blob-lines directory e) 0))))) (file-object f (car mark) (cdr mark) (lines parent) (lines id) budget))) files marks))
          (sums (if only? (cons (sum-of (map (cut field <> 'Addition []) objects)) (sum-of (map (cut field <> 'Deletion []) objects))) (totals directory (append flags [before id]))))
          (link (hash-ref (rq-data rq) 'RepoLink)) (source (lambda (kind commit) (string-append link "/" kind "/commit/" commit))) (pictures (picture-functions directory files)))

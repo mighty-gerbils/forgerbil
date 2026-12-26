@@ -1,14 +1,14 @@
 ;;; db.ss: Forgejo's database, SQLite or PostgreSQL. One connection, one statement at a time. SQLite's calls stop every thread
 ;;; while they run, so a query has to be short. Queries are written as SQLite takes them; postgres.ss makes PostgreSQL's of them.
 (import :std/error :std/io :std/iter :std/db/interface :std/db/sqlite (only-in :std/string/misc string-prefix?) "postgres")
-(export open-database! open-postgres! rows row value run! last-id in-transaction in-one? attempt after-commit! look-at-tables-again!)
+(export open-database! open-postgres! close-database! run-as-it-is! rows row value run! last-id in-transaction in-one? attempt after-commit! look-at-tables-again!)
 
 (def driver #f)
 (def lock (make-mutex 'db))
 (def owner #f)                              ; the thread in a transaction
 
-(def (open-database! path)
-  (unless (file-exists? path) (error "no such database" path))
+(def (open-database! path make?: (make? #f)) ; make?: an empty one, when there is none
+  (unless (or make? (file-exists? path)) (error "no such database" path))
   (set! driver (sqlite-open path))
   (for-each (lambda (p) (rows p)) ["PRAGMA busy_timeout = 5000" "PRAGMA foreign_keys = ON"]))
 
@@ -87,6 +87,14 @@
 (def (run! sql . args) (apply rows sql args) (void))
 
 (def (last-id) (value (if connect "SELECT lastval()" "SELECT last_insert_rowid()"))) ; of the row just inserted, in the same transaction
+
+;; a statement written for the database there is, untranslated: the tables of a new one
+(def (run-as-it-is! sql)
+  (locked (lambda () (using (db driver : Driver) (using (stmt (db.prepare sql) : Statement) (stmt.bind! (if connect (postgres-arguments stmt [] #f) [])) (using (q (stmt.query) : Query) (q.start!) (let loop () (unless (eof-object? (q.fetch!)) (loop)))) (stmt.close))))))
+(def (close-database!)                      ; to open another
+  (when driver
+    (if connect (forget-connection!) (begin (hash-for-each (lambda (_ p) (using (stmt (car p) : Statement) (stmt.close))) prepared) (Closer-close driver)))
+    (set! driver #f) (set! connect #f) (set! prepared (make-hash-table-string))))
 
 ;; work for when the transaction of this thread is over and the database free again; at once when there is none. A transaction that fails forgets it
 (def afterwards [])

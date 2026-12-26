@@ -2,7 +2,7 @@
 ;;; The text is parsed as a browser parses it. Only elements and attributes named here are written again, all text escaped:
 ;;; nothing of the original markup is ever copied.
 (import :std/text/markup/xml :std/text/markup/html "../text/patterns" :std/string/misc)
-(export sanitize sanitize-nodes sanitize-description parse-html plain-element? local-name escape-text)
+(export set-through! set-schemes! set-more-rules! rules-besides sanitize sanitize-nodes sanitize-description parse-html plain-element? local-name escape-text)
 
 (def (parse-html text) (read-html-fragment text scripting?: #t))
 (def (sanitize text) (sanitize-nodes (parse-html text)))
@@ -39,14 +39,19 @@
       (rule "span" "class" "^(icon(\\s+[A-Za-z0-9_-]+)+|emoji|language-math display|language-math inline|[a-z][a-z0-9]{0,2}|color-preview|text grey|ambiguous-code-point|issue-keyword)$") (rule "span" "data-alias" "^[a-zA-Z0-9_+-]+$") (rule "span" "data-tooltip-content" "") (rule "span" "data-line-number" "^[0-9]+$")
       (rule "video" "autoplay" "") (rule "video" "controls" "") (rule "div" "itemscope" "") (rule "div" "itemtype" "")))
     t))
-(def (matches-rule? element attribute value) (ormap (lambda (p) (rx-find p value)) (hash-ref rules (string-append element " " attribute) [])))
+;; what app.ini allows besides ([markup.sanitizer.…]), for all, or for what one program makes: each is (element attribute . pattern or #f), or pictures: those that an address holds whole
+(def more-rules []) (def rules-besides (make-parameter [])) (def (set-more-rules! l) (set! more-rules l)) (def (all-more) (append (rules-besides) more-rules))
+(def (more? element attribute value) (ormap (lambda (r) (and (pair? r) (string=? (car r) element) (string=? (cadr r) attribute) (or (not (cddr r)) (rx-find (cddr r) value)) #t)) (all-more)))
+(def through identity) (def (set-through! f) (set! through f)) ; where a picture is loaded from instead (edges.ss: camo)
+(def (matches-rule? element attribute value) (or (ormap (lambda (p) (rx-find p value)) (hash-ref rules (string-append element " " attribute) [])) (more? element attribute value)))
 
-;; an address: any scheme but the three that run or carry something themselves
+;; an address: any scheme but the three that run or carry something themselves; with [markdown] CUSTOM_URL_SCHEMES only those and the web's and mail's
+(def schemes []) (def (set-schemes! l) (set! schemes (if (null? l) l (append '("http" "https" "mailto") (map string-downcase l)))))
 (def (safe-address v)
   (let (v (string-trim v))
     (and (not (string=? v "")) (andmap (lambda (c) (and (char>? c #\space) (not (char=? c #\delete)))) (string->list (rx-replace* " " v "")))
          (let (m (rx-find "^([^/?#]*?):" v))
-           (or (not m) (and (rx-find "^[A-Za-z][A-Za-z0-9+.-]*$" (cadr m)) (not (member (string-downcase (cadr m)) '("javascript" "vbscript" "data"))))))
+           (or (not m) (and (rx-find "^[A-Za-z][A-Za-z0-9+.-]*$" (cadr m)) (not (member (string-downcase (cadr m)) '("javascript" "vbscript" "data"))) (or (null? schemes) (member (string-downcase (cadr m)) schemes)))))
          (rx-replace* " " v "%20"))))
 
 ;; of a style, a plain colour
@@ -58,7 +63,8 @@
 (def (kept-value element name value)
   (cond
    ((member name '("href" "src" "cite"))
-    (and (member (string-append element " " name) '("a href" "img src" "video src" "blockquote cite" "q cite" "del cite" "ins cite")) (safe-address value)))
+    (and (member (string-append element " " name) '("a href" "img src" "video src" "blockquote cite" "q cite" "del cite" "ins cite")) (let (v (safe-address value)) (cond ((not (string=? element "img")) v) (v (through v)) (else (and (memq 'pictures (all-more)) (rx-find "^data:image/(gif|jpeg|png|webp);base64,[A-Za-z0-9+/=]+$" value) value))))))
+   ((and (string=? name "src") (more? element name value)) (safe-address value))
    ((string=? name "id") (and (not (member element '("svg" "path" "input"))) (rx-find "^[^\\s\"'<>`&]+$" value) value))
    ((string=? name "style") (and (member element '("span" "p" "th" "td")) (safe-style value)))
    ((and (has? general-attributes name) (has? general-elements element)) value)
@@ -77,7 +83,7 @@
     (let* ((name (string-downcase (local-name n))) (foreign? (not (member (space n) (list "" html-space)))))
       (cond
        ((has? dropped name) #!void)
-       ((or (not (has? elements name)) (and foreign? (not (member name '("svg" "path")))) (and (not foreign?) (member name '("svg" "path")))) (write-children n out))
+       ((or (not (or (has? elements name) (ormap (lambda (r) (and (pair? r) (string=? (car r) name))) (all-more)))) (and foreign? (not (member name '("svg" "path")))) (and (not foreign?) (member name '("svg" "path")))) (write-children n out))
        (else
         (let* ((attributes (kept-attributes n name)))
           (if (and (null? attributes) (has? needs-attributes name)) (write-children n out)

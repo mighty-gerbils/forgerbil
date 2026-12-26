@@ -2,7 +2,7 @@
 ;;; What happens to a release is in releases.ss.
 (import "../text/lists" :std/error :std/io :std/net/http/server :std/string/misc "../text/patterns"
         "../template/value" "settings" "locale" "helpers" "db" "files" "git" "model" (only-in "signatures" check-tag verification-object) "protection" "multipart" "web" "page" "repo" "issues" "issue-view" "issue-write" "issue-forms" "code-write" "releases" "archives" (only-in "merges" identity) (only-in "pulls" ref-name? branch-commit))
-(export archive-page feed-answer release-object listed-files)
+(export set-release-card! archive-page feed-answer release-object listed-files)
 
 (def (releases-link repo) (string-append (repo-link repo) "/releases"))
 (def (writes? mode repo) (and (can? mode repo 4 2) #t))
@@ -232,6 +232,7 @@
 
 (def (rest-of names) (joined names "/"))
 (def (for-page rq repo o mode directory refs home) (assign-ref! rq repo o mode directory refs 'branch (hash-ref repo 'default_branch) home []))
+(def release-card (lambda _ (error "nothing draws cards"))) (def (set-release-card! f) (set! release-card f)) ; cards.ss
 (define-repo-page! "releases"
   (lambda (rq repo o mode directory refs home rest)
     (let ((first (if (pair? rest) (car rest) "")) (u (rq-user rq)))
@@ -239,6 +240,7 @@
        ((not (can? mode repo 4 1)) (not-found rq))
        ((and (string=? first "download") (>= (length rest) 3)) (download-page rq repo mode (cdr rest)))
        ((and (string=? first "attachments") (= (length rest) 2)) (attachment-page rq (cadr rest)))
+       ((and (string=? first "summary-card") (pair? (cdr rest))) (release-card rq repo mode (rest-of (cdr rest))))
        (else
         (let* ((tag (and (string=? first "tag") (pair? (cdr rest)) (rest-of (cdr rest)))) (id (and tag (tag-commit directory tag))))
           (if id (assign-ref! rq repo o mode directory refs 'tag tag id []) (for-page rq repo o mode directory refs home)))

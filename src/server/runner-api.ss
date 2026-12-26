@@ -5,7 +5,7 @@
 (import (only-in "issue-write" id-of now) :std/string/misc "../text/patterns" :std/encoding/base64 :std/encoding/hex :std/encoding/json (only-in :std/crypto/digest md5 sha256 Digest::md5 Digest::sha256 digest-update! digest-final!) (only-in :std/crypto/hmac hmac-sha256) (only-in :std/encoding/zlib uncompress)
         "../template/value" "settings" "db" "helpers" "model" "web" (only-in "files" new-uuid) (only-in "password" same?) (only-in "issue-write" insert!) (only-in "jwt" make-key new-private-key sign-token key->jwk signer-algorithm) (only-in "webauthn" url-base64 url-bytes)
         (only-in "lfs" file-answer) (only-in "registry" body-fill) (only-in "quota" room-for?) (only-in "accounts" new-secret) "action-logs" "action-runs" "action-tasks" "../actions/protobuf")
-(export runner-call artifacts-call artifact-service-call oidc-call new-runner! give-artifact in-folder)
+(export identity-key runner-call artifacts-call artifact-service-call oidc-call new-runner! give-artifact in-folder)
 
 ;;; Connect: a message in, a message out; what goes wrong is JSON
 
@@ -92,7 +92,7 @@
   (let* ((t (own-task r (pb-number m 1))) (lines (map (lambda (b) (let (l (pb-read b)) (let-values (((s n) (pb-seconds l 1))) (cons* (if (< 0 s 100000000000) s 0) (if (<= 0 n 999999999) n 0) (or (pb-bytes l 2) (u8vector)))))) (pb-all m 3))))
     (pb 1 (with-catch (lambda (e) (if (eq? e 'archived) (no! 'already_exists "log file has been archived") (raise e))) (lambda () (keep-lines! t (max 0 (pb-number m 2)) lines (pb-flag m 4)))))))
 (def (update-summary rq r m)
-  (let ((t (own-task r (pb-number m 1))) (l (map (lambda (b) (let (s (pb-read b)) (cons (pb-number s 1) (string-subst (pb-text s 2) "\x0;" "")))) (pb-all m 2))))
+  (let ((t (own-task r (pb-number m 1))) (l (map (lambda (b) (let (s (pb-read b)) (cons (pb-number s 1) (text-subst (pb-text s 2) "\x0;" "")))) (pb-all m 2))))
     (with-catch (lambda (e) (if (and (pair? e) (eq? (car e) 'unknown-step)) (no! 'invalid_argument "unknown step number " (number->string (cadr e)) " for task " (number->string (id-of t))) (raise e))) (lambda () (keep-summaries! t l))) (pb)))
 (def acts (list (cons "Register" register) (cons "Declare" declare!) (cons "FetchTask" fetch) (cons "FetchSingleTask" fetch-one) (cons "UpdateTask" update-task) (cons "UpdateLog" update-log) (cons "UpdateStepSummary" update-summary)))
 
@@ -180,7 +180,7 @@
              (when (string=? name "") (fails! 400 "Error artifact name is empty"))
              (for-each (lambda (a) (when (string=? (hash-ref a 'artifact_name) name) (let (l (chunks-of run-id (id-of a))) (when (pair? l) (merge! a (hash-ref a 'file_compressed_size) (text (hash-ref a 'content_encoding)) l ""))))) (all)) (gives (vector "message" "success"))))
           ((and (= (length rest) 2) (equal? (cadr rest) "upload") (equal? method "PUT"))
-           (let* ((item (joined (filter (lambda (p) (not (member p '("" "." "..")))) (string-split (string-subst (q "itemPath") "\\" "/") #\/)) "/")) (i (string-index item #\/)) (name (if i (substring item 0 i) item)) (path (if i (substring item (+ i 1) (string-length item)) item)) (days (let (s (q "retentionDays")) (if (string=? s "") (retention) (or (string->number s) (fails! 400 "Error parse retention days")))))
+           (let* ((item (joined (filter (lambda (p) (not (member p '("" "." "..")))) (string-split (text-subst (q "itemPath") "\\" "/") #\/)) "/")) (i (string-index item #\/)) (name (if i (substring item 0 i) item)) (path (if i (substring item (+ i 1) (string-length item)) item)) (days (let (s (q "retentionDays")) (if (string=? s "") (retention) (or (string->number s) (fails! 400 "Error parse retention days")))))
                   (m (rx-find "^bytes ([0-9]{1,18})-([0-9]{1,18})/([0-9]{1,18})$" (or (header rq "Content-Range") ""))))
              (right-hash! name) (good-name! name) (room! t) (unless (and (exact-integer? days) (< 0 days 100000)) (fails! 400 "Error parse retention days")) (unless m (fails! 500 "Error save upload chunk"))
              (let* ((a (new-artifact! t run-id name path days)) (from (string->number (cadr m))) (to (string->number (caddr m))) (total (string->number (cadddr m))) (whole (let (n (string->number (or (header rq "X-Tfs-Filelength") ""))) (if (and (exact-integer? n) (> n 0)) n total))))

@@ -2,9 +2,9 @@
 ;;; a number in a form only finds what is theirs. What happens is in accounts.ss.
 ;;; Not here yet, so left out of the pages: renaming, pictures, GPG keys, deleting an account.
 (import "../text/lists" (only-in "package-rules" rules-page) (only-in "repositories" try-making) (only-in "choices" gravatar-off?) "adopt" (only-in "commits" first-of) :std/error :std/net/http/server :std/string/misc "../text/patterns"
-        "pictures" (only-in "oauth" oauth-on? apps-of app-object grants-of) "people-changes" "../template/value" "settings" "locale" "helpers" "db" (only-in "quota" quota-on?) (only-in "storage-page" storage-overview!) "model" (only-in "gpg-keys" add-gpg-key! verify-gpg-key! delete-gpg-key! gpg-keys-of gpg-key-by) (only-in "signatures" gpg-key-object) "web" "page" "accounts" "mail" (only-in "issues" set-field!) (only-in "issue-write" id-of) (only-in "issue-sets" fault)
+        "pictures" (only-in "oauth" oauth-on? apps-of app-object grants-of) "people-changes" (only-in "mirror-rows" go-duration) "../template/value" "settings" "locale" "helpers" "db" (only-in "quota" quota-on?) (only-in "storage-page" storage-overview!) "model" (only-in "gpg-keys" add-gpg-key! verify-gpg-key! delete-gpg-key! gpg-keys-of gpg-key-by) (only-in "signatures" gpg-key-object) "web" "page" "accounts" "mail" (only-in "issues" set-field!) (only-in "issue-write" id-of) (only-in "issue-sets" fault)
         (only-in "issue-forms" go-to json-answer whole yes? longer? sign-in-first) (only-in "orgs" refusal? refusal-words unblock!))
-(export adopted-or-why settings-page try-to mail-password-changed! define-page! define-post! define-pages-below! link-to told sent-on told-by-mail! wrong! themes)
+(export repos-named theirs small-repo whole-list repo-scopes bad adopted-or-why settings-page try-to mail-password-changed! define-page! define-post! define-pages-below! link-to told sent-on told-by-mail! wrong! themes)
 (def (bad text) (make-answer 400 '(("Content-Type" . "text/plain; charset=utf-8") ("X-Content-Type-Options" . "nosniff")) (string->utf8 text)))
 
 (def base "/user/settings")
@@ -90,6 +90,7 @@
 (def (account-page rq u)
   (put! rq 'PageIsSettingsAccount #t 'Email (hash-ref u 'email) 'EnableNotifyMail (and (setting-on? "mailer.ENABLED" #f) (setting-on? "service.ENABLE_NOTIFY_MAIL" #f)) 'EmailNotificationsPreference (text (hash-ref u 'email_notifications_preference)) 'ActivationsPending (and (mail-limited? (mail-key u)) #t) 'CanAddEmails (not (and (mail-confirmed?) (mail-limited? (mail-key u))))
     'Emails (map (lambda (e) (new-object 'EmailAddress 'ID (id-of e) 'Email (hash-ref e 'email) 'IsPrimary (on? (hash-ref e 'is_primary)) 'IsActivated (on? (hash-ref e 'is_activated)) 'CanBePrimary (on? (hash-ref e 'is_activated)))) (emails-of u)))
+  (let (most (or (parse-duration (setting "service.USER_DELETE_WITH_COMMENTS_MAX_TIME" "0")) 0)) (when (> most 0) (put! rq 'UserDeleteWithCommentsMaxTime (go-duration most) 'UserDeleteWithComments (young-enough? u))))
   (page rq 200 "user/settings/account"))
 (define-page! "account" (lambda (rq u _) (put! rq 'Title (tr-text "settings.account")) (account-page rq u)))
 (define-post! "account"

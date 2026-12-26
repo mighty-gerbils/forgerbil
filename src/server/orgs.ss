@@ -2,7 +2,7 @@
 ;;; Who may ask for a change is looked at by the callers, who also hold the transaction. What can't be done is raised as `refusal`.
 ;;; Rights follow at once: `access` is counted anew for each repository, and who can't read one any more stops watching it.
 (import (only-in "projects" delete-projects-of!) (only-in :std/crypto/random random-bytes) :std/encoding/hex :std/encoding/json :std/string/misc "../text/patterns"
-        (only-in :std/crypto/digest md5) "identicon" "../template/value" "settings" "helpers" "db" "model" "reports" (only-in "issues" unique append-map*) (only-in "issue-write" insert! id-of assignable?))
+        (only-in :std/crypto/digest md5) "identicon" "../template/value" "settings" "helpers" "db" "model" "reports" (only-in "issues" unique append-map*) (only-in "issue-write" insert! id-of assignable?) (only-in "pushes" on-watch-pushed!))
 (export #t)
 
 (defstruct refusal (words) final: #t)
@@ -59,14 +59,17 @@
       (with ([issues pulls releases] bits)
         (insert! "watch" 'user_id uid 'repo_id repo-id 'source source 'watch_selection_issues issues 'watch_selection_pull_requests pulls 'watch_selection_releases releases 'created_unix (at-now) 'updated_unix (at-now))))
     (unless (eq? had? has?) (run! "UPDATE repository SET num_watches = num_watches + ? WHERE id = ?" (if has? 1 -1) repo-id))))
-(def (watch-as-usual! uid repo-id)
-  (when (setting-on? "service.AUTO_WATCH_NEW_REPOS" #t)
+(def (watch-as-usual! uid repo-id) (when (setting-on? "service.AUTO_WATCH_NEW_REPOS" #t) (watch-unless-chosen! uid repo-id)))
+(def (watch-unless-chosen! uid repo-id)
+  (begin
     (let (w (row "SELECT source FROM watch WHERE user_id = ? AND repo_id = ?" uid repo-id)) (unless (and w (not (on? (hash-ref w 'source)))) (set-watch! uid repo-id #t #f)))))
 (def (unwatch-issues! uid repo-id) (run! "DELETE FROM issue_watch WHERE user_id = ? AND issue_id IN (SELECT id FROM issue WHERE repo_id = ?)" uid repo-id))
 (def (forget-if-lost! uid repo-id)          ; who can't read it any more doesn't hear of it
   (unless (at-least? (mode-of (user-by-id uid) repo-id) 1) (set-watch! uid repo-id #f #t) (unwatch-issues! uid repo-id)))
 (def (unassign-if-lost! uid repo-id)
   (unless (assignable? (repo-by-id repo-id) uid) (run! "DELETE FROM issue_assignees WHERE assignee_id = ? AND issue_id IN (SELECT id FROM issue WHERE repo_id = ?)" uid repo-id)))
+
+(on-watch-pushed! watch-unless-chosen!)
 
 ;;; Repositories of a team
 

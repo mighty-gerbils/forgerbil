@@ -27,6 +27,7 @@ def pushing(name, *does, who="drew", repo="drew/talk"):
         folder = f"{work.name}/{w.FOLDER[base]}"; out = ""
         for d in does:
             if d[0] == "on": git(base, "fetch", "-q", remote(base), "+refs/heads/*:refs/remotes/o/*"); git(base, "checkout", "-q", "-B", d[1], d[2])
+            elif d[0] == "folder": os.makedirs(f"{folder}/{d[1]}", exist_ok=True)
             elif d[0] == "write": open(f"{folder}/{d[1]}", "w").write(d[2]); git(base, "add", "."); git(base, "commit", "-q", "-m", d[3], who=who)
             elif d[0] == "push": r = git(base, "push", "-q", remote(base, who, repo), *d[1:], check=False); out += f"push {r.returncode} " + (hints(r.stderr) if SSH else "")
             else: git(base, *d)

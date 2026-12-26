@@ -33,7 +33,7 @@
 (def (not-this-push) (plain 404 "Not found.\n"))
 (def (packet . words) (let (s (string-append (string-concatenate words) "\n")) (string-append (hex4 (+ 4 (u8vector-length (string->utf8 s)))) s)))
 (def (hex4 n) (let (s (number->string n 16)) (string-append (make-string (- 4 (string-length s)) #\0) s)))
-(def (refused ref why) (packet "ng " ref " " (string-subst why "\n" " ")))
+(def (refused ref why) (packet "ng " ref " " (text-subst why "\n" " ")))
 (def (accepted ref to old new forced?) (string-append (packet "ok " ref) (packet "option refname " to) (packet "option old-oid " old) (packet "option new-oid " new) (if forced? (packet "option forced-update") "")))
 
 ;;; One of them. old, new: commits, or #f for none; none: as git writes that
@@ -62,7 +62,7 @@
       (let (base (branch-commit directory branch))
         (if (equal? (merge-base directory base new) new) (refused ref "The target branch already contains this commit")
           (let* ((said (commit-message (read-commit directory new))) (first (string-trim (first-of-lines said))) (given (lambda (name default) (let (s (option options name)) (if (or (not s) (string=? s "")) default s))))
-                 (title (string-trim (string-subst (given "title" first) "\n" " "))) (title (if (string=? title "") head title)) (words (given "description" (let (m (text-at said "\n\n")) (if m (substring said (+ m 2) (string-length said)) ""))))
+                 (title (string-trim (text-subst (given "title" first) "\n" " "))) (title (if (string=? title "") head title)) (words (given "description" (let (m (text-at said "\n\n")) (if m (substring said (+ m 2) (string-length said)) ""))))
                  (i (open-pull! u repo (make-compared branch head #f #t repo base new 'branch 'commit #f) (if (> (string-length title) 255) (substring title 0 255) title) words [] [] 0 #f agit?: #t)))
             (string-append (told repo i) (accepted ref (string-append "refs/pull/" (number->string (hash-ref i 'index)) "/head") none new #f)))))))))
 (def (first-of-lines s) (let (n (string-index s #\newline)) (if n (substring s 0 n) s)))

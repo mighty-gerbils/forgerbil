@@ -63,6 +63,10 @@ def issue_pages():
         "?state=all&q=is%3Aclosed", "?q=author%3Arobin", "?archived=true")] + ["/drew/talk/pulls?type=review_requested", "/drew/talk/pulls?type=reviewed_by&state=all", "/drew/sample/issues", "/drew/sample/pulls", "/drew/talk/issues/999", "/drew/talk/issues/30", "/drew/talk/pulls/1"]
     return lists + more + [f"/drew/talk/issues/{n}" for n in (1, 2, 3, 4, 5)] + [f"/drew/talk/pulls/{n}" for n in range(30, 35)] + [f"/drew/talk/pulls/{n}/{t}" for n in range(30, 35) for t in ("commits", "files")] + ["/drew/talk/pulls/30.diff", "/drew/talk/pulls/30.patch"]
 
+EMPTY = [f"/drew/empty{x}" for x in ("", *("/" + y for y in """issues issues/new issues/1 pulls pulls/1 labels milestones milestones/new projects projects/new packages releases releases.rss releases.atom releases/new tags tags/list wiki actions
+  activity activity/contributors activity/code-frequency activity/recent-commits badges/issues.svg badges/stars.svg badges/release.svg stars watchers forks fork search search?q=x find/branch/main branches branches/list commits commits/branch/main
+  src/branch/main src/branch/main/README.md raw/branch/main/README.md blame/branch/main/README.md media/branch/main/README.md commit/0000000000000000000000000000000000000000 compare compare/main...main graph archive/main.zip rss/branch/main atom/branch/main
+  _new/main/ _new _upload/main/ _edit/main/README.md _delete/main/README.md _diffpatch/main/ settings settings/branches settings/tags settings/units settings/hooks settings/keys settings/collaboration settings/actions/runners settings/lfs nothing""".split()))]
 def release_pages():   # drew/shelf, made by test/data/make-releases.py
     s = "/drew/shelf"; refs = ("v1.0", "main", "deep/er/tag", "with-words", "side", "v0.1")
     return [s + p for p in ("/releases", "/releases?page=2", "/releases?page=9", "/releases?limit=3&page=2", "/releases?q=SMALL", "/releases?q=100%25", "/releases/", "/releases/latest", "/releases/new", "/releases/new?tag=with-words", "/releases/new?tag=v1.0", "/releases/new?tag=nowhere", "/releases/edit/v1.0", "/releases/edit/v2.0",
@@ -143,12 +147,11 @@ def admin_pages():     # administration (-a): only drew may
 def admin_left_out(b):   # the applications aren't there yet; how the servers do and what they are is each its own
     t = b.decode("utf8", "replace")
     t = re.sub(r'(?s)<details class="item toggleable-item"[^>]*>\s*<summary>Integrations</summary>.*?(<a class="(?:active )?item" href="/admin/hooks">.*?</a>).*?</details>', r"\1", t)
-    t = re.sub(r'(?s)<a class="item" href="/admin/(?:system|default)-hooks/sourcehut_builds/new">.*?</a>', "", t)
     t = re.sub(r'(<absolute-date date="[^"]{11})[^"]*', r"\1", t)                             # signing in for this very test
     return re.sub(r'(?s)<dl class="admin-dl-horizontal".*?</dl>', "", t).encode()
 
 def main():
-    quiet = "-q" in sys.argv; paths = [a for a in sys.argv[1:] if a.startswith("/")] or (MARKDOWN if "-m" in sys.argv else diff_pages() if "-d" in sys.argv else issue_pages() if "-i" in sys.argv else release_pages() if "-r" in sys.argv else org_pages() if "-o" in sys.argv else own_org_pages() if "-g" in sys.argv else settings_pages() if "-s" in sys.argv else repo_settings_pages() if "-e" in sys.argv else wiki_pages() if "-w" in sys.argv else people_pages() if "-p" in sys.argv else file_pages() if "-f" in sys.argv else code_pages() if "-c" in sys.argv else admin_pages() if "-a" in sys.argv else PAGES)
+    quiet = "-q" in sys.argv; paths = [a for a in sys.argv[1:] if a.startswith("/")] or (MARKDOWN if "-m" in sys.argv else EMPTY if "-n" in sys.argv else diff_pages() if "-d" in sys.argv else issue_pages() if "-i" in sys.argv else release_pages() if "-r" in sys.argv else org_pages() if "-o" in sys.argv else own_org_pages() if "-g" in sys.argv else settings_pages() if "-s" in sys.argv else repo_settings_pages() if "-e" in sys.argv else wiki_pages() if "-w" in sys.argv else people_pages() if "-p" in sys.argv else file_pages() if "-f" in sys.argv else code_pages() if "-c" in sys.argv else admin_pages() if "-a" in sys.argv else PAGES)
     jobs = []
     for who, user in (("visitor", None), ("drew", ("drew", "reference-Pass1"))) + ((("robin", ("robin", "reference-Pass1")), ("kim", ("kim", "reference-Pass1"))) if {"-o", "-s", "-g", "-e", "-p", "-c", "-a", "-w", "-f"} & set(sys.argv) else ()):
         if "-v" in sys.argv and user and "-u" not in sys.argv: continue

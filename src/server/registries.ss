@@ -14,7 +14,7 @@
 
 ;;; PyPI: POST / with a form, simple/<name>, files/…
 
-(def (python-name s) (string-subst (string-subst s "." "-") "_" "-"))
+(def (python-name s) (text-subst (text-subst s "." "-") "_" "-"))
 (def python-version
   (rx-compile "^v?(?:[0-9]+!)?[0-9]+(?:\\.[0-9]+)*(?:[-_.]?(?:a|b|c|rc|alpha|beta|pre|preview)[-_.]?[0-9]*)?(?:-[0-9]+|[-_.]?(?:post|rev|r)[-_.]?[0-9]*)?(?:[-_.]?dev[-_.]?[0-9]*)?(?:\\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?$"))
 (def (python-name? s) (and (rx-find "^[a-zA-Z0-9](?:[a-zA-Z0-9.\\-_]*[a-zA-Z0-9])?$" s) #t))
@@ -45,7 +45,7 @@
          (keep-package! at name version t (file-only sent-name) again?: #t
            metadata: (go-json (without-empty "author" (of "author") "description" (of "description") "long_description" (of "long_description") "summary" (of "summary") "project_url" (web-link home) "license" (of "license") "requires_python" (of "requires_python"))))
          (bare 201))))))
-(def (file-only s) (let (i (string-rindex (string-subst s "\\" "/") #\/)) (if i (substring s (+ i 1) (string-length s)) s)))
+(def (file-only s) (let (i (string-rindex (text-subst s "\\" "/") #\/)) (if i (substring s (+ i 1) (string-length s)) s)))
 (def (kind-wanted accept)                   ; of the five there are: the first with the greatest weight
   (let* ((known '("text/html" "application/vnd.pypi.simple.v1+json" "application/vnd.pypi.simple.v1+html" "application/vnd.pypi.simple.latest+json" "application/vnd.pypi.simple.latest+html"))
          (l (map (lambda (s) (let* ((parts (map string-trim (string-split s #\;))) (q (ormap (lambda (p) (let (m (rx-find "^q=([0-9.]{1,6})$" p)) (and m (string->number (cadr m))))) (cdr parts)))) (cons (string-downcase (car parts)) (or q 1)))) (string-split accept #\,))))
@@ -173,7 +173,7 @@
   (let* ((l (zip-entries path)) (z (or (find (lambda (z) (and (<= (length (string-split (zipped-name z) #\/)) 2) (string-suffix? "composer.json" (string-downcase (zipped-name z))))) l) (loses! 400 "composer.json file is missing")))
          (h (with-catch (lambda (_) #f) (lambda () (string->json (name-text (zip-file path z 4194304)) (JSONReadOptions object-as-hash: #t))))) (_ (unless (and (hash-table? h) (no-nul-in? h)) (loses! 400 "composer.json is invalid")))
          (folder (let (i (string-rindex (zipped-name z) #\/)) (if i (substring (zipped-name z) 0 (+ i 1)) ""))) (name (get-text h "name")) (version (get-text h "version")) (type (let (t (get-text h "type")) (if (string=? t "") "library" t)))
-         (about (let* ((r (get-text h "readme")) (file (string-append folder (if (string=? r "") "README.md" (rx-replace "^\\./" r "")))) (z (find (lambda (z) (string=? (zipped-name z) file)) l))) (if z (string-subst (name-text (zip-file path z 10240 cut?: #t)) "\u0000" "") ""))))
+         (about (let* ((r (get-text h "readme")) (file (string-append folder (if (string=? r "") "README.md" (rx-replace "^\\./" r "")))) (z (find (lambda (z) (string=? (zipped-name z) file)) l))) (if z (text-subst (name-text (zip-file path z 10240 cut?: #t)) "\u0000" "") ""))))
     (unless (and (<= (string-length name) 255) (rx-find "^[a-z0-9](?:[_.-]?[a-z0-9])*/[a-z0-9](?:(?:[_.]|-{1,2})?[a-z0-9])*$" name)) (loses! 400 "package name is invalid"))
     (unless (or (string=? version "") (read-version version #t)) (loses! 400 "package version is invalid"))
     (values name version type
@@ -218,7 +218,7 @@
                (lambda (t path)
                  (let-values (((name version type about) (from-archive (lambda () (read-composer path)))))
                    (let (version (if (string=? version "") (let (v (read-version (string-trim (query (place-rq at) "version")) #f)) (if v (version-text v) (loses! 400 "package version is invalid"))) version))
-                     (keep-package! at name version t (string-downcase (string-append (string-subst name "/" "-") "." version ".zip")) semver?: #t metadata: (go-json about) version-properties: [(cons "composer.type" type)]) (bare 201))))))))))
+                     (keep-package! at name version t (string-downcase (string-append (text-subst name "/" "-") "." version ".zip")) semver?: #t metadata: (go-json about) version-properties: [(cons "composer.type" type)]) (bare 201))))))))))
 
 ;;; Maven: <group>/<artifact>/<version>/<file>, its digests beside it, and maven-metadata.xml
 
