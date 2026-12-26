@@ -67,7 +67,7 @@
 ;;; Reading
 
 (def job-keys '("name" "needs" "runs-on" "env" "if" "steps" "timeout-minutes" "services" "strategy" "container" "defaults" "outputs" "uses" "with" "secrets" "concurrency" "permissions"))
-(def most-jobs 1000)
+(def most-jobs 1000) (def most-dimensions 100) (def most-in-names (* 16 1024 1024)) ; letters, of the names of all jobs of a matrix
 (def (read-workflow text)                   ; => its tree, looked at as far as the rest of this file relies on it
   (let (t (parse-tree text))
     (unless (map? t) (not-a-workflow "the workflow has to be a map"))
@@ -82,6 +82,7 @@
        (lambda (p)
          (unless (scalar? (car p)) (not-a-workflow "a job's name has to be a text"))
          (let ((id (node-value (car p))) (job (cdr p)))
+           (when (or (> (string-length id) 255) (string-index id #\nul)) (not-a-workflow "a job's name can't be longer than 255 letters nor have a NUL in it"))
            (unless (map? job) (not-a-workflow "job `" id "` has to be a map"))
            (for-each (lambda (k) (sure (node-at job k) scalar? "`" k "` of job `" id "` has to be a text")) '("name" "uses" "timeout-minutes"))
            (sure (node-at job "steps") seq? "`steps` of job `" id "` has to be a list")
@@ -93,8 +94,12 @@
 ;; a job on its way. raw: with its matrix worked out, as it was otherwise; job: as it will be given out; matrix: a table; lacks: what kept `with` from being known
 (defstruct going (id space around needs matrix raw job on env tokens inputs call parent lacks before))
 
-(def (parse-jobs text a)                    ; => pieces
-  (let* ((t (read-workflow text)) (meta (node-at t "__metadata")) (depth (node-text (node-at meta "incomplete_recursion_depth"))) (call (node-text (node-at meta "workflow_call_id"))))
+;; ours?: the text is a job as `finished` wrote it, whose __metadata says where it belongs. In a file of a repository nobody may say that: a job
+;; could name any other as the one that called it, and get what that one was given
+(def (parse-jobs text a ours?: (ours? #f))  ; => pieces
+  (with-one-purse (lambda () (jobs-in (let (t (read-workflow text)) (if ours? t (node-with t "__metadata" #f))) a))))
+(def (jobs-in t a)
+  (let* ((meta (node-at t "__metadata")) (depth (node-text (node-at meta "incomplete_recursion_depth"))) (call (node-text (node-at meta "workflow_call_id"))))
     (when (> (around-depth a) 5) (not-a-workflow "failed to parse workflow due to exceeding the workflow recursion limit (5)"))
     (let* ((a (if (string->number depth) (around-with a depth: (string->number depth)) a)) (a (if (string=? call "") a (around-with a parent: call)))
            (parent (node-text (node-at meta "workflow_call_parent"))) (a (if (string=? parent "") a (around-with a inputs: (call-defaults t))))
@@ -123,8 +128,10 @@
 
 (def (job-world id raw matrix a states needs blocked (secrets #f))
   (def (all-needed)                         ; of the job, and of those it needs
+    (def known (make-hash-table-string))
     (let loop ((l (cond ((hash-get states id) => car) (else []))) (seen []))
-      (cond ((null? l) seen) ((member (car l) seen) (loop (cdr l) seen)) (else (loop (append (cond ((hash-get states (car l)) => car) (else [])) (cdr l)) (cons (car l) seen))))))
+      (cond ((null? l) seen) ((hash-get known (car l)) (loop (cdr l) seen))
+            (else (hash-put! known (car l) #t) (let (more (cond ((hash-get states (car l)) => car) (else []))) (spend! (+ 1 (length more))) (loop (append more (cdr l)) (cons (car l) seen)))))))
   (def (result id) (cond ((hash-get states id) => cadr) (else "")))
   (let (strategy (node-at raw "strategy"))
     (new-world github: (around-github a) vars: (around-vars a) inputs: (around-inputs a) matrix: matrix needs: (needs-table states needs) secrets: secrets blocked: blocked
@@ -156,8 +163,9 @@
                (sure (lambda (what l) (for-each (lambda (x) (unless (hash-table? x) (not-a-workflow "each `" what "` of a matrix has to be a map"))) l) l))
                (included (sure "include" (append-map (lambda (x) (if (or (pair? x) (null? x)) x (list x))) (lists "include")))) (excluded (sure "exclude" (lists "exclude"))) (all-keys (hash-keys m))
                (keys (filter (lambda (k) (not (member k '("include" "exclude")))) (list-sort string<? all-keys))) (known? (lambda (t) (ormap (lambda (k) (and (member k all-keys) #t)) (hash-keys t))))
-               (size (apply * (map (lambda (k) (length (lists k))) keys))))
-          (when (> (+ size (length included)) most-jobs) (not-a-workflow "the matrix makes too many jobs"))
+               (_ (when (> (length keys) most-dimensions) (not-a-workflow "the matrix has too many dimensions")))
+               (size (foldl (lambda (k n) (* n (length (lists k)))) 1 keys)))
+          (when (or (> (+ size (length included)) most-jobs) (> (length excluded) most-jobs)) (not-a-workflow "the matrix makes too many jobs"))
           (for-each (lambda (e) (for-each (lambda (k) (unless (member k (cons "exclude" keys)) (not-a-workflow "GetMatrixes: the workflow is not valid, matrix exclude key \"" k "\" does not match any key within the matrix"))) (hash-keys e))) excluded)
           (let* ((made (if (or (null? keys) (zero? size)) []
                            (let loop ((l keys)) (if (null? l) (list (make-hash-table-string)) (let (rest (loop (cdr l))) (append-map (lambda (v) (map (lambda (t) (let (t (hash-copy t)) (hash-put! t (car l) v) t)) rest)) (lists (car l))))))))
@@ -165,7 +173,10 @@
                  (made (filter (lambda (t) (not (ormap (lambda (e) (and (pair? (hash-keys e)) (agree? t e true))) excluded))) made))
                  (extra (filter (lambda (i) (not (known? i))) included))
                  (unmatched (filter (lambda (i) (and (known? i) (let (l (filter (cut agree? <> i (cut member <> keys)) made)) (for-each (lambda (t) (for-each (lambda (k) (hash-put! t k (hash-ref i k))) (hash-keys i))) l) (null? l)))) included)))
-            (list-sort (lambda (x y) (string<? (matrix-name x) (matrix-name y))) (append made extra unmatched)))))))
+            (map cdr (list-sort (lambda (x y) (string<? (car x) (car y)))
+                                (let loop ((l (append made extra unmatched)) (left most-in-names) (out []))
+                                  (if (null? l) (reverse out)
+                                      (let* ((name (matrix-name (car l))) (left (- left (string-length name)))) (when (< left 0) (not-a-workflow "the values of the matrix are too long")) (loop (cdr l) left (cons (cons name (car l)) out))))))))))))
 (def (true _) #t)
 (def (append-map proc l) (append-all (map proc l)))
 (def (same-value? a b)
@@ -289,7 +300,7 @@
 (def (finished g t a states missing parent)
   (let* ((job (going-job g)) (raw (going-raw g)) (before (going-before g)) (runs-on (node-at raw "runs-on"))
          (w (job-world (going-id g) raw (going-matrix g) a states (going-needs g) '(job-output matrix)))
-         (got (if runs-on (with-catch (lambda (e) (or (lacking e) (begin (words-of e) (list 'node runs-on)))) (lambda () (list 'node (worked-out runs-on w)))) (list 'node #f)))
+         (got (if runs-on (with-catch (lambda (e) (or (lacking e) (if (too-much? e) (raise e) (begin (words-of e) (list 'node runs-on))))) (lambda () (list 'node (worked-out runs-on w)))) (list 'node #f)))
          (labels (labels-of (if (eq? (car got) 'node) (cadr got) runs-on)))
          (labels (if (eq? (car got) 'node) (if (= (length labels) 1) (scalar (car labels)) (seq (map scalar labels))) runs-on))
          (lacks (lambda (own what) (or own (and before (piece-lacks before what)))))
@@ -338,7 +349,7 @@
 (def (concurrency-of t a)
   (let (n (node-at t "concurrency"))
     (if (or (not n) (null?* n)) (values "" 'unsaid)
-        (let (n (worked-out n (workflow-world a)))
+        (let (n (with-one-purse (lambda () (worked-out n (workflow-world a)))))
           (cond ((scalar? n) (values (node-text n) 'unsaid)) ((not (map? n)) (not-a-workflow "`concurrency` has to be a text or a map"))
                 (else (let (c (node-text (node-at n "cancel-in-progress"))) (values (node-text (node-at n "group")) (if (string=? c "") 'unsaid (string=? c "true"))))))))))
 
@@ -346,13 +357,21 @@
 (def (needed-by results outputs) (let (t (make-hash-table-string)) (hash-for-each (lambda (id r) (hash-put! t id (make-need id r (hash-get outputs id)))) results) t))
 (def (call-outputs p a)
   (let* ((inputs (node-at (node-at (piece-tree p) "__metadata") "workflow_call_inputs")) (w (new-world github: (around-github a) vars: (around-vars a) needs: (needed-by (around-results a) (around-outputs a)) inputs: (and inputs (node->table inputs)))))
-    (map (lambda (o) (cons (node-value (car o)) (interpolated (node-text (cdr o)) w))) (let (n (node-at (piece-job p) "outputs")) (if (map? n) (node-value n) [])))))
-(def (call-secrets p a secrets)             ; => a table, names in capitals
+    (with-one-purse (lambda () (map (lambda (o) (cons (node-value (car o)) (interpolated (node-text (cdr o)) w))) (let (n (node-at (piece-job p) "outputs")) (if (map? n) (node-value n) [])))))))
+(def (call-secrets p a secrets) (with-one-purse (lambda () (secrets-given p a secrets)))) ; => a table, names in capitals
+(def (secrets-given p a secrets)
   (let* ((job (piece-job p)) (states (make-hash-table-string)) (given (node-at job "secrets")) (all (make-hash-table-string)))
     (hash-for-each (lambda (id r) (hash-put! states id (list [] r (hash-get (around-outputs a) id)))) (around-results a))
     (let* ((m (matrices job)) (w (job-world (piece-job-id p) job (and (= (length m) 1) (car m)) a states (hash-keys (around-results a)) [] secrets)))
       (when (map? given) (for-each (lambda (s) (hash-put! all (string-upcase (node-value (car s))) (interpolated (node-text (cdr s)) w))) (node-value given)))
       all)))
+
+;; the secrets a job's text asks for, in capitals, for somebody to read; "all of them" where a name isn't said. Not the token, which every job has
+(def (secrets-named text)
+  (def low (string-downcase text))
+  (let loop ((l (rx-all "secrets(?:\\.([a-z_][a-z0-9_-]*)|\\.\\*|\\[|\\)|\": inherit|\": \"inherit)" low)) (out []))
+    (if (null? l) (list-sort string<? out)
+        (let* ((at (cadr (car l))) (name (if at (string-upcase (substring low (car at) (cdr at))) "all of them"))) (loop (cdr l) (if (or (member name out) (member name '("GITHUB_TOKEN" "GITEA_TOKEN" "FORGEJO_TOKEN"))) out (cons name out)))))))
 
 ;;; What a workflow waits for
 

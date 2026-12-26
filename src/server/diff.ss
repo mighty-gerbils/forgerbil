@@ -2,7 +2,7 @@
 ;;; line, with limits, and made into the objects of the templates. The colours of a line are those it has by itself, as in Forgejo.
 (import "../text/lists" :std/error :std/io :std/string/misc :std/text/diff "../text/patterns" :std/encoding/hex :std/crypto/digest
         "../template/value" "settings" "helpers" "db" "git" "odd" "colours")
-(export most-lines read-diff read-patch file-object changed-files name-hash section-object (struct-out dline) make-expander excerpt-head opens? blob-lines lines-in sniff-image empty-tree make-budget (struct-out dfile))
+(export most-lines read-diff read-patch file-object changed-files name-hash section-object (struct-out dline) make-expander excerpt-head opens? blob-lines lines-in sniff-image sniff-played empty-tree make-budget (struct-out dfile))
 
 ;; type: 1 the same, 2 added, 3 removed, 4 the head of a section; info: an expander, for a head
 (defstruct dline (type left right match text info) final: #t)
@@ -60,7 +60,7 @@
 
 ;; the files of git diff with these arguments; of each at most so many lines (#f: 20,000)
 (def (read-patch text) (read-diff #f text 20000))
-(def (read-diff directory arguments most) ; directory #f: arguments is the diff itself
+(def (read-diff directory arguments most repo-id: (repo-id 0)) ; repo-id: whose files in LFS are known as such; directory #f: arguments is the diff itself
   (let ((files []) (file #f) (in-hunks? #f) (count 0) (left 1) (right 1) (lfs? #f) (limit (or most 20000)))
     (def (begin-file! b)
       (let* ((names (header-names b)) (old (if (pair? names) (car names) "")) (new (if (and (pair? names) (pair? (cdr names))) (cadr names) old)))
@@ -93,7 +93,7 @@
           (cond
            ((string=? text "version https://git-lfs.github.com/spec/v1") (set! lfs? #t))
            ((and lfs? (rx-find "^oid sha256:(.{64})$" text))
-            => (lambda (m) (when (value "SELECT id FROM lfs_meta_object WHERE oid = ? LIMIT 1" (cadr m)) (set! (dfile-binary? file) #t) (set! (dfile-lfs? file) #t))))))))
+            => (lambda (m) (when (value "SELECT id FROM lfs_meta_object WHERE repository_id = ? AND oid = ? LIMIT 1" repo-id (cadr m)) (set! (dfile-binary? file) #t) (set! (dfile-lfs? file) #t))))))))
     (def (line! b long?)
       (cond
        ((zero? (u8vector-length b)) (void))
@@ -113,10 +113,19 @@
     (def (from-git)
      (let-values (((code errors)
                   (run-git directory (append ["--literal-pathspecs" "diff" "--no-color" "--no-ext-diff" "--no-textconv" "--src-prefix=\\a/" "--dst-prefix=\\b/" "-M"] arguments) #f (cut each-line <> line!))))
-      (unless (eqv? code 0) (error "git diff failed" errors))))
+      (cond ((eqv? code 0)) ((out-of-memory? errors) (set! files (reverse (too-large-files directory arguments)))) (else (error "git diff failed" errors)))))
     (if directory (from-git) (for-each (lambda (l) (line! (string->utf8 l) #f)) (string-split arguments #\newline)))
     (for-each (lambda (f) (set! (dfile-sections f) (map (lambda (s) (paired (list->vector (reverse s)))) (reverse (dfile-sections f))))) files)
     (reverse files)))
+
+;; git holds a file as a whole to compare it, and may not hold one of a gigabyte: then only what changed is said, not how
+(def (too-large-files directory arguments)
+  (let (n 0)
+    (map (lambda (m)
+           (let* ((name (field m 'Name [])) (old (field m 'OldName [])) (type (field m 'Type [])) (moved? (string? old)))
+             (set! n (+ n 1))
+             (make-dfile n name (if moved? old name) (if (eqv? type 0) 2 type) (eqv? type 1) (eqv? type 3) #f #f moved? #f [] 0 0 #t #f "" "")))
+         (changed-files directory arguments 1))))
 
 ;; the first removed line of a run stands beside the first added one, and so on
 (def (paired v)
@@ -228,7 +237,7 @@
 
 ;; as Forgejo counts them: one more than there are newlines, and none in an empty file
 (def (blob-lines directory e)
-  (or (remembered [directory 'lines (entry-id e)] (lambda () (let (b (or (blob directory e) (u8vector))) (if (zero? (u8vector-length b)) 0 (+ 1 (newlines b)))))) 0))
+  (or (remembered [directory 'lines (entry-id e)] (lambda () (let ((size 0) (count 0)) (blob-through directory e (lambda (b n) (set! size (+ size n)) (set! count (+ count (newlines (if (= n (u8vector-length b)) b (subu8vector b 0 n))))))) (if (zero? size) 0 (+ 1 count))))) 0))
 (def (newlines (b : :u8vector)) (let (n (u8vector-length b)) (let loop ((i 0) (count 0)) (let (j (next-newline b i n)) (if (fx< j n) (loop (fx+ j 1) (fx+ count 1)) count)))))
 ;; lines from up to (not with) to, counted from 0, without their ends
 (def (lines-in (b : :u8vector) from to)
@@ -238,6 +247,14 @@
         (let (end (next-newline b at n)) (loop (+ end 1) (+ line 1) (if (< line from) out (cons (text-of (subu8vector b at (if (and (> end at) (= 13 (u8vector-ref b (- end 1)))) (- end 1) end))) out))))))))
 
 ;; what the first bytes say a picture is, or #f (net/http's DetectContentType and modules/typesniffer)
+(def (sniff-played b)                       ; what a browser plays or shows by itself, as Go's http.DetectContentType and Forgejo's typesniffer name it
+  (let* ((n (min 512 (u8vector-length b))) (s (list->string (map integer->char (u8vector->list (subu8vector b 0 n))))) (at? (lambda (i t) (and (>= n (+ i (string-length t))) (string=? (substring s i (+ i (string-length t))) t)))))
+    (cond ((at? 0 "%PDF-") "application/pdf") ((at? 0 "glTF") "model/gltf-binary")
+          ((at? 0 "OggS\x0;") (let (head (substring s 0 (min n 256))) (if (or (string-contains head "theora") (string-contains head "dirac")) "video/ogg" "audio/ogg")))
+          ((and (at? 0 "ID3") (string-index s #\nul)) "audio/mpeg") ((at? 0 "MThd\x0;\x0;\x0;\x6;") "audio/midi") ((at? 0 ".snd") "audio/basic") ((and (at? 0 "FORM") (at? 8 "AIFF")) "audio/aiff")
+          ((and (at? 0 "RIFF") (at? 8 "WAVE")) "audio/wave") ((and (at? 0 "RIFF") (at? 8 "AVI ")) "video/avi") ((at? 0 "\x1a;E\xdf;\xa3;") "video/webm")
+          ((and (>= n 12) (at? 4 "ftyp") (let (box (foldl (lambda (x sum) (+ (* 256 sum) x)) 0 (u8vector->list (subu8vector b 0 4)))) (and (<= box n) (zero? (modulo box 4)) (let loop ((i 8)) (and (< i box) (or (and (not (= i 12)) (at? i "mp4")) (loop (+ i 4)))))))) "video/mp4")
+          (else #f))))
 (def (sniff-image b)
   (let* ((n (min 1024 (u8vector-length b))) (s (list->string (map integer->char (u8vector->list (subu8vector b 0 n))))) (at? (lambda (i t) (and (>= n (+ i (string-length t))) (string=? (substring s i (+ i (string-length t))) t)))))
     (cond ((at? 0 "\x89;PNG\r\n\x1a;\n") "image/png") ((at? 0 "\xff;\xd8;\xff;") "image/jpeg") ((or (at? 0 "GIF87a") (at? 0 "GIF89a")) "image/gif") ((and (at? 0 "RIFF") (at? 8 "WEBPVP")) "image/webp") ((at? 0 "BM") "image/bmp")

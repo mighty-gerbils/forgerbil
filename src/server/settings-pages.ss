@@ -93,6 +93,7 @@
   (let (most (or (parse-duration (setting "service.USER_DELETE_WITH_COMMENTS_MAX_TIME" "0")) 0)) (when (> most 0) (put! rq 'UserDeleteWithCommentsMaxTime (go-duration most) 'UserDeleteWithComments (young-enough? u))))
   (page rq 200 "user/settings/account"))
 (define-page! "account" (lambda (rq u _) (put! rq 'Title (tr-text "settings.account")) (account-page rq u)))
+(def (wrong-password? name password u) (let (r (tried name (lambda () (right-password? password u)))) (cond ((not r) 'wrong) ((eq? r 'many) r) (else #f))))
 (define-post! "account"
   (lambda (rq u f)
     (let ((old (form-value f "old_password")) (new (form-value f "password")) (at (link-to "account")) (name (hash-ref u 'name)))
@@ -100,8 +101,7 @@
       (cond
        ((or (feature-off? u "manage_password") (not (local? u))) (not-found rq))
        ((fault f (list (list "old_password" (tr-text "form.OldPassword") 255 #t) (list "password" (tr-text "form.Password") 255))) => (lambda (why) (wrong! rq why (if (longer? old 255) 'Err_OldPassword 'Err_Password)) (account-page rq u)))
-       ((too-many-tries? name) (plain 429 "Too many wrong passwords. Try again in ten minutes.\n"))
-       ((not (right-password? old u)) (wrong-try! name) (told rq at "error" (words "settings.password_incorrect")))
+       ((wrong-password? name old u) => (lambda (why) (if (eq? why 'many) (plain 429 "Too many wrong passwords. Try again in ten minutes.\n") (begin (told rq at "error" (words "settings.password_incorrect"))))))
        ((not (string=? new (form-value f "retype"))) (told rq at "error" (words "form.password_not_match")))
        ((password-fault new) => (cut told rq at "error" <>))
        (else ; whoever else is signed in with the old one isn't any more (they stay so in Forgejo), and this session gets another name
@@ -142,8 +142,7 @@
       (put! rq 'Title (tr-text "settings"))
       (cond
        ((or (feature-off? u "deletion") (not (local? u))) (not-found rq))
-       ((too-many-tries? name) (plain 429 "Too many wrong passwords. Try again in ten minutes.\n"))
-       ((not (right-password? (form-value f "password") u)) (wrong-try! name) (wrong! rq (words "form.enterred_invalid_password")) (account-page rq u))
+       ((wrong-password? name (form-value f "password") u) => (lambda (why) (if (eq? why 'many) (plain 429 "Too many wrong passwords. Try again in ten minutes.\n") (begin (wrong! rq (words "form.enterred_invalid_password")) (account-page rq u)))))
        ((on? (hash-ref u 'is_admin)) (told rq at "error" (words "form.admin_cannot_delete_self")))
        (else
         (let (why (with-catch (lambda (e) (if (refusal? e) (refusal-words e) (raise e))) (lambda () (delete-account! u u #f) #f)))
@@ -266,7 +265,7 @@
     (let*-values (((condition values*) (theirs u q (map (lambda (p) (id-of (car p))) chosen))) ((total) (apply value (string-append "SELECT count(*) FROM repository WHERE " condition) values*)))
       (put! rq 'PageIsSettingsApplications #t 'AccessTokenScopePublicOnly "public-only" 'IsAdmin (on? (hash-ref u 'is_admin)) 'Categories (append '("activitypub") (if (on? (hash-ref u 'is_admin)) '("admin") []) '("issue" "misc" "notification" "organization" "package" "repository" "user"))
         'name (of "name") 'resource (of "resource") 'scope scopes 'repo_search q 'SelectedRepos (map (lambda (p) (small-repo (car p) (cdr p))) chosen)
-        'Repos (map (lambda (r) (small-repo r (user-by-id (hash-ref r 'owner_id)))) (apply rows (string-append "SELECT repository.* FROM repository WHERE " condition " ORDER BY repository.name LIMIT 10 OFFSET ?") (append values* [(* 10 (- (min at 100000) 1))])))
+        'Repos (map (lambda (r) (small-repo r (user-by-id (hash-ref r 'owner_id)))) (apply rows (string-append "SELECT repository.* FROM repository WHERE " condition " ORDER BY repository.name, repository.id LIMIT 10 OFFSET ?") (append values* [(* 10 (- (min at 100000) 1))])))
         'Page (pagination total 10 at 3) 'Autofocus (cond (sent? "") ((null? scopes) "name") ((string=? (of "set_page") "1") "search") (else "")))
       (page rq 200 "user/settings/access_token_edit"))))
 (define-page! "applications/tokens/new" (lambda (rq u _) (put! rq 'Title (tr-text "settings.applications")) (token-page rq u (rq-query rq) #f)))
@@ -316,7 +315,7 @@
           (for-each (lambda (name) (let (r (repo-by-name u name)) (when r (hash-put! t (string->symbol name) (shown r))))) l)
           (put! rq 'Dirs l 'ReposMap t) (paged! rq (length all) size at))
         (begin
-          (put! rq 'Repos (map shown (rows "SELECT * FROM repository WHERE owner_id = ? ORDER BY updated_unix DESC LIMIT ? OFFSET ?" (id-of u) size (* size (- (min at 100000) 1)))))
+          (put! rq 'Repos (map shown (rows "SELECT * FROM repository WHERE owner_id = ? ORDER BY updated_unix DESC, id LIMIT ? OFFSET ?" (id-of u) size (* size (- (min at 100000) 1)))))
           (paged! rq (value "SELECT count(*) FROM repository WHERE owner_id = ?" (id-of u)) size at)))
       (page rq 200 "user/settings/repos"))))
 (define-post! "repos/unadopted"

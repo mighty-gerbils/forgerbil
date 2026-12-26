@@ -1,8 +1,8 @@
 ;;; api-people.ss: the API's addresses for one's own account and what concerns people: addresses, settings, followers, access tokens,
 ;;; what happened (feeds, the heatmap), GPG keys to read (routers/api/v1/user). Who asks may see an account or not: `user-named`;
 ;;; what of a feed: the repositories of `seen-condition`, which knows the token, and people who don't hide what they do.
-(import "../text/lists" :std/string/misc (only-in "oauth" oauth-on? app-by-id redirects good-redirect? new-app! change-app! new-secret! delete-app!) "../template/value" "settings" "locale" "helpers" "db" "model" (only-in "gpg-keys" add-gpg-key! verify-gpg-key! delete-gpg-key! gpg-key-by) (only-in "signatures" key-emails) "web" "api" "api-objects" "accounts" (only-in "activity" kind) (only-in "people-pages" from-follow)
-        (only-in "api-read" ok id-of row-id listed! user-named) (only-in "orgs" refusal? refusal-words organization? member-of? follow! unfollow!) (only-in "api-orgs" enter-org!) (only-in "issue-view" issue-by-id)
+(import "../text/lists" :std/string/misc (only-in "oauth" oauth-on? app-by-id redirects good-redirect? new-app! change-app! new-secret! delete-app!) "../template/value" "settings" "locale" "helpers" "db" "model" (only-in "gpg-keys" add-gpg-key! verify-gpg-key! delete-gpg-key! gpg-key-by) (only-in "signatures" key-emails) "web" "api" "api-objects" "accounts" (only-in "activity" kind read-units) (only-in "people-pages" from-follow)
+        (only-in "api-read" ok id-of row-id listed! user-named) (only-in "orgs" refusal? refusal-words organization? member-of? follow! unfollow!) (only-in "api-orgs" enter-org! define-team!) (only-in "issue-view" issue-by-id)
         (only-in "settings-pages" themes))
 (export #t)
 
@@ -142,21 +142,24 @@
           (done))))))
 (token-routes! "users/:/tokens" ["user"]
   (lambda (c name)
-    (signed! c)
-    (let (u (user-named c name)) (unless (or (site-admin? c) (eqv? (row-id u) (row-id (call-user c)))) (stop 403 "doer should be the site admin or be same as the contextUser")) (when (organization? u) (missing)) u)))
+    (let (u (user-named c name)) (unless (and (call-user c) (or (site-admin? c) (eqv? (row-id u) (row-id (call-user c))))) (stop 403 "doer should be the site admin or be same as the contextUser")) (when (organization? u) (missing)) u)))
 
 ;;; What happened
 
+;; what a feed says of issues, commits … needs a token that may read those too, unless everybody may
+(def (told-by c)
+  (let (scope (call-scope c))
+    (lambda (p) (and scope (not (has-scope? scope #f (if (or (eqv? (car p) 2) (memv 23 p)) "issue" "repository"))) "repository.is_private = 0 AND repository.owner_id NOT IN (SELECT id FROM user WHERE visibility IN (1, 2))"))))
 ;; condition: on `action`; org: #f, or whose feed it is, whose own doings show then
 (def (feed c condition values* whose)
-  (let-values (((seen given) (seen-condition c)))
+  (let*-values (((seen given) (seen-condition c)) ((units mine) (read-units (call-user c) (told-by c))) ((given) (append given mine)))
     (let* ((me (call-user c)) (id (and me (row-id me))) (all? (site-admin? c)) (day (day-seconds (asked c "date"))) (size (page-size c))
            (doers (cond (all? "") (me (string-append " AND (action.act_user_id = ? OR action.act_user_id IN (SELECT id FROM user WHERE keep_activity_private = 0 AND visibility IN (0, 1))" (cond ((not whose) "") ((organization? whose) " OR action.act_user_id = ?") (else " OR action.act_user_id IN (SELECT org_id FROM team_user WHERE uid = ?)")) ")"))
                         (else " AND action.act_user_id IN (SELECT id FROM user WHERE keep_activity_private = 0 AND visibility = 0)")))
-           (from (string-append " FROM action JOIN repository ON repository.id = action.repo_id WHERE " condition " AND " seen doers (if day " AND action.created_unix >= ? AND action.created_unix <= ?" "")))
+           (from (string-append " FROM action JOIN repository ON repository.id = action.repo_id WHERE " condition " AND " seen units doers (if day " AND action.created_unix >= ? AND action.created_unix <= ?" "")))
            (given (append values* given (cond ((or all? (not me)) []) (whose [id (row-id whose)]) (else [id])) (if day [day (+ day 86399)] []))))
       (paged! c (apply value (string-append "SELECT count(*)" from) given) #f)
-      (ok (map (cut activity-json c <>) (apply rows (string-append "SELECT action.*" from " ORDER BY action.created_unix DESC LIMIT ? OFFSET ?") (append given [size (* size (- (page-at c) 1))])))))))
+      (ok (map (cut activity-json c <>) (apply rows (string-append "SELECT action.*" from " ORDER BY action.created_unix DESC, action.id DESC LIMIT ? OFFSET ?") (append given [size (* size (- (page-at c) 1))])))))))
 (def (activity-json c a)
   (let* ((of (cut hash-ref a <>)) (repo (repo-by-id (of 'repo_id))) (m (and (> (or (of 'comment_id) 0) 0) (row "SELECT * FROM comment WHERE id = ?" (of 'comment_id)))) (i (and m (issue-by-id (hash-ref m 'issue_id)))))
     (vector "id" (of 'id) "user_id" (of 'user_id) "op_type" (kind (of 'op_type)) "act_user_id" (of 'act_user_id) "act_user" (user-for c (writer (of 'act_user_id))) "repo_id" (of 'repo_id) "repo" (repo-json c repo (mode-by c (user-by-id (hash-ref repo 'owner_id)) repo))
@@ -171,6 +174,9 @@
   (lambda (c name)
     (let* ((o (enter-org! c name)) (member? (or (site-admin? c) (and (call-user c) (member-of? (row-id (call-user c)) (row-id o))))))
       (feed c (string-append "action.user_id = ?" (if member? (public-only? c) " AND action.is_private = 0")) [(row-id o)] o))))
+;; what an organisation's feed has of the repositories one of its teams reaches
+(define-team! "GET" "/activities/feeds"
+  (lambda (c t org) (feed c (string-append "action.user_id = ? AND action.repo_id IN (SELECT repo_id FROM team_repo WHERE team_id = ?)" (public-only? c)) [(row-id org) (row-id t)] org)))
 (define-api! "GET" "repos/:/:/activities/feeds" ["repository"]
   (lambda (c owner name) (enter-repo! c owner name) (feed c "action.repo_id = ? AND action.user_id = action.act_user_id" [(row-id (call-repo c))] #f)))
 (define-api! "GET" "users/:/heatmap" ["user"]
@@ -178,11 +184,11 @@
     (unless (setting-on? "service.ENABLE_USER_HEATMAP" #t) (missing))
     (let (u (user-named c name))
       (if (and (flag? (hash-ref u 'keep_activity_private)) (not (themselves? c u))) (ok [])
-        (let-values (((seen given) (seen-condition c)))
+        (let-values (((seen given) (seen-condition c)) ((units mine) (read-units (call-user c) (told-by c))))
           (ok (map (lambda (r) (vector "timestamp" (hash-ref r 'at) "contributions" (hash-ref r 'n)))
-                   (apply rows (string-append "SELECT action.created_unix / 900 * 900 AS at, count(action.user_id) AS n FROM action JOIN repository ON repository.id = action.repo_id WHERE action.user_id = ? AND " seen
+                   (apply rows (string-append "SELECT action.created_unix / 900 * 900 AS at, count(action.user_id) AS n FROM action JOIN repository ON repository.id = action.repo_id WHERE action.user_id = ? AND " seen units
                                               (if (organization? u) "" " AND action.act_user_id = action.user_id") " AND action.created_unix > ? GROUP BY at ORDER BY at")
-                     (row-id u) (append given [(- (current-seconds) 32054400)])))))))))
+                     (row-id u) (append given mine [(- (current-seconds) 32054400)])))))))))
 
 ;;; GPG keys
 

@@ -3,7 +3,7 @@
 ;;; (routers/web/repo/issue_content_history.go, issue_suggestions.go, issue.go, pull.go, routers/web/feed/issue.go).
 (import :std/net/http/server :std/string/misc :std/text/diff (only-in "../text/lists" append-all) "../text/patterns"
         "../template/value" "settings" "locale" "helpers" "db" "model" "git" "web" "issues" (only-in "commits" number-of flag-of)
-        (only-in "issue-write" id-of pull? delete-issue! pinned after-pin! pending-comment?) (only-in "issue-forms" json-answer form-value whole define-action! define-batch! after-delete)
+        (only-in "issue-write" blocked-here? set-ref! id-of pull? delete-issue! pinned after-pin! pending-comment?) (only-in "issue-forms" write? mine? forbidden json-answer form-value whole define-action! define-batch! after-delete)
         (only-in "issue-view" issue-by-id define-one-issue-page!) (only-in "pulls" pull-page assign-pull! found-commits) (only-in "reviews" last-review)
         (only-in "api" make-call) (only-in "api-objects" issue-json) (only-in "people-pages" feed-item feeds?) (only-in "release-pages" feed-answer))
 (export #t)
@@ -102,11 +102,22 @@
      (let (f (assign-pull! rq repo o mode directory refs i issue))
        (if (not f) (not-found rq)
          (let ((ids (found-commits f)) (last (and (rq-user rq) (last-review i (id-of (rq-user rq)) "1, 2, 3"))))
-           (load-commits! directory ids)
-           (answer (vector "commits" (map (lambda (id) (let (c (read-commit directory id)) (vector "summary" (let (s (string-trim (commit-message c))) (substring s 0 (or (string-index s #\newline) (string-length s)))) "committer_or_author_name" (commit-author-name c) "id" id "short_sha" (substring id 0 10) "time" (rfc3339 (make-moment (commit-author-time c) (commit-author-zone c)))))) ids)
+           (answer (vector "commits" (filter-map (lambda (id c) (and c (vector "summary" (let (s (string-trim (commit-message c))) (substring s 0 (or (string-index s #\newline) (string-length s)))) "committer_or_author_name" (commit-author-name c) "id" id "short_sha" (substring id 0 10) "time" (rfc3339 (make-moment (commit-author-time c) (commit-author-zone c)))))) ids (read-commits directory ids))
                            "last_review_commit_sha" (if last (text (hash-ref last 'commit_id)) "")
                            "locale" (vector "lang" (language) "select_commit_hold_shift_for_range" (tr-text "repo.pulls.select_commit_hold_shift_for_range") "show_all_commits" (tr-text "repo.pulls.show_all_commits") "show_changes_since_your_last_review" (tr-text "repo.pulls.show_changes_since_your_last_review")
                                              "stats_num_commits" (go-text (field (locale) 'TrN [(length ids) "repo.activity.git_stats_commit_1" "repo.activity.git_stats_commit_n" (length ids)])))))))))))
+
+;;; The branch or tag an issue is about, chosen beside it: one that is there, or none
+
+(define-action! "ref"
+  (lambda (rq u repo o mode directory i form rest)
+    (let ((ref (string-trim (form-value form "ref"))) (old (text (hash-ref i 'ref))))
+      (cond
+       ((pair? rest) (not-found rq))
+       ((or (pull? i) (not (or (mine? u i) (write? mode repo i))) (blocked-here? u repo i)) (forbidden))
+       ((string=? ref old) (answer (vector "ref" ref)))
+       ((not (or (string=? ref "") (and (can? mode repo 1 1) (assoc ref (all-refs directory))))) (json-answer 422 (vector "message" "There is no such branch or tag.")))
+       (else (set-ref! u repo i ref) (answer (vector "ref" ref)))))))
 
 ;;; Several at once, by the list: administrators here only
 

@@ -1,8 +1,8 @@
 ;;; markup.ss: Markdown as Forgejo shows it (modules/markup/markdown and html.go).
 ;;; Not yet: colours in code, and links for @names, #numbers and commit ids.
-(import "../text/lists" (only-in :std/net/uri uri-decode) :std/text/markup/md (only-in :std/text/markup/base/ast markup-container? markup-container-children markup-container-children-set! markup-soft-break?) :std/text/markup/xml :std/text/markup/html "../text/patterns" :std/string/misc
-        (only-in "colours" block-tokens) "../template/value" "settings" "locale" "helpers" "sanitize" "org")
-(export markdown->html org-text->html html-text->html (struct-out links) emoji-html title-html with-aliases emoji-of references-in mentions-in (struct-out names))
+(import "../text/lists" (only-in :std/net/uri uri-decode) :std/text/markup/md (only-in :std/text/markup/base/ast markup-container? markup-container-children markup-container-children-set! markup-soft-break? markup-document? markup-document-footnotes markup-link? markup-link-destination markup-image? markup-image-destination markup-node-attributes markup-attribute-value markup-textual-text markup-textual-text-set!) :std/text/markup/xml :std/text/markup/html "../text/patterns" "../text/bounded" :std/string/misc
+        (only-in "db" in-one?) (only-in "colours" block-tokens) "../template/value" "settings" "locale" "helpers" "sanitize" "org")
+(export markdown->html org-text->html html-text->html (struct-out links) emoji-html title-html with-aliases emoji-of references-in mentions-in reading (struct-out names))
 
 ;; base: /owner/repo; branch: "branch/main", "" or, for pages of its wiki, wiki; folder: where the file is; file?: a file of the repository
 (defstruct links (base branch folder file?) final: #t)
@@ -43,7 +43,7 @@
   (if (or (string=? s "") (absolute? s)) s
     (let (root? (and (string-prefix? "/" s) (links-file? l))) (url-join (place l "media" root?) (without-slashes s)))))
 
-;; the ids of the headings so far, in the text being made
+;; the ids of the headings so far, in the text being made, each with the number that the next of the same name is tried with
 (def ids (make-parameter #f))
 (def (heading-id text)
   (let* ((base (call-with-output-string
@@ -54,8 +54,8 @@
                         (if (or (char-alphabetic? c) (char-numeric? c) (char=? c #\_)) (begin (when (and dash? any?) (write-char #\- out)) (write-char (char-downcase c) out) (loop (cdr l) #f #t))
                           (loop (cdr l) #t any?))))))))
          (base (string-append "user-content-" (if (string=? base "") "heading" base))))
-    (let try ((id base) (n 1))
-      (if (hash-get (ids) id) (try (string-append base "-" (number->string n)) (+ n 1)) (begin (hash-put! (ids) id #t) id)))))
+    (let try ((id base) (n (or (hash-get (ids) base) 1)))
+      (if (hash-get (ids) id) (try (string-append base "-" (number->string n)) (+ n 1)) (begin (hash-put! (ids) base n) (hash-put! (ids) id 1) id)))))
 
 ;; the headings so far, the last first: (level id text)
 (def headings (make-parameter (vector [])))
@@ -78,6 +78,7 @@
 (def (gather f l) (append-all (map f l)))
 
 (def (dress n l in-link?)                   ; => nodes
+  (still-time!)
   (if (not (XMLElement? n)) [n]
     (let* ((name (local-name n)) (a (attributes n)) (inside (lambda () (gather (cut dress <> l in-link?) (XMLElement-children n)))) (auto (lambda (a) (append a '(("dir" . "auto"))))))
       (cond
@@ -169,6 +170,7 @@
     (and h (rx-find "^https?://" h) (match (XMLElement-children n) ([t] (and (XMLText? t) (string=? h (XMLText-data t)) (whole-address h (current-names)))) (else #f)))))
 (def (finish n l in-link? plain?) (with-previews n l in-link? plain?))
 (def (finish-one n l in-link? plain?)
+  (still-time!)
   (cond
    ((XMLText? n) (cond (plain? [n]) (in-link? (with-emoji (XMLText-data n))) (else (with-short-links (XMLText-data n) l (lambda (s) (with-references s (current-names)))))))
    ((not (XMLElement? n)) [])
@@ -285,6 +287,7 @@
        (string-split (read-text (string-append (assets) "/data/emoji.tsv")) #\newline))
       (hash-for-each (lambda (k l) (hash-put! codes k (list-sort (lambda (a b) (> (string-length (car a)) (string-length (car b)))) l))) (hash-copy codes))
       (cons codes names))))
+(def (at? s part i) (let (k (string-length part)) (and (<= (+ i k) (string-length s)) (let loop ((j 0)) (or (= j k) (and (char=? (string-ref s (+ i j)) (string-ref part j)) (loop (+ j 1))))))))
 (def (emoji-node e) (element "span" [["class" . "emoji"] (cons "aria-label" (cadr e)) (cons "data-alias" (caddr e))] [(XMLText (car e))]))
 (def custom '("git" "gitea" "codeberg" "gitlab" "github" "gogs" "forgejo"))
 (def (with-emoji s)
@@ -300,7 +303,7 @@
                     ((and name (member name custom))
                      (loop (+ end 1) (+ end 1) (cons (element "span" [["class" . "emoji"] (cons "aria-label" name) (cons "data-alias" name)] [(element "img" [(cons "alt" (string-append ":" name ":")) (cons "src" (string-append "/assets/img/emoji/" name ".png"))] [])]) (text from i out))))
                     (else (loop (+ i 1) from out)))))
-           ((and (char>? c #\delete) (find (lambda (e) (let (k (string-length (car e))) (and (<= (+ i k) n) (string=? (substring s i (+ i k)) (car e))))) (hash-ref codes c [])))
+           ((and (char>? c #\delete) (let (l (hash-ref codes c [])) (and (pair? l) (begin (still-time!) (find (lambda (e) (at? s (car e) i)) l)))))
             => (lambda (e) (let (j (+ i (string-length (car e)))) (loop j j (cons (emoji-node e) (text from i out))))))
            (else (loop (+ i 1) from out))))))))
 
@@ -333,16 +336,40 @@
   (when (markup-container? node)
     (for-each break-lines! (markup-container-children node))
     (set! (markup-container-children node) (map (lambda (c) (if (markup-soft-break? c) (make-md-hard-break [] [] #f) c)) (markup-container-children node)))))
+;; a \| in a table's cell is a | in code too; the library keeps the \ there (repaired in work for :std: when our Gerbil has it, this goes, or a\\|b loses two)
+(def (cells-code! node)
+  (def (look n cell?)
+    (cond ((and cell? (md-verbatim? n)) (set! (markup-textual-text n) (text-subst (markup-textual-text n) "\\|" "|")))
+          ((markup-container? n) (let (cell? (or cell? (md-cell? n))) (for-each (cut look <> cell?) (markup-container-children n))))))
+  (look node #f))
 ;; safe HTML, or #f when it can't be made (nested too deep). contents: a box that takes the table of contents, when one belongs beside it
+(def raw-sign "<(?i:a|b|big|code|em|font|i|nobr|s|small|strike|strong|tt|u)(?:[\\s/>]|$)") ; HTML of the text's own that could stay open
 (def (markdown->html given l (names #f) (contents #f) comment?: (comment? #f) (text (if (string-index given #\return) (rx-replace* "\r\n?" given "\n") given))) ; places in it are counted as the browser counts them
   (with-catch
    (lambda (e) #f)
    (lambda ()
-    (parameterize ((ids (make-hash-table-string)) (current-names names) (headings (vector [])))
-     (let* ((nodes (let (document (string->md (apart-notes text) dialect: dialect)) (when (hard-lines? comment?) (break-lines! document)) (let* ((yaml (md-document-front-matter document)) (dressed (gather (cut dress <> l #f) (md->html-fragment document))) (l (reverse (vector-ref (headings) 0))) (where (and (pair? l) (contents-place yaml))))
+    (when (too-tangled? text) (error "This Markdown is too tangled"))
+    (parameterize ((most-seconds (if (in-one?) (min 2 (most-seconds)) (most-seconds)))) (in-time (lambda () ; everybody waits for a transaction
+    (parameterize ((ids (make-hash-table-string)) (current-names names) (asked (new-asked)) (headings (vector [])))
+     (let* ((hard? (hard-lines? comment?))
+            (read (apart (string-length text) (lambda () (let (document (string->md (apart-notes text) dialect: dialect)) (check-repeated! document (string-length text)) (cells-code! document) (for-each (lambda (p) (cells-code! (cdr p))) (markup-document-footnotes document)) (when hard? (break-lines! document)) (cons (md-document-front-matter document) (md->html-fragment document))))))
+            (nodes (let* ((yaml (car read)) (dressed (gather (cut dress <> l #f) (cdr read))) (l (reverse (vector-ref (headings) 0))) (where (and (pair? l) (contents-place yaml))))
                                                                       (when (and contents (eq? where 'beside)) (set-box! contents (html->string [(contents-of l #t)])))
-                                                                      (append (front-matter yaml) (if (eq? where 'above) [(contents-of l #f)] []) dressed)))) (parsed (parse-html (html->string nodes))))
-       (let (safe (sanitize-nodes (gather (cut finish <> l #f #f) parsed))) (html (with-positions safe text))))))))
+                                                                      (append (front-matter yaml) (if (eq? where 'above) [(contents-of l #f)] []) dressed))) (parsed (parse-html (html->string nodes) (and (rx-find raw-sign text) #t))))
+       (let (safe (sanitize-nodes (gather (cut finish <> l #f #f) parsed))) (html (with-positions safe text)))))))))))
+;; one address may be named by many links: "[a]: http://…" once and [a] a thousand times, and the library writes it into each. Those written out in the
+;; links themselves are together no longer than the text; what is beyond that comes from repeating
+(def most-repeated 2000000)                 ; characters
+(def (check-repeated! document size)
+  (let (left (+ size most-repeated))
+    (def (spend! s) (when s (set! left (- left (string-length s))) (when (< left 0) (error "This Markdown repeats too long an address"))))
+    (def (look n)
+      (when (or (markup-link? n) (markup-image? n))
+        (spend! (if (markup-link? n) (markup-link-destination n) (markup-image-destination n)))
+        (for-each (lambda (a) (spend! (markup-attribute-value a))) (markup-node-attributes n)))
+      (when (markup-container? n) (for-each look (markup-container-children n))))
+    (look document)
+    (for-each (lambda (p) (look (cdr p))) (markup-document-footnotes document))))
 
 ;;; Org
 
@@ -363,13 +390,20 @@
   (with-catch
    (lambda (e) #f)
    (lambda ()
-     (parameterize ((ids (make-hash-table-string)) (current-names names))
-       (html (sanitize-nodes (gather (cut finish <> l #f #f) (parse-html (org->html text code: org-code link: (org-link l))))))))))
+     (in-time
+      (lambda ()
+        (parameterize ((ids (make-hash-table-string)) (current-names names) (asked (new-asked)))
+          (html (sanitize-nodes (gather (cut finish <> l #f #f) (parse-html (org->html text code: org-code link: (org-link l))))))))))))
 
 ;; the same for HTML that another program made of a file ([markup.…])
 (def (html-text->html text l names dress?)
-  (parameterize ((ids (make-hash-table-string)) (current-names names))
-    (let (nodes (parse-html text)) (html (sanitize-nodes (if dress? (gather (cut finish <> l #f #f) nodes) nodes))))))
+  (with-catch
+   (lambda (e) #f)
+   (lambda ()
+     (in-time
+      (lambda ()
+        (parameterize ((ids (make-hash-table-string)) (current-names names) (asked (new-asked)))
+          (let (nodes (parse-html text)) (html (sanitize-nodes (if dress? (gather (cut finish <> l #f #f) nodes) nodes))))))))))
 
 ;; where in the text each box to tick is, for the page's script to change it: "[ ]" counted from the text's start, in
 ;; bytes. None when the text has more or fewer of them than the page.
@@ -382,7 +416,7 @@
               (if m (cons (+ at (u8vector-length (string->utf8 (substring s 0 (string-index s #\[))))) out) out))))))
 (def (with-positions s text)
   (if (not (text-at s box)) s
-    (let ((parts (let loop ((s s) (out [])) (let (i (text-at s box)) (if i (loop (substring s (+ i (string-length box)) (string-length s)) (cons (substring s 0 i) out)) (reverse (cons s out)))))) (places (box-places text)))
+    (let ((parts (let loop ((i 0) (from 0) (out [])) (let (i (string-index s #\< i)) (cond ((not i) (reverse (cons (substring s from (string-length s)) out))) ((at? s box i) (let (end (+ i (string-length box))) (loop end end (cons (substring s from i) out)))) (else (loop (+ i 1) from out)))))) (places (box-places text)))
       (if (not (= (length parts) (+ 1 (length places)))) s
         (string-concatenate (cons* (car parts) (append-map* (lambda (part at) [box " data-source-position=\"" (number->string at) "\"" (let (end (string-index part #\>)) (if (and end (not (string-prefix? "/" (substring part (max 0 (- end 1)) end)))) (string-append (substring part 0 end) "/" (substring part end (string-length part))) part))]) (cdr parts) places)))))))
 (def (append-map* f a b) (append-all (map f a b)))
@@ -397,6 +431,13 @@
 ;; preview: (owner/name commit path first-line last-line) => what is shown of a file behind a link to its lines, or #f
 (defstruct names (site base user? commit? commits preview) final: #t)
 (def current-names (make-parameter #f))
+;; people and commits already asked for in the text being made, and so many different ones at most: each commit is a question to git
+(def asked (make-parameter #f))
+(def (new-asked) (cons (make-hash-table-string) (make-hash-table-string)))
+(def most-people 1000) (def most-commits 500)
+(def (ask-once table most ask name)
+  (let (known (hash-ref table name 'unknown))
+    (cond ((not (eq? known 'unknown)) known) ((>= (hash-length table) most) #f) (else (still-time!) (let (answer (and (ask name) #t)) (hash-put! table name answer) answer)))))
 (def link-patterns
   (list (cons 'issue "(?:\\s|^|\\(|\\[|'|\")([#!][0-9]+)(?:\\s|$|\\)|\\]|'|\"|[:;,.?!]\\s|[:;,.?!]$)")
         (cons 'other "(?:\\s|^|\\(|\\[)([0-9a-zA-Z_.-]+/[0-9a-zA-Z_.-]+[#!][0-9]+)(?:\\s|$|\\)|\\]|[:;,.?!]\\s|[:;,.?!]$)")
@@ -438,42 +479,116 @@
                       (code-link #f (string-append (placed (string-append (list-ref parts at) "/" (list-ref parts (+ at 1))) (short-id id)) (or file "") (if hash (string-append " (" hash ")") "")))))))))
      (else #f))))
 (def (without-escapes s) (with-catch false (lambda () (let (s (uri-decode (text-subst s "+" " "))) (and (not (string-index s #\nul)) s)))))
-(def url-pattern (cons 'url "(https?://[^\\s\"'<>`]*[^\\s\"'<>`.,;:!?)\\]])"))
-(def (with-references s names (patterns link-patterns))
-  (if (or (not names) (> (string-length s) 100000)) (with-emoji s)
-    (let next ((from 0) (out []) (sub (rx-text s)) (found []))
+;; An address of the web written in a text, from a character on => (from . to) or #f. A bracket belongs to it when it began in it, signs at its end don't.
+;; One that is left open ends nothing: else what follows would be looked through again for each
+(def (find-url s sub at)
+  (let (n (string-length s))
+    (let next ((at at))
+      (let (m (and (< at n) (rx-positions "(?i:https?)://" sub at)))
+        (and m
+          (let* ((from (caar m)) (start (cdar m))
+                 (to (let loop ((i start) (end start) (round 0) (square 0))
+                       (if (= i n) end
+                         (let (c (string-ref s i))
+                           (cond ((or (space? c) (memv c '(#\" #\< #\> #\`))) end)
+                                 ((char=? c #\() (loop (+ i 1) end (+ round 1) square)) ((char=? c #\[) (loop (+ i 1) end round (+ square 1)))
+                                 ((char=? c #\)) (if (= round 0) end (loop (+ i 1) (+ i 1) (- round 1) square))) ((char=? c #\]) (if (= square 0) end (loop (+ i 1) (+ i 1) round (- square 1))))
+                                 ((memv c '(#\. #\, #\; #\: #\! #\? #\')) (loop (+ i 1) end round square))
+                                 (else (loop (+ i 1) (+ i 1) round square))))))))
+            (if (> to start) (cons from to) (next start))))))))
+(def url-pattern (cons 'url find-url))
+;; A mail address, as emailRegex in html.go has it, but by hand: from each @ to both sides. No part of a name or a domain is an @, so nothing is
+;; looked through more than twice, whatever the text. !a@b.org is a handle of the fediverse
+(def (find-mail s sub at)
+  (let (n (string-length s))
+    (def (name? c) (or (word-char? c) (memv c '(#\. #\! #\# #\$ #\% #\& #\' #\* #\+ #\/ #\= #\? #\^ #\` #\{ #\| #\} #\~ #\-))))
+    (def (sign? c) (and (word-char? c) (not (char=? c #\_))))
+    (def (ends? i) (or (= i n) (space? (string-ref s i))))
+    ;; one part of the domain: the first is 63 long at most, those behind a point begin with two letters or digits, and 62 may follow the first run of them
+    (def (part? a b first?)
+      (and (< a b) (sign? (string-ref s a)) (sign? (string-ref s (- b 1)))
+           (if first? (<= (- b a) 63) (let (k (let loop ((i a)) (if (and (< i b) (sign? (string-ref s i))) (loop (+ i 1)) i))) (and (>= (- k a) 2) (<= (- b k) 62))))))
+    (def (domain? a b)
+      (let loop ((a a) (i a) (first? #t))
+        (cond ((= i b) (and (not first?) (part? a b #f))) ((char=? (string-ref s i) #\.) (and (part? a i first?) (loop (+ i 1) (+ i 1) #f))) (else (loop a (+ i 1) first?)))))
+    (let next ((from at))
+      (let (i (and (< from n) (string-index s #\@ from)))
+        (and i
+          (let* ((a (let loop ((k i)) (if (and (> k from) (name? (string-ref s (- k 1)))) (loop (- k 1)) k)))
+                 (b (let loop ((k (+ i 1))) (if (and (< k n) (let (c (string-ref s k)) (or (sign? c) (char=? c #\-) (char=? c #\.)))) (loop (+ k 1)) k)))
+                 (point? (char=? (string-ref s (- b 1)) #\.)) (to (if point? (- b 1) b)))
+            (if (and (< a i) (not (char=? (string-ref s a) #\!)) (or (= a at) (space? (string-ref s (- a 1))) (memv (string-ref s (- a 1)) '(#\( #\[)))
+                     (if point? (ends? b) (or (ends? b) (memv (string-ref s b) '(#\) #\] #\; #\, #\? #\!)))) (domain? (+ i 1) to))
+              (cons a to) (next (+ i 1)))))))))
+(def mail-pattern (cons 'mail find-mail))
+(def text-patterns (cons* url-pattern mail-pattern link-patterns))
+(def only-words (make-parameter #f))        ; when it is asked what a text says: addresses stay in it
+(def (with-references s names (all text-patterns))
+ (let (patterns (cond ((only-words) []) (names all) (else (filter (lambda (p) (memq (car p) '(url mail))) all)))) ; these need no repository
+  (if (or (null? patterns) (> (string-length s) 100000)) (with-emoji s)
+    (let* ((n (string-length s)) (sub (rx-text s)) (known (or (asked) (new-asked)))
+           ;; for each pattern (or procedure) what it finds next, so that nothing is looked through twice: kind, pattern, (where the match begins from . to), #f
+           ;; when there is no more; and of that the link, once made
+           (slots (map (lambda (p) (vector (car p) (cdr p) 'unsought #f #f)) patterns)))
       (def (link kind a b)                  ; => a node, or #f: it is only text
         (let* ((word (substring s a b)) (i (and (eq? kind 'other) (or (string-index word #\#) (string-index word #\!)))) (number (lambda (i) (string-append (if (char=? (string-ref word i) #\!) "/pulls/" "/issues/") (substring word (+ i 1) (string-length word))))))
           (case kind
-            ((url) (or (and (not (eq? names nobody)) (whole-address word names)) (link-to word "link" [(XMLText word)])))
+            ((mail) (link-to (string-append "mailto:" word) "mailto" [(XMLText word)]))
+            ((url) (or (and names (not (eq? names nobody)) (whole-address word names)) (link-to word "link" [(XMLText word)])))
             ((issue) (and (names-base names) (link-to (string-append (names-base names) (number 0)) "ref-issue" [(XMLText word)])))
             ((other) (link-to (string-append (names-site names) (substring word 0 i) (number i)) "ref-issue" [(XMLText word)]))
-            ((user) (let (n (substring word 1 (string-length word))) (and ((names-user? names) n) (link-to (string-append (names-site names) n) "mention" [(XMLText word)]))))
-            (else (and (rx-find "[0-9]" word) ((names-commit? names) word) (link-to (string-append (names-commits names) "/commit/" word) #f [(element "code" [["class" . "nohighlight"]] [(XMLText (short-id word))])]))))))
+            ((user) (let (n (substring word 1 (string-length word))) (and (ask-once (car known) most-people (names-user? names) n) (link-to (string-append (names-site names) n) "mention" [(XMLText word)]))))
+            (else (and (rx-find "[0-9]" word) (ask-once (cdr known) most-commits (names-commit? names) word) (link-to (string-append (names-commits names) "/commit/" word) #f [(element "code" [["class" . "nohighlight"]] [(XMLText (short-id word))])]))))))
+      ;; the pattern's next match from a place on => (begin from . to) or #f. What it found before still holds, but if it begins earlier
+      (def (match-of slot at)
+        (let (m (vector-ref slot 2))
+          (if (and m (or (eq? m 'unsought) (< (car m) at)))
+            (let* ((p (vector-ref slot 1)) (m (and (<= at n) (if (procedure? p) (p s sub at) (rx-positions p sub at)))) (m (and m (if (procedure? p) (cons (car m) m) (cons (caar m) (cadr m)))))) (vector-set! slot 2 m) (vector-set! slot 3 #f) m)
+            m)))
+      ;; ^ is also where the last link ended: only a commit's id can be behind one with nothing but signs between them
+      (def (commit-at at)
+        (let* ((a (let loop ((i at)) (if (and (< i n) (not (word-char? (string-ref s i)))) (loop (+ i 1)) i))) (b (let loop ((i a)) (if (and (< i n) (<= (- i a) 64) (hex? (string-ref s i))) (loop (+ i 1)) i))))
+          (and (<= 7 (- b a) 64) (or (= b n) (not (word-char? (string-ref s b))))
+               (let loop ((i b)) (or (= i n) (let (c (string-ref s i)) (cond ((space? c) #t) ((word-char? c) #f) (else (loop (+ i 1)))))))
+               (cons at (cons a b)))))
       (def (first-of from)                  ; the first thing that is a link => (start end node)
-        (foldl (lambda (p best)
+        (foldl (lambda (slot best)
                  (let look ((at from))
-                   (let (m (and (<= at (string-length s)) (rx-positions (cdr p) s at)))
-                     (if (or (not m) (and best (>= (caadr m) (car best)))) best
-                       (let (node (link (car p) (caadr m) (cdadr m))) (if node [(caadr m) (cdadr m) node] (look (cdadr m))))))))
-               #f patterns))
+                   (let* ((here (and (> at 0) (eq? (vector-ref slot 0) 'commit) (commit-at at))) (m (or here (match-of slot at))))
+                     (if (or (not m) (and best (>= (cadr m) (car best)))) best
+                       (let ((a (cadr m)) (b (cddr m)))
+                         (let (node (if here (link 'commit a b) (or (vector-ref slot 3) (let (node (link (vector-ref slot 0) a b)) (vector-set! slot 3 node) node))))
+                           (if node [a b node] (look b))))))))
+               #f slots))
+     (let next ((from 0) (out []))
+      (still-time!)
       (let (f (and (< from (string-length s)) (first-of from)))
         (if (not f) (append-reverse* out (with-emoji (substring s from (string-length s))))
           (let* ((before (substring s from (car f))) (word (and (equal? (attribute (caddr f) "class") "ref-issue") (rx-positions (force either-word) before)))
                  (nodes (if word (append (with-emoji (substring before 0 (caadr word))) [(element "span" [["class" . "issue-keyword"]] [(XMLText (substring before (caadr word) (cdadr word)))])] (with-emoji (substring before (cdadr word) (string-length before)))) (with-emoji before))))
-            (next (cadr f) (cons (caddr f) (append-reverse* nodes out)) sub found)))))))
+            (next (cadr f) (cons (caddr f) (append-reverse* nodes out)))))))))))
+(def (word-char? c) (or (char<=? #\0 c #\9) (char<=? #\A c #\Z) (char<=? #\a c #\z) (char=? c #\_)))
+(def (hex? c) (or (char<=? #\0 c #\9) (char<=? #\a c #\f)))
+(def (space? c) (and (memv c '(#\space #\tab #\newline #\return #\page)) #t))
 
 ;; the words of Markdown, without what is code or a link already; (plain . s) is s itself
 (def (words-of s)
   (if (pair? s) (cdr s)
-    (let (h (markdown->html s (make-links "" "" "" #f)))
-      (if (not h) ""
-        (call-with-output-string
-         (lambda (out)
-           (let walk ((l (parse-html (go-text h))))
-             (for-each (lambda (n) (cond ((XMLText? n) (display (XMLText-data n) out))
-                                         ((XMLElement? n) (unless (ormap (cut element? n <>) '("code" "pre" "a")) (walk (XMLElement-children n))) (unless (ormap (cut element? n <>) '("em" "strong" "del" "span" "sub" "sup")) (newline out)))))
-                       l))))))))
+    (or (and (readings) (hash-get (readings) s))
+        (parameterize ((most-seconds (if (in-one?) 2 (most-seconds)))) (read-words s))))) ; everybody waits for a transaction
+;; Reading a text takes a while, so it is done before the transaction that asks what is in it
+(def readings (make-parameter #f))
+(def (reading texts thunk)
+  (let (t (make-hash-table-string)) (for-each (lambda (s) (when (string? s) (hash-put! t s (words-of s)))) texts) (parameterize ((readings t)) (thunk))))
+(def (read-words s)
+  (let (h (parameterize ((only-words #t)) (markdown->html s (make-links "" "" "" #f))))
+    (if (not h) ""
+      (call-with-output-string
+       (lambda (out)
+         (let walk ((l (parse-html (go-text h) #f)))
+           (for-each (lambda (n) (cond ((XMLText? n) (display (XMLText-data n) out))
+                                       ((XMLElement? n) (unless (ormap (cut element? n <>) '("code" "pre" "a")) (walk (XMLElement-children n))) (unless (ormap (cut element? n <>) '("em" "strong" "del" "span" "sub" "sup")) (newline out)))))
+                     l)))))))
 (def (each-match pattern s take)            ; what take makes of the first group's place, each time the pattern is found
   (let loop ((at 0) (out []) (sub (rx-text s)))
     (let (m (and (<= at (string-length s)) (rx-positions pattern sub at)))
@@ -484,10 +599,12 @@
 (def (word-pattern before words) (if (null? words) "$x" (string-append before "(?i:(" (joined words "|") ")):? $"))) ; none: matches nothing
 (def closing-word (delay (word-pattern "(?:\\s|^|\\(|\\[)" (force close-words))))
 (def reopening-word (delay (word-pattern "(?:\\s|^|\\(|\\[)" (force reopen-words))))
+;; no longer than what is before a number has to be looked at
+(def before-number (delay (+ 4 (foldl (lambda (w n) (max n (string-length w))) 0 (append (force close-words) (force reopen-words))))))
 (def either-word (delay (word-pattern "(?:^|\\s|\\()" (append (force close-words) (force reopen-words)))))
 ;; => ("owner/name" or #f, number, 0 | 1 when it closes that one | 2 when it reopens it), of issues that may not exist
 (def (references-in s)
-  (let* ((s (words-of s)) (one (lambda (a b) (let* ((word (substring s a b)) (i (or (string-index word #\#) (string-index word #\!))) (before (substring s 0 a)))
+  (let* ((s (words-of s)) (one (lambda (a b) (let* ((word (substring s a b)) (i (or (string-index word #\#) (string-index word #\!))) (before (substring s (max 0 (- a (force before-number))) a)))
                                                [(and (> i 0) (substring word 0 i)) (string->number (substring word (+ i 1) (string-length word)))
                                                 (cond ((rx-find (force closing-word) before) 1) ((rx-find (force reopening-word) before) 2) (else 0))]))))
     (append (each-match (cdr (assq 'issue link-patterns)) s one) (each-match (cdr (assq 'other link-patterns)) s one))))
@@ -497,7 +614,7 @@
 
 (def (metas-names metas) (and (hash-table? metas) (hash-get metas 'names)))
 (def (message-html s names link)
-  (let ((nodes (with-references s names (cons url-pattern link-patterns)))
+  (let ((nodes (with-references s names (if link (cons url-pattern link-patterns) text-patterns)))
         (linked (lambda (n) (cond ((XMLText? n) (link-to link "default-link muted" [n])) ((equal? (and (element? n "span") (attribute n "class")) "issue-keyword") (element "span" (attributes n) [(link-to link "default-link muted" (XMLElement-children n))])) (else n)))))
     (html->string (if link (map linked nodes) nodes))))
 (def (with-code s) (html (rx-replace* "`([^`]+)`" s "<code class=\"inline-code-block\">\\1</code>")))
@@ -521,7 +638,8 @@
               (cons (element "code" [["class" . "inline-code-block"]] [(XMLText (substring s (caadr m) (cdadr m)))]) (append (reverse (with-references (substring s 0 (caar m)) names title-patterns)) out)))))))
 ;; a repository's description: a few tags, emoji, addresses as links
 (def nobody (make-names "/" #f false false #f false))
-(def (description-html s)
+(def (description-html s) (with-catch (lambda (e) (html (escape-text s))) (lambda () (described s))))
+(def (described s)
   (let escaped ((s s) (out ""))
     (let (m (rx-positions "`[^`]+`" s))
       (if m (escaped (substring s (cdar m) (string-length s)) (string-append out (substring s 0 (caar m)) (escape-text (substring s (caar m) (cdar m)))))

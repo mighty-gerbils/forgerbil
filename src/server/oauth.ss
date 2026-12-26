@@ -21,7 +21,7 @@
         (set! our-key
           (let (algorithm (signing-algorithm))
             (if (symmetric? algorithm)
-              (let (b (with-catch (lambda (_) #f) (lambda () (url-bytes (setting "oauth2.JWT_SECRET" "")))))
+              (let (b (with-catch (lambda (_) #f) (lambda () (url-bytes (secret-setting "oauth2.JWT_SECRET")))))
                 (unless (and b (= (u8vector-length b) 32)) (error "app.ini: oauth2.JWT_SECRET has to be 32 bytes in base64 for this algorithm"))
                 (make-key algorithm b))
               (let* ((file (setting "oauth2.JWT_SIGNING_PRIVATE_KEY_FILE" "jwt/private.pem")) (path (if (string-prefix? "/" file) file (string-append (data-path) "/" file))))
@@ -70,7 +70,7 @@
 ;; may an application be answered at this address? Upper and lower case and a last "/" don't matter; a program on somebody's own machine
 ;; (a public client) listens at whatever port is free
 (def (its-redirect? a uri)
-  (def (plain s) (let (s (string-upcase s)) (if (string-suffix? "/" s) (substring s 0 (- (string-length s) 1)) s)))
+  (def (plain s) (let (s (if (rx-find "^[!-~]*$" s) (string-upcase s) s)) (if (string-suffix? "/" s) (substring s 0 (- (string-length s) 1)) s)))
   (def (listed? s) (and (member (plain s) (map plain (redirects a))) #t))
   (and (not (string=? uri "")) (not (rx-find "[[:cntrl:]\\s]" uri))
        (or (listed? uri)

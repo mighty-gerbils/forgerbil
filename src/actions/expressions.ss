@@ -1,12 +1,27 @@
 ;;; expressions.ss: the language in `${{ … }}` of workflows, as Forgejo's runner reads it (act's exprparser and rhysd/actionlint, which are MIT): the same
-;;; values, coercions and words of errors. What is evaluated comes from repositories: nothing here reaches further than the contexts it is given.
+;;; values, coercions and words of errors. What is evaluated comes from repositories: nothing here reaches further than the contexts it is given, and
+;;; what it may cost is counted (`spend!`): format('{0}{0}', …) a few times within itself would fill the memory.
 ;;; Values: #!void (null), #t, #f, exact integers, floats, texts, lists, hashes with texts for keys, and the contexts below.
 (import (only-in "../text/patterns" text-subst) :std/string/misc :std/encoding/json)
 (export #t)
 
-(defstruct expression-error (words what key more)) ; what: #f, or what couldn't be known here: job-output (key: job, more: output), matrix, env, secrets
+(defstruct expression-error (words what key more)) ; what: #f, size: it costs too much, or what couldn't be known here: job-output (key: job, more: output), matrix, env, secrets
 (def (wrong words (what #f) (key "") (more "")) (raise (make-expression-error words what key more)))
 (def (quoted s) (string-append "\"" s "\""))
+(def (too-much? e) (and (expression-error? e) (eq? (expression-error-what e) 'size))) ; never to be passed over: somebody has to be told
+
+;;; What working out may cost: letters and values that are looked at or made. One expression has its own purse, and all of a workflow share a larger one
+
+(def most-work (* 4 1024 1024)) (def most-work-of-all (* 128 1024 1024))
+(defstruct purse (left above))
+(def spending (make-parameter #f))
+(def (spend! n)
+  (let loop ((p (spending)))
+    (when p
+      (let (left (- (purse-left p) n))
+        (set! (purse-left p) left) (when (< left 0) (wrong "the expression makes too much out of what it is given" 'size)) (loop (purse-above p))))))
+(def (with-purse most thunk) (parameterize ((spending (make-purse most (spending)))) (thunk)))
+(def (with-one-purse thunk) (if (spending) (thunk) (with-purse most-work-of-all thunk))) ; around all of a workflow
 
 ;;; Texts into tokens: vectors of kind, text
 
@@ -128,16 +143,18 @@
 
 ;;; A tree back into a text. Parentheses are set where the order needs them (Forgejo forgets them there).
 
-(def (expression->text e)
+(def (expression->text e) (call-with-output-string (cut write-expression e <>)))
+(def (write-expression e out)
+  (def (say . l) (for-each (lambda (x) (if (pair? x) (write-expression x out) (display x out))) l))
   (def (level e) (case (car e) ((or) 0) ((and) 1) ((cmp) 2) ((not) 3) (else 4)))
-  (def (in least e) (let (s (expression->text e)) (if (< (level e) least) (string-append "(" s ")") s)))
+  (def (in least e) (if (< (level e) least) (say "(" e ")") (say e)))
   (case (car e)
-    ((const) (let (v (cadr e)) (if (string? v) (string-append "'" (text-subst v "'" "''") "'") (as-text* v))))
-    ((var) (cadr e)) ((dot) (string-append (in 4 (cadr e)) "." (caddr e))) ((star) (string-append (in 4 (cadr e)) ".*"))
-    ((at) (string-append (in 4 (cadr e)) "[" (expression->text (caddr e)) "]")) ((not) (string-append "!" (in 3 (cadr e))))
-    ((cmp) (string-append (in 3 (caddr e)) " " (symbol->string (cadr e)) " " (in 2 (cadddr e))))
-    ((and) (string-append (in 2 (cadr e)) " && " (in 1 (caddr e)))) ((or) (string-append (in 1 (cadr e)) " || " (in 0 (caddr e))))
-    ((call) (string-append (cadr e) "(" (string-join (map expression->text (cddr e)) ", ") ")"))))
+    ((const) (let (v (cadr e)) (if (string? v) (say "'" (text-subst v "'" "''") "'") (say (as-text* v)))))
+    ((var) (say (cadr e))) ((dot) (in 4 (cadr e)) (say "." (caddr e))) ((star) (in 4 (cadr e)) (say ".*"))
+    ((at) (in 4 (cadr e)) (say "[" (caddr e) "]")) ((not) (say "!") (in 3 (cadr e)))
+    ((cmp) (in 3 (caddr e)) (say " " (cadr e) " ") (in 2 (cadddr e)))
+    ((and) (in 2 (cadr e)) (say " && ") (in 1 (caddr e))) ((or) (in 1 (cadr e)) (say " || ") (in 0 (caddr e)))
+    ((call) (say (cadr e) "(") (let loop ((l (cddr e))) (when (pair? l) (say (car l)) (when (pair? (cdr l)) (say ", ")) (loop (cdr l)))) (say ")"))))
 (def (as-text* v) (if (void? v) "null" (as-text v)))
 
 ;; a text with `${{ x }}` in it, every x.name and x[…] of the variable changed by (change name-or-index-as-tree); as it was if there is none
@@ -176,8 +193,8 @@
       (cond ((>= at size) (wrong (if in? "unclosed string." "unclosed expression."))) ((char=? (string-ref s at) #\') (loop (+ at 1) (not in?)))
             ((and (not in?) (char=? (string-ref s at) #\}) (< (+ at 1) size) (char=? (string-ref s (+ at 1)) #\})) at) (else (loop (+ at 1) in?))))))
 (def (with-places texts)
-  (let loop ((l texts) (n 0))
-    (let (t (text-subst (text-subst (car l) "{" "{{") "}" "}}")) (if (null? (cdr l)) t (string-append t "{" (number->string n) "}" (loop (cdr l) (+ n 1)))))))
+  (let loop ((l texts) (n 0) (out []))
+    (let (out (cons (text-subst (text-subst (car l) "{" "{{") "}" "}}") out)) (if (null? (cdr l)) (string-concatenate (reverse out)) (loop (cdr l) (+ n 1) (cons (string-append "{" (number->string n) "}") out))))))
 
 ;;; What an expression can ask for
 
@@ -192,15 +209,16 @@
   (make-world github (or needs (make-hash-table-string)) matrix strategy inputs vars secrets success failure cancelled blocked))
 (def (blocked? w what) (memq what (world-blocked w)))
 
-(def (evaluate s w (check #f))              ; check: "success" or "always", what an `if:` that asks for no state stands with
+(def (evaluate s w (check #f)) (with-purse most-work (lambda () (spend! (string-length s)) (evaluated s w check))))
+(def (evaluated s w check)                  ; check: "success" or "always", what an `if:` that asks for no state stands with
   (when (> (string-length s) longest) (wrong "expression length exceeds the maximum supported expression length"))
   (let* ((s (without-start s)) (s (if (and check (string=? s "")) "success()" s)))
     (let-values (((e _) (with-catch (lambda (e) (if (expression-error? e) (wrong (string-append "Failed to parse: " (expression-error-words e))) (raise e))) (lambda () (parse-expression (string-append s "}}"))))))
       (value-of (if (and check (not (asks-for-state? e))) (list 'and (list 'call check) e) e) w))))
 (def (asks-for-state? e)
   (and (pair? e) (or (and (eq? (car e) 'call) (member (string-downcase (cadr e)) '("success" "always" "cancelled" "failure")) #t) (and (not (eq? (car e) 'const)) (ormap asks-for-state? (filter pair? (cdr e)))))))
-(def (interpolated s w)                     ; a text with its expressions worked out; what can't be is ""
-  (if (expression-in? s) (let (e (one-expression s #t)) (with-catch (lambda (e) (if (expression-error? e) "" (raise e))) (lambda () (evaluate e w)))) s))
+(def (interpolated s w)                     ; a text with its expressions worked out; what can't be is "", but for what costs too much: that is an error
+  (if (expression-in? s) (let (e (one-expression s #t)) (with-catch (lambda (e) (if (and (expression-error? e) (not (too-much? e))) "" (raise e))) (lambda () (evaluate e w)))) s))
 
 (def (value-of e w)
   (case (car e)
@@ -211,7 +229,7 @@
     ((dot) (let (v (value-of (cadr e) w))
              (if (eq? (car (cadr e)) 'star) (of-each v (caddr e)) (special v (caddr e) w))))
     ((at) (let* ((v (value-of (cadr e) w)) (i (value-of (caddr e) w)))
-            (cond ((string? i) (special v i w)) ((and (exact-integer? i) (pair? v) (<= 0 i) (< i (length v))) (list-ref v i)) (else (void)))))
+            (cond ((string? i) (special v i w)) ((and (exact-integer? i) (pair? v) (<= 0 i)) (spend! (quotient (min i most-work) 16)) (let loop ((l v) (i i)) (cond ((null? l) (void)) ((zero? i) (car l)) (else (loop (cdr l) (- i 1)))))) (else (void)))))
     ((star) (let (v (value-of (cadr e) w))
               (cond ((eq? v 'env) (if (blocked? w 'env) (wrong "env dereferenced via 'env.*'" 'env) (void)))
                     ((eq? v 'secrets) (if (blocked? w 'secrets) (wrong "secrets dereferenced via 'secrets.*'" 'secrets) (or (world-secrets w) (void))))
@@ -239,17 +257,17 @@
          (if x x (wrong (string-append "output " (quoted name) " is not available on job " (quoted (need-outputs-job v))) 'job-output (need-outputs-job v) name)))
        (property v name)))))
 (def (found table name)                     ; a name counts in any case: as it is first, then the first by the alphabet
-  (or (hash-get table name) (let (k (find (cut string-ci=? name <>) (list-sort string<? (hash-keys table)))) (and k (hash-ref table k)))))
+  (or (hash-get table name) (let (k (begin (spend! (hash-length table)) (find (cut string-ci=? name <>) (list-sort string<? (hash-keys table))))) (and k (hash-ref table k)))))
 (def (property v name)
   (cond ((context? v) (let (p (find (lambda (p) (string-ci=? (car p) name)) (context-fields v))) (if p (cdr p) "")))
         ((need? v) (cond ((string-ci=? name "outputs") (make-need-outputs (need-job v) (need-outputs* v))) ((string-ci=? name "result") (need-result v)) (else "")))
         ((need-outputs? v) (property (need-outputs-table v) name))
-        ((hash-table? v) (let (k (if (hash-key? v name) name (find (cut string-ci=? name <>) (list-sort string<? (hash-keys v))))) (if k (hash-ref v k) (void))))
-        ((pair? v) (map (cut property <> name) v))
+        ((hash-table? v) (let (k (if (hash-key? v name) name (begin (spend! (hash-length v)) (find (cut string-ci=? name <>) (list-sort string<? (hash-keys v)))))) (if k (hash-ref v k) (void))))
+        ((pair? v) (map (lambda (x) (spend! 1) (property x name)) v))
         (else (void))))
 (def (need-outputs* n) (or (need-table n) (make-hash-table-string)))
 (def (of-each v name)                       ; x.*.name
-  (cond ((hash-table? v) (map (lambda (k) (property (hash-ref v k) name)) (list-sort string<? (hash-keys v)))) (else (property v name))))
+  (cond ((hash-table? v) (spend! (hash-length v)) (map (lambda (k) (property (hash-ref v k) name)) (list-sort string<? (hash-keys v)))) (else (property v name))))
 
 (def (truthy? v)
   (cond ((boolean? v) v) ((string? v) (not (string=? v ""))) ((exact-integer? v) (not (zero? v))) ((flonum? v) (not (or (nan? v) (zero? v)))) (else (or (pair? v) (null? v) (hash-table? v) (need-outputs? v)))))
@@ -258,7 +276,7 @@
 (def (compare op a b)
   (let*-values (((same?) (string=? (kind-of a) (kind-of b))) ((a) (if same? a (as-number a))) ((b) (if same? b (as-number b))))
     (cond ((number? a) (numbers op a b)) ((boolean? a) (numbers op (if a 1 0) (if b 1 0)))
-          ((string? a) (let ((a (string-downcase a)) (b (string-downcase b))) (case op ((<) (string<? a b)) ((<=) (string<=? a b)) ((>) (string>? a b)) ((>=) (string>=? a b)) ((==) (string=? a b)) (else (not (string=? a b))))))
+          ((string? a) (spend! (+ (string-length a) (string-length b))) (let ((a (string-downcase a)) (b (string-downcase b))) (case op ((<) (string<? a b)) ((<=) (string<=? a b)) ((>) (string>? a b)) ((>=) (string>=? a b)) ((==) (string=? a b)) (else (not (string=? a b))))))
           ((void? a) #t)
           (else (wrong (string-append "Compare not implemented for types: left: " (kind-of a) ", right: " (kind-of b)))))))
 (def (numbers op a b)
@@ -293,15 +311,15 @@
   (def n (length args))
   (def (exactly k) (unless (= n k) (wrong (string-append "'" as-written "' expected " (number->string k) " arguments but got " (number->string n) " instead"))))
   (def (at-least k) (when (< n k) (wrong (string-append "'" as-written "' expected at least " (number->string k) " arguments but got " (number->string n) " instead"))))
-  (def (low v) (string-downcase (as-text v)))
+  (def (low v) (let (t (as-text v)) (spend! (string-length t)) (string-downcase t)))
   (def (state get) (let (p (get w)) (if p (p) (wrong "Context 'workflow' must be one of 'job' or 'step'"))))
   (case (string->symbol name)
     ((contains) (exactly 2)
      (let ((in (plain (car args) w)) (what (cadr args)))
-       (cond ((or (pair? in) (null? in)) (ormap (lambda (x) (eq? #t (compare '== x what))) in)) ((or (hash-table? in) (context? in) (need? in)) #f) (else (and (string-contains (low in) (low what)) #t)))))
+       (cond ((or (pair? in) (null? in)) (ormap (lambda (x) (spend! 1) (eq? #t (compare '== x what))) in)) ((or (hash-table? in) (context? in) (need? in)) #f) (else (and (string-contains (low in) (low what)) #t)))))
     ((startswith) (exactly 2) (string-prefix? (low (cadr args)) (low (car args)))) ((endswith) (exactly 2) (string-suffix? (low (cadr args)) (low (car args))))
     ((format) (at-least 1) (formatted (as-text (car args)) (list->vector (cdr args))))
-    ((join) (at-least 1) (let (l (car args)) (if (or (pair? l) (null? l)) (string-join (map as-text l) (if (> n 1) (as-text (cadr args)) ",")) (as-text (plain l w)))))
+    ((join) (at-least 1) (let (l (car args)) (if (or (pair? l) (null? l)) (joined-texts l (if (> n 1) (as-text (cadr args)) ",")) (as-text (plain l w)))))
     ((tojson) (exactly 1) (json-text (plain (car args) w)))
     ((fromjson) (exactly 1) (if (string? (car args)) (from-json (car args)) (wrong (string-append "Cannot parse non-string type " (kind-of (car args)) " as JSON"))))
     ((hashfiles) (wrong "hashFiles: there are no files here")) ((always) #t)
@@ -310,10 +328,12 @@
      (let loop ((l args))
        (cond ((null? (cdr l)) (as-text (car l))) ((not (boolean? (car l))) (wrong (string-append "'case' expected predicate '" (as-text (car l)) "' to be boolean"))) ((car l) (as-text (cadr l))) (else (loop (cddr l))))))
     (else (wrong (string-append "TODO: '" as-written "' not implemented")))))
+(def (joined-texts l between) (string-join (map (lambda (x) (let (t (as-text x)) (spend! (+ 1 (string-length t) (string-length between))) t)) l) between))
 (def (plain v w)                            ; what a whole context is
   (case (and (symbol? v) v) ((needs) (world-needs w)) ((matrix) (or (world-matrix w) (void))) ((env) (void)) ((secrets) (if (blocked? w 'secrets) (wrong "secrets referenced" 'secrets) (or (world-secrets w) (void)))) (else v)))
 (def (formatted s args)
   (def (bad why) (wrong (string-append why "'" s "'")))
+  (spend! (string-length s))
   (call-with-output-string
    (lambda (out)
      (let (size (string-length s))
@@ -326,11 +346,12 @@
                                          (k (and (< 0 (string-length t) 10) (each-char? digit? t) (string->number t))))
                                     (unless k (bad "The following format string is invalid: "))
                                     (unless (< k (vector-length args)) (bad "The following format string references more arguments than were supplied: "))
-                                    (display (as-text (vector-ref args k)) out) (loop (+ end 1))))))
+                                    (let (t (as-text (vector-ref args k))) (spend! (string-length t)) (display t out)) (loop (+ end 1))))))
                ((#\}) (if (eqv? c2 #\}) (begin (write-char #\} out) (loop (+ i 2))) (bad "Closing bracket without opening one. The following format string is invalid: ")))
                (else (write-char c out) (loop (+ i 1)))))))))))
 (def (each-char? ok? s) (let loop ((i 0)) (or (= i (string-length s)) (and (ok? (string-ref s i)) (loop (+ i 1))))))
 (def (from-json s)
+  (spend! (string-length s))
   (let (v (with-catch (lambda (e) (wrong "Invalid JSON: it can't be read")) (lambda () (string->json s (JSONReadOptions object-as-hash: #t)))))
     (let walk ((v v))                       ; JSON's numbers are all floats to Go
       (cond ((number? v) (exact->inexact v)) ((pair? v) (map walk v)) ((vector? v) (map walk (vector->list v)))
@@ -340,12 +361,13 @@
 (def (json-text v)                          ; with two spaces of indentation, as Go's MarshalIndent
   (call-with-output-string
    (lambda (out)
-     (def (line depth) (newline out) (display (make-string (* 2 depth) #\space) out))
+     (def (line depth) (spend! (+ 1 (* 2 depth))) (newline out) (display (make-string (* 2 depth) #\space) out))
      (def (many open close l write depth)
        (if (null? l) (begin (display open out) (display close out))
            (begin (display open out) (let loop ((l l)) (line (+ depth 1)) (write (car l) (+ depth 1)) (when (pair? (cdr l)) (display "," out) (loop (cdr l)))) (line depth) (display close out))))
      (def (field p depth) (json-string (car p) out) (display ": " out) (walk (cdr p) depth))
      (def (walk v depth)
+       (spend! 4)
        (cond ((void? v) (display "null" out)) ((boolean? v) (display (if v "true" "false") out)) ((string? v) (json-string v out)) ((exact-integer? v) (display v out))
              ((flonum? v) (when (or (nan? v) (infinite? v)) (wrong (string-append "Cannot convert value to JSON. Cause: json: unsupported value: " (cond ((nan? v) "NaN") ((> v 0) "+Inf") (else "-Inf"))))) (display (json-float v) out))
              ((or (pair? v) (null? v)) (many "[" "]" v walk depth))
@@ -354,6 +376,7 @@
              ((hash-table? v) (many "{" "}" (map (lambda (k) (cons k (hash-ref v k))) (list-sort string<? (hash-keys v))) field depth)) (else (display "null" out))))
      (walk v 0))))
 (def (json-string s out)
+  (spend! (string-length s))
   (write-char #\" out)
   (string-for-each
    (lambda (c)

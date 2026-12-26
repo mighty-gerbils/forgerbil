@@ -3,13 +3,15 @@
 (import "../text/lists" :std/string/misc "../text/patterns" "../template/value" "settings" "helpers" "db" "web")
 (export define-task! run-task! tasks-shown task-names start-tasks! notice!)
 
-(defstruct task (name on? schedule at-start? thunk last next times status said running?) final: #t)
+;; there?: is the part of the server it belongs to switched on? on?: without a word in app.ini. schedule: #f when it only runs by hand
+(defstruct task (name on? schedule at-start? there? thunk last next times status said running?) final: #t)
 (def tasks [])
 (def task-lock (make-mutex 'tasks))
-(def (define-task! name on? schedule thunk at-start?: (at-start? #f)) (set! tasks (append tasks [(make-task name on? schedule at-start? thunk 0 0 0 "" "" #f)])))
+(def (define-task! name on? schedule thunk at-start?: (at-start? #f) there?: (there? (lambda () #t))) (set! tasks (append tasks [(make-task name on? schedule at-start? there? thunk 0 0 0 "" "" #f)])))
 (def (key t name) (string-append "cron." (task-name t) "." name))
 (def (schedule-of t) (setting (key t "SCHEDULE") (task-schedule t)))
-(def (enabled? t) (setting-on? (key t "ENABLED") (or (task-on? t) (setting-on? "cron.ENABLED" #f))))
+(def (here? t) ((task-there? t)))         ; asked when app.ini is read, which it isn't yet when a task is defined
+(def (enabled? t) (and (task-schedule t) (here? t) (setting-on? (key t "ENABLED") (or (task-on? t) (setting-on? "cron.ENABLED" #f)))))
 
 ;; for administrators to read: /admin/notices. Type 2: about something done by itself
 (def (notice! words (type 2)) (run! "INSERT INTO notice (type, description, created_unix) VALUES (?, ?, ?)" type words (current-seconds)))
@@ -47,11 +49,12 @@
     (values (if (< mp 10) (+ mp 3) (- mp 9)) (+ 1 (- doy (quotient (+ (* 153 mp) 2) 5))))))
 
 (def (task-by name) (find (lambda (t) (string=? (task-name t) name)) tasks))
-(def (task-names) (map task-name tasks))
+(def (listed) (filter (lambda (t) (and (task-schedule t) (here? t))) tasks))
+(def (task-names) (map task-name (listed)))
 ;; in a thread of its own; one that runs already isn't started again. => is there such a task
 (def (run-task! name)
   (let (t (task-by name))
-    (and t
+    (and t (here? t)
          (begin
            (when (with-lock task-lock (lambda () (and (not (task-running? t)) (begin (set! (task-running? t) #t) #t))))
              (spawn (lambda ()
@@ -61,7 +64,8 @@
                          (let (words (call-with-output-string (cut display-exception e <>)))
                            (set! (task-status t) "error") (set! (task-said t) words) (log-line "error: task " name ": " words)
                            (with-catch void (lambda () (notice! (string-append "Task " name ": " words))))))
-                       (lambda () ((task-thunk t)) (set! (task-status t) "finished") (set! (task-said t) "")))
+                       (lambda () (patiently 120 (task-thunk t)) (set! (task-status t) "finished") (set! (task-said t) "")
+                               (when (setting-on? (key t "NOTICE_ON_SUCCESS") #f) (notice! (string-append "Cron: " name " has finished")))))
                       (set! (task-running? t) #f))))
            #t))))
 (def (start-tasks!)
@@ -80,6 +84,11 @@
                (let (now (current-seconds))
                  (for-each (lambda (t) (when (and (> (task-next t) 0) (<= (task-next t) now)) (set! (task-next t) (or (next-time (schedule-of t) now) 0)) (run-task! (task-name t)))) tasks))
                (loop))))))
+(def never (make-moment -62135596800 "+0000"))
+;; also those that are off: they can be started by hand. As Forgejo lists them, one that is new to us last
+(def places '("update_mirrors" "repo_health_check" "check_repo_stats" "sync_external_users" "deleted_branches_cleanup" "update_migration_poster_id" "cleanup_hook_task_table" "cleanup_packages" "delete_inactive_accounts" "git_gc_repos" "reinit_missing_repos" "delete_old_actions"
+              "delete_old_system_notices" "gc_lfs" "remove_resolved_reports" "rebuild_access_table" "stop_zombie_tasks" "stop_endless_tasks" "cancel_abandoned_jobs" "transfer_lingering_logs" "start_schedule_tasks" "cleanup_actions" "cleanup_offline_runners" "actions_action_user"))
 (def (tasks-shown)
-  (map (lambda (t) (new-object 'TaskTableRow 'Name (task-name t) 'Spec (schedule-of t) 'Next (make-moment (task-next t) "+0000") 'Prev (if (zero? (task-last t)) (make-moment -62135596800 "+0000") (make-moment (task-last t) "+0000")) 'ExecTimes (task-times t) 'Status (task-status t) 'FormatLastMessage (lambda _ (task-said t))))
-       (list-sort (lambda (a b) (string<? (task-name a) (task-name b))) (filter enabled? tasks))))
+  (let (place (lambda (t) (let (l (member (task-name t) places)) (if l (- (length places) (length l)) (length places)))))
+    (map (lambda (t) (new-object 'TaskTableRow 'Name (task-name t) 'Spec (if (enabled? t) (schedule-of t) "-") 'Next (if (and (enabled? t) (> (task-next t) 0)) (make-moment (task-next t) "+0000") 0) 'Prev (if (zero? (task-last t)) never (make-moment (task-last t) "+0000")) 'ExecTimes (task-times t) 'Status (task-status t) 'FormatLastMessage (lambda _ (task-said t))))
+         (list-sort (lambda (a b) (< (place a) (place b))) (listed)))))

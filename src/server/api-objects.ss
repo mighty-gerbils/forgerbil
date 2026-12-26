@@ -1,7 +1,7 @@
 ;;; api-objects.ss: users, repositories, commits, issues … as the API writes them: the fields of Forgejo's modules/structs in
 ;;; their order, filled as services/convert does.
 (import :std/error :std/io :std/string/misc "../text/patterns" :std/encoding/base64
-        "../template/value" "settings" "helpers" "db" "model" (only-in "signatures" check-commit verdict-verified verdict-reason verdict-signer verdict-email) "protection" "git" "repo" "diff" "issues" "issue-view" "pulls" "api")
+        "../template/value" "settings" "helpers" "db" "model" (only-in "web" log-line) (only-in "signatures" check-commit verdict-verified verdict-reason verdict-signer verdict-email) "protection" "git" "repo" "diff" "issues" "issue-view" "pulls" "api")
 (export #t)
 
 (def null (void))
@@ -65,7 +65,7 @@
        "has_pull_requests" (and pulls #t) "has_projects" (owns 8) "has_releases" (owns 4) "has_packages" (owns 9) "has_actions" (owns 10) "ignore_whitespace_conflicts" (allowed 'IgnoreWhitespaceConflicts) "allow_merge_commits" (allowed 'AllowMerge) "allow_rebase" (allowed 'AllowRebase)
        "allow_rebase_explicit" (allowed 'AllowRebaseMerge) "allow_squash_merge" (allowed 'AllowSquash) "allow_fast_forward_only_merge" (allowed 'AllowFastForwardOnly) "allow_rebase_update" (and pulls (config-on? pulls 'AllowRebaseUpdate #t)) "default_delete_branch_after_merge" (allowed 'DefaultDeleteBranchAfterMerge)
        "default_merge_style" (if pulls (text-of-config pulls 'DefaultMergeStyle "merge") "merge") "default_allow_maintainer_edit" (allowed 'DefaultAllowMaintainerEdit) "default_update_style" (if pulls (text-of-config pulls 'DefaultUpdateStyle "merge") "merge")
-       "avatar_url" (let (a (text (of 'avatar))) (if (string=? a "") "" (string-append (app-url) "repo-avatars/" a))) "internal" (and (not (yes 'is_private)) (eqv? (hash-ref owner 'visibility) 2)) "mirror_interval" (if mirror (duration (hash-ref mirror 'interval)) "") "object_format_name" (text (of 'object_format_name))
+       "avatar_url" (let (a (repo-picture repo)) (if (string=? a "") "" (outer a))) "internal" (and (not (yes 'is_private)) (eqv? (hash-ref owner 'visibility) 2)) "mirror_interval" (if mirror (duration (hash-ref mirror 'interval)) "") "object_format_name" (text (of 'object_format_name))
        "mirror_updated" (if mirror (time-of (hash-ref mirror 'updated_unix)) never)
        "repo_transfer" (if transfer (vector "doer" (plain-user (writer (hash-ref transfer 'doer_id))) "recipient" (plain-user (writer (hash-ref transfer 'recipient_id))) "teams" (if (at-least? mode 3) (transfer-teams transfer) [])) null) "topics" topics]))))
 
@@ -101,18 +101,32 @@
     (vector "id" id "message" (commit-message c) "url" (string-append (repo-page-url repo) "/commit/" id) "author" (person (commit-author-name c) (commit-author-email c)) "committer" (person (commit-committer-name c) (commit-committer-email c))
       "verification" (verification-json r (repo-path repo)) "timestamp" (authored c) "added" null "removed" null "modified" null)))
 
+;; What git has to compare for JSON may be too much for it, and is asked for again and again, also by webhooks within a transaction, while everybody waits.
+;; So it gets five seconds there, and what failed is said to be nothing for ten minutes, without another try
+(def tired (make-hash-table))               ; key => until when
+(def tired-lock (make-mutex 'tired))
+(def (unless-tired key otherwise make)
+  (if (let (until (with-lock tired-lock (lambda () (hash-ref tired key #f)))) (and until (< (current-seconds) until))) otherwise
+    (with-catch
+     (lambda (e)
+       (log-line "error: git can't say what changed: " key " " (Error-message e))
+       (with-lock tired-lock (lambda () (when (> (hash-length tired) 1000) (set! tired (make-hash-table))) (hash-put! tired key (+ (current-seconds) 600)))) otherwise)
+     (lambda () (remembered key make)))))
+(def (heavy directory . args)
+  (let-values (((code out _) (whole-git directory args seconds: (if (in-one?) 5 60)))) (and (eqv? code 0) (text-of out))))
+
 ;; what a commit changed: ((name . status) …), and its lines
 (def (affected directory id)
-  (remembered [directory 'affected id]
+  (unless-tired [directory 'affected id] []
     (lambda ()
-      (let loop ((l (pieces (or (git-text directory "log" "--name-status" "-m" "--pretty=format:" "--first-parent" "--no-renames" "-z" "-1" id) ""))) (added []) (removed []) (modified []))
+      (let loop ((l (pieces (or (heavy directory "log" "--name-status" "-m" "--pretty=format:" "--first-parent" "--no-renames" "-z" "-1" id) ""))) (added []) (removed []) (modified []))
         (if (or (null? l) (null? (cdr l))) (append (reverse added) (reverse removed) (reverse modified))
           (let ((kind (string-trim (car l))) (name (cadr l)))
             (cond ((string=? kind "A") (loop (cddr l) (cons (cons name "added") added) removed modified)) ((string=? kind "D") (loop (cddr l) added (cons (cons name "removed") removed) modified))
                   ((member kind '("M" "T")) (loop (cddr l) added removed (cons (cons name "modified") modified))) (else (loop (cdr l) added removed modified)))))))))
 (def (short-stat directory . arguments)     ; (files added removed)
-  (remembered [directory 'stat arguments]
-    (lambda () (let* ((s (or (apply git-text directory "diff-tree" "--shortstat" "--find-renames" arguments) "")) (of (lambda (word) (let (m (rx-find (string-append "([0-9]+) " word) s)) (if m (string->number (cadr m)) 0))))) [(of "file") (of "insertion") (of "deletion")]))))
+  (unless-tired [directory 'stat arguments] [0 0 0]
+    (lambda () (let* ((s (or (apply heavy directory "diff-tree" "--shortstat" "--find-renames" arguments) "")) (of (lambda (word) (let (m (rx-find (string-append "([0-9]+) " word) s)) (if m (string->number (cadr m)) 0))))) [(of "file") (of "insertion") (of "deletion")]))))
 
 (def (commit-json c repo id stat?: (stat? (asked? c "stat" #t)) files?: (files? (asked? c "files" #t)) verification?: (verification? (asked? c "verification" #t)))
   (let* ((directory (repo-path repo)) (r (raw-commit directory id)) (k (raw-of r)) (api-url (repo-api-url repo)) (url (string-append api-url "/git/commits/" id)) (at (committed k))
@@ -213,10 +227,10 @@
          (named (if (and (>= (string-length ref) 4) (string-prefix? ref id)) id ref)) (self (string-append api-url "/contents/" at "?ref=" (query-escape ref))) (place (lambda (how) (string-append url how type "/" (path-escape-segments named) "/" at))) (page (if (equal? kind "submodule") null (place "/src/")))
          (git (if (equal? kind "submodule") null (string-append api-url "/git/blobs/" (entry-id e)))) (file? (equal? kind "file")) (size (number (entry-size e))) (small? (<= size (string->number (setting "api.DEFAULT_MAX_BLOB_SIZE" "10485760")))))
     (vector "name" (entry-name e) "path" path "sha" (entry-id e) "last_commit_sha" last "last_commit_when" (committed c) "type" kind "size" size "encoding" (if (and file? bytes?) "base64" null)
-      "content" (if (and file? bytes?) (if small? (base64-encode (blob directory e)) "") null) "target" (if (equal? kind "symlink") (text-of (blob directory e)) null) "url" self "html_url" page "git_url" git
+      "content" (if (and file? bytes?) (if small? (base64-encode (blob directory e)) "") null) "target" (if (equal? kind "symlink") (text-of (blob-start directory e 4096)) null) "url" self "html_url" page "git_url" git
       "download_url" (if (member kind '("file" "symlink")) (place "/raw/") null) "submodule_git_url" (or (and (equal? kind "submodule") (submodule-url directory id path)) null) "_links" (vector "self" self "git" git "html" page))))
 (def (submodule-url directory id path)
-  (let* ((e (entry-at directory id [".gitmodules"])) (s (and e (text-of (blob directory e)))))
+  (let* ((e (entry-at directory id [".gitmodules"])) (s (and e (equal? (entry-type e) "blob") (<= (or (entry-size e) 0) 1048576) (text-of (blob directory e)))))
     (and s (let loop ((l (string-split s #\newline)) (path* #f) (url #f))
              (let (done (and path* url (string=? path* path) url))
                (cond (done done) ((null? l) #f) ((rx-find "^\\s*\\[" (car l)) (loop (cdr l) #f #f))
@@ -226,7 +240,7 @@
 
 (def (package-json c p v (parent-seen (seen-repository c p)))
   (let (owner (or (user-by-id (hash-ref p 'owner_id)) ghost-row))
-    (vector "id" ((lambda (r) (hash-ref r 'id)) v) "owner" (user-for c owner) "repository" (if parent-seen parent-seen (void)) "creator" (user-for c (writer (hash-ref v 'creator_id))) "type" (hash-ref p 'type) "name" (hash-ref p 'name) "version" (hash-ref v 'version) "created_at" (time-of (hash-ref v 'created_unix))
-      "html_url" (string-append (app-url) (path-escape (hash-ref owner 'name)) "/-/packages/" (hash-ref p 'type) "/" (path-escape (hash-ref p 'lower_name)) "/" (path-escape (hash-ref v 'lower_version))))))
+    (vector "id" ((lambda (r) (hash-ref r 'id)) v) "owner" (user-for c owner) "repository" (if parent-seen parent-seen (void)) "creator" (user-for c (writer (hash-ref v 'creator_id))) "type" (hash-ref p 'type) "name" (hash-ref p 'name) "version" (hash-ref v 'version)
+      "html_url" (string-append (app-url) (path-escape (hash-ref owner 'name)) "/-/packages/" (hash-ref p 'type) "/" (path-escape (hash-ref p 'lower_name)) "/" (path-escape (hash-ref v 'lower_version))) "created_at" (time-of (hash-ref v 'created_unix)))))
 (def (seen-repository c p)
   (let* ((id (or (hash-ref p 'repo_id) 0)) (r (and (> id 0) (repo-by-id id))) (owner (and r (user-by-id (hash-ref r 'owner_id)))) (mode (if owner (mode-by c owner r) 0))) (and owner (some-unit? mode 1) (repo-json c r mode))))

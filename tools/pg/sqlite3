@@ -8,7 +8,12 @@ while a:
     if x == "-cmd": a.pop(0)
     elif not x.startswith("-"): l.append(x)
 path = l.pop(0).split("/"); name = path[path.index("data") - 1] if "data" in path else "gitea"; name = "gitea" if name == "ref" else name; sql = " ".join(l) or sys.stdin.read()
-def psql(text): return subprocess.run(["podman", "exec", "-i", "forgerbil-pg", "psql", "-U", "gitea", "-q", "-At", "-v", "ON_ERROR_STOP=1", name], input=text, capture_output=True, text=True)
+def psql(text):
+    if "pg_temp.words(" in text: text = WORDS + text
+    return subprocess.run(["podman", "exec", "-i", "forgerbil-pg", "psql", "-U", "gitea", "-q", "-At", "-v", "ON_ERROR_STOP=1", name], input=text, capture_output=True, text=True)
+WORDS = """CREATE FUNCTION pg_temp.words(bytea) RETURNS text LANGUAGE sql AS $$ SELECT encode($1, 'escape') $$; CREATE FUNCTION pg_temp.words(anyelement) RETURNS text LANGUAGE sql AS $$ SELECT $1::text $$; """
+def bytes_said(t):                            # SQLite reads bytes as the text they are, PostgreSQL as their hex, in which nobody would ever find a secret
+    t = re.sub(r"""(?i)\bhex\(([\w."]+)\)""", r"upper(encode(\1, 'hex'))", re.sub(r"(?i)\bx'([0-9a-f]*)'", r"'\\x\1'::bytea", t)); return re.sub(r"""(?i)\bCAST\(([\w."]+) AS TEXT\)""", r"pg_temp.words(\1)", t)
 def pieces(s): return re.findall(r"""'(?:[^']|'')*'|"[^"]*"|`[^`]*`|\w+|\s+|.""", s, re.S)
 kept = os.path.expanduser(f"~/.cache/forgerbil-scratch/pg-booleans-{name}")      # asked for once: tools/pg.sh make forgets it
 if os.path.exists(kept): booleans = set(open(kept).read().split())
@@ -45,16 +50,21 @@ for x in pieces(sql) + [";"]:
         if "".join(statement).strip(): todo.append(statement)
         statement = []
     else: statement.append(x)
-for p in todo:
-    t = translated(p).strip()
-    if t.upper().startswith("PRAGMA"): continue
-    if not t.upper().startswith("SELECT"): r = psql(t)
-    else: r = psql(f"SELECT coalesce(json_agg(row_to_json(t)), '[]') FROM ({t}) t")
+def shown(text):
+    plain = lambda v: int(v) if isinstance(v, bool) else v
+    got = json.loads(text, object_pairs_hook=lambda o: [(k, plain(v)) for k, v in o])
+    if as_json: print(json.dumps([dict(o) for o in got]) if got else "", end="\n" if got else "")
+    else:
+        for o in got: print("|".join("" if v is None else v if isinstance(v, str) else json.dumps(v) for _, v in o))
+asked = lambda t: f"SELECT coalesce(json_agg(row_to_json(t)), '[]') FROM ({t}) t"
+todo = [t for t in (bytes_said(translated(p).strip()) for p in todo) if not t.upper().startswith("PRAGMA")]
+if len(todo) > 1 and all(t.upper().startswith("SELECT") for t in todo):   # many questions, one psql: a test that reads all tables would start hundreds
+    r = psql("\n\\echo ----next----\n".join(asked(t) + ";" for t in todo))
+    if r.returncode: sys.stderr.write(r.stderr); sys.exit(1)
+    for x in r.stdout.split("----next----\n"): shown(x)
+    sys.exit(0)
+for t in todo:
+    r = psql(asked(t) if t.upper().startswith("SELECT") else t)
     if r.returncode: sys.stderr.write(r.stderr + t[:300] + "\n"); code = 1; break
-    if t.upper().startswith("SELECT"):
-        plain = lambda v: int(v) if isinstance(v, bool) else v
-        got = json.loads(r.stdout, object_pairs_hook=lambda o: [(k, plain(v)) for k, v in o])
-        if as_json: print(json.dumps([dict(o) for o in got]) if got else "", end="\n" if got else "")
-        else:
-            for o in got: print("|".join("" if v is None else v if isinstance(v, str) else json.dumps(v) for _, v in o))
+    if t.upper().startswith("SELECT"): shown(r.stdout)
 sys.exit(code)

@@ -1,7 +1,8 @@
 ;;; edges.ss: what browsers are told besides: which other sites' scripts may read an answer ([cors], after go-chi/cors), and pictures
 ;;; from outside loaded by way of a camo server ([camo], modules/markup/camo.go), so that they don't tell who looks at a page.
 (import :std/crypto/hmac :std/encoding/base64 :std/string/misc "../text/patterns" "settings" "helpers" "web" (only-in "sanitize" set-through!) (only-in "renderers" read-programs!))
-(export start-edges! cors!)
+;;; And which sites may show a page inside one of theirs ([cors] X_FRAME_OPTIONS), as Forgejo has it: for all pages that say something of it.
+(export start-edges! cors! framed)
 
 ;;; Other sites
 
@@ -55,3 +56,7 @@
     (let ((server (setting "camo.SERVER_URL" "")) (key (secret-setting "camo.HMAC_KEY")) (always? (setting-on? "camo.ALWAYS" (setting-on? "camo.ALLWAYS" #f))))
       (if (or (string=? server "") (string=? (or key "") "")) (begin (say "camo needs SERVER_URL and HMAC_KEY") (exit 1))
         (set-through! (lambda (url) (if (and (rx-find "^[A-Za-z][A-Za-z0-9+.-]*:" url) (not (string-prefix? (app-url) url)) (or always? (not (rx-find "^(?i:https):" url)))) (by-camo server key url) url)))))))
+
+(def (framed headers)
+  (let (said (setting "cors.X_FRAME_OPTIONS" "SAMEORIGIN"))
+    (if (string=? said "SAMEORIGIN") headers (map (lambda (h) (if (string=? (car h) "X-Frame-Options") (cons (car h) said) h)) headers))))

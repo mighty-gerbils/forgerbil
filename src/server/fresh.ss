@@ -139,7 +139,7 @@
            (when there?
              (let ((users (with-catch (lambda (e) (stop! '(Err_DbSetting) "install.invalid_db_table" "user" (words-of e))) (lambda () (value "SELECT count(*) FROM user")))) (at (with-catch (lambda (e) (stop! '(Err_DbSetting) "install.invalid_db_table" "version" (words-of e))) (lambda () (value "SELECT version FROM version")))))
                (when (and (> users 0) at (not (andmap on '(reinstall_confirm_first reinstall_confirm_second reinstall_confirm_third)))) (stop! '(Err_DbInstalledBefore) "install.reinstall_error"))))
-           (checked (lambda () (for-each create-directory* (list (data-path) (string-append (data-path) "/avatars")))) [] "install.invalid_app_data_path")
+           (checked (lambda () (create-directory* (string-append (data-path) "/tmp"))) [] "install.invalid_app_data_path")
            (checked (lambda () (create-directory* (repositories))) '(Err_RepoRootPath) "install.invalid_repo_path")
            (unless (string=? lfs "") (checked (lambda () (create-directory* lfs)) '(Err_LFSRootPath) "install.invalid_lfs_path"))
            (checked (lambda () (create-directory* (of 'log_root_path))) '(Err_LogRootPath) "install.invalid_log_root_path")

@@ -1,7 +1,7 @@
 ;;; hook-formats.ss: what has happened, as chat services want to be told (services/webhook/slack.go, discord.go, dingtalk.go, telegram.go,
 ;;; msteams.go, feishu.go, matrix.go, wechatwork.go, packagist.go, general.go). Made of the payload kept in hook_task, when it is sent.
 ;;; Sourcehut's is in sourcehut.ss.
-(import :std/string/misc "../text/patterns" :std/encoding/json (only-in :std/encoding/json JSONReadOptions) "../template/value" "settings" (only-in "helpers" path-escape path-escape-segments) (only-in "db" text) (only-in "sanitize" sanitize))
+(import :std/string/misc "../text/patterns" :std/encoding/json (only-in :std/encoding/json JSONReadOptions) "../template/value" "settings" (only-in "helpers" path-escape path-escape-segments) (only-in "db" text) (only-in "sanitize" as-written? sanitize))
 (export message-for parsed-payload short-ref)
 
 (def (parsed-payload s) (string->json s (JSONReadOptions key-as-symbol: #t object-as-hash: #t)))
@@ -94,7 +94,7 @@
             (cdr (assoc status (list (cons "blocked" yellow) (cons "cancelled" grey) (cons "failure" red) (cons "running" green-light) (cons "skipped" grey) (cons "success" green) (cons "waiting" 2450411)))) (symbol->string what) name status url)))
 (def (group kind)
   (case kind
-    ((create delete fork push repository release wiki) kind) ((issues issue_assign issue_label issue_milestone) 'issue) ((issue_comment pull_request_comment) 'comment)
+    ((create delete fork push repository release wiki package) kind) ((issues issue_assign issue_label issue_milestone) 'issue) ((issue_comment pull_request_comment) 'comment)
     ((pull_request pull_request_assign pull_request_label pull_request_milestone pull_request_sync pull_request_review_request) 'pull)
     ((pull_request_review_approved pull_request_review_rejected pull_request_review_comment) 'review)
     (else (let (s (symbol->string kind)) (cond ((string-prefix? "action_run_" s) 'action) ((string-prefix? "workflow_run_" s) 'run) ((string-prefix? "workflow_job_" s) 'job) (else (error "unsupported webhook event" kind))))))) 
@@ -195,7 +195,7 @@
 
 (def telegram-style (make-style html-link identity #t #t))
 (def (telegram meta kind p)
-  (def (say s) (vector "text" (sanitize (trim s)) "parse_mode" "HTML" "disable_web_page_preview" #t))
+  (def (say s) (vector "text" (parameterize ((as-written? #t)) (sanitize (trim s))) "parse_mode" "HTML" "disable_web_page_preview" #t))
   (def home (str p 'repository 'html_url)) (def full (str p 'repository 'full_name))
   (def (ref-said what) (let (name (short-ref (str p 'ref))) (say (++ "[" full "] " (str p 'ref_type) " <a href=\"" home "/src/" name "\">" name "</a> " what))))
   (case (group kind)

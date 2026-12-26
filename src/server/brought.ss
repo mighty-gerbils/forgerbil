@@ -3,19 +3,20 @@
 ;;; an account's here only when that is certain: A SECURITY BOUNDARY, or a server of somebody's own could put words into anybody's mouth.
 ;;; Nothing asks the other server, or git, inside a transaction. mirrors.ss calls this once the code is there; the repository shows nothing until all is.
 (import :std/string/misc (only-in :std/encoding/json string->json) "../text/patterns" "../template/value" "settings" "helpers" "db" "git" "model" "events" (only-in "web" log-line) (only-in "issue-write" id-of now insert! count-comments!) (only-in "issue-sets" colour-of) (only-in "issues" unique) (only-in "hook-sender" read-by-parts)
-        "pushes" (only-in "pulls" lines-of-diff merge-base) (only-in "reviews" cut-around) (only-in "releases" short-name) "files" (only-in "pictures" give-picture! picture-fault) (only-in "repo-changes" its-tables sorted-topics add-topic! most-topics)
-        (only-in "sources" sources-of-type config-of) (only-in "providers" kind-named kind-ends) "tasks" "forges")
+        "pushes" (only-in "pulls" lines-of-diff merge-base) (only-in "reviews" cut-around code-lines) (only-in "releases" short-name) "files" (only-in "pictures" give-picture! picture-fault) (only-in "repo-changes" its-tables sorted-topics add-topic! most-topics)
+        (only-in "sources" sources-of-type config-of) (only-in "providers" kind-named kind-ends) "tasks" "forges" (only-in "onedev" onedev) (only-in "codebase" codebase) (only-in "pagure" pagure) (only-in "bitbucket" bitbucket))
 (export bring-items! drop-items! wants?)
 
 ;; milestones, labels: name => id. issues: number => (id . when it was made). people: (id . name) => an account's id, or 0
-;; sources: the ways to sign in here that lead to that very forge. opened: pull requests to look at when all is there
-(defstruct bringing (doer repo forge directory milestones labels issues people sources heads opened) final: #t)
+;; sources: the ways to sign in here that lead to that very forge. said: (number . the comment's id there) => [its id here, who, its first line].
+;; opened: pull requests to look at when all is there
+(defstruct bringing (doer repo forge directory milestones labels issues people sources heads said opened) final: #t)
 
 (def (wants? given) (ormap given '("issues" "pull_requests" "labels" "milestones" "releases")))
 ;; say: (say "key" x …) tells who waits how far it is. info: what forge-info gave
 (def (bring-items! doer repo f directory info given say until)
   (def (go-on!) (when (until) (error "canceled")))
-  (let ((b (make-bringing doer repo f directory (make-hash-table) (make-hash-table) (make-hash-table) (make-hash-table) (sources-for f) (make-hash-table) [])) (issues? (and (given "issues") #t)) (pulls? (and (given "pull_requests") (not (gogs? f)) #t)))
+  (let ((b (make-bringing doer repo f directory (make-hash-table) (make-hash-table) (make-hash-table) (make-hash-table) (sources-for f) (make-hash-table) (make-hash-table) [])) (issues? (and (given "issues") #t)) (pulls? (and (given "pull_requests") (not (gogs? f)) #t)))
     (say "migrate.in_progress.topics") (put-topics! repo (hash-ref info 'topics)) (put-picture! f repo (hash-ref info 'picture))
     (when (given "milestones") (say "migrate.in_progress.milestones") (let (l (forge-milestones f)) (go-on!) (in-pieces l (cut put-milestone! b <>))))
     (when (given "labels") (say "migrate.in_progress.labels") (let (l (forge-labels f)) (go-on!) (in-pieces l (cut put-label! b <>))))
@@ -52,7 +53,8 @@
 (def (new-ones b l) (filter (lambda (i) (let (n (hash-ref i 'number)) (and (not (hash-ref (bringing-issues b) n #f)) (begin (hash-put! (bringing-issues b) n #t) #t)))) l))
 
 ;; what an attempt before this one has left
-(def (drop-items! repo)
+(def (drop-items! repo) (patiently 300 (lambda () (drop-items-now! repo))))
+(def (drop-items-now! repo)
   (let (id (id-of repo))
     (when (ormap (lambda (t) (value (string-append "SELECT repo_id FROM " t " WHERE repo_id = ? LIMIT 1") id)) '("issue" "label" "milestone" "release" "attachment" "repo_topic"))
       (in-transaction
@@ -76,8 +78,9 @@
   (let (known (bringing-people b))
     (or (hash-ref known p #f)
         (let* ((f (bringing-forge b)) (id (car p))
-               (found (cond ((<= id 0) #f)
-                            ((string-prefix? (app-url) (string-append (forge-base f) "/")) (value "SELECT id FROM user WHERE id = ? AND name = ? AND type = 0" id (cdr p))) ; this very server
+               (found (cond ((or (<= id 0) (dialect-of f)) #f)
+                            ;; just its address, not one below it: there lie files that anybody here may write
+                            ((string=? (app-url) (string-append (forge-base f) "/")) (value "SELECT id FROM user WHERE id = ? AND name = ? AND type = 0" id (cdr p))) ; this very server
                             (else (ormap (lambda (s) (value "SELECT user_id FROM external_login_user WHERE login_source_id = ? AND external_id = ?" s (number->string id))) (bringing-sources b))))))
           (hash-put! known p (or found 0)) (or found 0)))))
 ;; => the fields of a row; column: how it calls them
@@ -124,7 +127,7 @@
                    (insert! "attachment" 'uuid (if kept (car kept) (new-uuid)) 'uploader_id 0 'repo_id (id-of repo) 'issue_id 0 'release_id id 'comment_id 0 'name (short-name (hash-ref a 'name)) 'download_count (hash-ref a 'count) 'size (if kept (cdr kept) 0) 'created_unix (or (hash-ref a 'created) created) 'external_url url))))
              files))))
        (set! done? #t))
-     (unless done? (for-each (lambda (x) (when (cdr x) (with-catch void (lambda () (delete-file (file-path (cadr x))))))) files)))))
+     (unless done? (for-each (lambda (x) (when (cdr x) (drop-kept! (cadr x)))) files)))))
 (def (web? url) (and (<= (string-length url) 2000) (rx-find "^https?://[^/?#@\\s]+([/?#][^\\s[:cntrl:]]*)?$" url) #t))
 (def (bring-file f a)                       ; => (uuid . size), or #f: too large for here, so its address is kept
   (let ((size (hash-ref a 'size)) (most (largest-file)))
@@ -159,8 +162,15 @@
   (let (issue (issue-numbered b (hash-ref c 'issue))) ; none: one that wasn't brought
     (when issue
       (let* ((at (or (hash-ref c 'created) (cdr issue)))
-             (id (comment! b (car issue) (hash-ref c 'kind) (hash-ref c 'content) (hash-ref c 'person) at (or (hash-ref c 'updated) at) 'old_ref (hash-ref c 'from) 'new_ref (hash-ref c 'to))))
+             (id (comment! b (car issue) (hash-ref c 'kind) (string-append (answering b c) (hash-ref c 'content)) (hash-ref c 'person) at (or (hash-ref c 'updated) at) 'old_ref (hash-ref c 'from) 'new_ref (hash-ref c 'to))))
+        (when (hash-ref c 'id #f) (hash-put! (bringing-said b) (cons (hash-ref c 'issue) (hash-ref c 'id)) [id (cdr (hash-ref c 'person)) (let (l (string-split (hash-ref c 'content) #\newline)) (if (null? l) "" (rx-replace "\r$" (car l) "")))]))
         (put-reactions! b (car issue) id (hash-ref c 'reactions)) (count-comments! (car issue))))))
+;; an answer to another comment begins with what it answers, as the button "quote reply" does it. Only Bitbucket's say so
+(def (answering b c)
+  (let* ((n (hash-ref c 'issue)) (to (hash-ref c 'answers #f)) (said (and to (hash-ref (bringing-said b) (cons n to) #f))))
+    (if (not said) ""
+      (with ([id who line] said)
+        (string-append "@" (if (string=? who "") "Ghost" who) " wrote in " (app-url) (substring (repo-link (bringing-repo b)) 1 (string-length (repo-link (bringing-repo b)))) "/pulls/" (number->string n) "#issuecomment-" (number->string id) ":\n> " line "\n\n")))))
 (def comment-fields
   '(label_id 0 old_project_id 0 project_id 0 old_milestone_id 0 milestone_id 0 time_id 0 assignee_id 0 removed_assignee 0 assignee_team_id 0 resolve_doer_id 0 old_title "" new_title "" old_ref "" new_ref "" dependent_issue_id 0 commit_id 0 line 0 extra_lines_count 0 tree_path ""
     content_version 0 patch "" commit_sha "" review_id 0 invalidated 0 ref_repo_id 0 ref_issue_id 0 ref_comment_id 0 ref_action 0 ref_is_pull 0))
@@ -201,17 +211,21 @@
           (comment! b (car issue) 22 (hash-ref r 'content) (hash-ref r 'person) at at 'review_id id)
           (for-each
            (lambda (m)
-             (let* ((patch (cdr m)) (m (car m)) (created (or (hash-ref m 'created) at)) (person (let (p (hash-ref m 'person)) (if (string=? (cdr p) "") (hash-ref r 'person) p))) (line (hash-ref m 'line)) (commit (hash-ref m 'commit)))
-               (comment! b (car issue) 21 (hash-ref m 'content) person created (or (hash-ref m 'updated) created) 'review_id id 'line (if (zero? line) 1 line) 'tree_path (inner-path (hash-ref m 'path)) 'patch patch 'commit_sha (if (string=? commit "") (or head "") commit))))
+             (let* ((patch (cdr m)) (m (car m)) (created (or (hash-ref m 'created) at)) (person (let (p (hash-ref m 'person)) (if (string=? (cdr p) "") (hash-ref r 'person) p))) (commit (hash-ref m 'commit)))
+              (let-values (((line extra) (lines-meant m)))
+               (comment! b (car issue) 21 (hash-ref m 'content) person created (or (hash-ref m 'updated) created) 'review_id id 'line (if (zero? line) 1 line) 'extra_lines_count extra 'tree_path (inner-path (hash-ref m 'path)) 'patch patch 'commit_sha (if (string=? commit "") (or head "") commit)))))
            (cdr x))
           (count-comments! (car issue)))))))
+;; => its first line (below 0: on the old side) and how many come after it; of more lines than a remark may have here the last
+(def (lines-meant m)
+  (let* ((line (hash-ref m 'line)) (extra (hash-ref m 'extra 0)) (most (- (code-lines) 1)) (over (max 0 (- extra most)))) (values (if (< line 0) (- line over) (+ line over)) (- extra over))))
 (def (inner-path s)                         ; never out of the repository
   (let loop ((l (string-split s #\/)) (out [])) (cond ((null? l) (joined (reverse out) "/")) ((member (car l) '("" ".")) (loop (cdr l) out)) ((string=? (car l) "..") (loop (cdr l) (if (null? out) out (cdr out)))) (else (loop (cdr l) (cons (car l) out))))))
 ;; the lines around it as this server's git has them; those the other server showed when the commits aren't here
 (def (part-of-diff directory diffs base head m)
-  (let* ((path (inner-path (hash-ref m 'path))) (line (hash-ref m 'line)) (most (or (string->number (setting "ui.CODE_COMMENT_LINES" "4")) 4))
-         (lines (cond ((or (not head) (string=? base "") (string=? path "")) []) ((hash-ref diffs path #f) => values) (else (let (l (if (commit-id directory base) (lines-of-diff directory base head path) [])) (hash-put! diffs path l) l))))
-         (piece (if (or (null? lines) (zero? line)) "" (cut-around lines (abs line) (< line 0) most))))
+  (let*-values (((path) (inner-path (hash-ref m 'path))) ((line extra) (lines-meant m)) ((most) (or (string->number (setting "ui.CODE_COMMENT_LINES" "4")) 4))
+         ((lines) (cond ((or (not head) (string=? base "") (string=? path "")) []) ((hash-ref diffs path #f) => values) (else (let (l (if (commit-id directory base) (lines-of-diff directory base head path) [])) (hash-put! diffs path l) l))))
+         ((piece) (if (or (null? lines) (zero? line)) "" (cut-around lines (+ (abs line) extra) (< line 0) (+ most extra)))))
     (if (and (string=? piece "") (string-prefix? "@@ " (hash-ref m 'hunk))) (string-append "diff --git a/" path " b/" path "\n--- a/" path "\n+++ b/" path "\n" (hash-ref m 'hunk)) piece)))
 
 ;;; Counting

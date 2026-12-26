@@ -60,6 +60,7 @@ if mode == "image":
     def check(ini):
         with tempfile.NamedTemporaryFile("w", dir=w.SCRATCH, suffix=".ini") as f: f.write(ini); f.flush(); os.chmod(f.name, 0o644); r = subprocess.run(["podman", "run", "--rm", "--network", "none", "-v", f.name + ":/var/lib/gitea/custom/conf/app.ini:ro", image, "check"], capture_output=True, text=True); return r.returncode, r.stdout + r.stderr
     is_("nothing to say", [0, True], (lambda r: [r[0], "all that" in r[1]])(check("[server]\nROOT_URL = http://x.test/\n")))
-    for i in ("[storage]\nSTORAGE_TYPE = minio\n", "[lfs]\nSTORAGE_TYPE = minio\n", "[storage.packages]\nSTORAGE_TYPE=minio\n"): r = check(i); is_("files in S3 stop it", [1, True], [r[0], "folders only" in r[1]])
+    for i, why in (("[storage]\nSTORAGE_TYPE = minio\n", "no MINIO_ACCESS_KEY_ID"), ("[lfs]\nSTORAGE_TYPE = minio\n", "files of lfs: "), ("[storage.packages]\nSTORAGE_TYPE=nowhere\n", "no kind of storage")): r = check(i); is_("a storage that can't work stops it", [1, True], [r[0], why in r[1]])
+    r = check("[storage]\nSTORAGE_TYPE = minio\nMINIO_ACCESS_KEY_ID = a\nMINIO_SECRET_ACCESS_KEY = b\n"); is_("files in S3 don't", [0, False], [r[0], "files of " in r[1]])
     r = check("[service]\nENABLE_REVERSE_PROXY_AUTHENTICATION = true\n[markup.adoc]\nENABLED = true\n[email.incoming]\nENABLED=true\n[server]\nPROTOCOL=https\n"); is_("others are said", [0, 1], [r[0], r[1].count("isn't there: ")])
 done()

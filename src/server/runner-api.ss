@@ -2,30 +2,32 @@
 ;;; routers/api/actions/runner), artifacts in both protocols (/api/actions_pipeline/…, /twirp/…ArtifactService/…: artifacts*.go) and identity
 ;;; tokens (id_token.go, oidc.go). A SECURITY BOUNDARY: a runner says who it is by its uuid and secret, a job by the token it was given, which
 ;;; works while it runs; a job gets to artifacts of its own run only; what is signed in an address counts for that artifact and an hour.
-(import (only-in "issue-write" id-of now) :std/string/misc "../text/patterns" :std/encoding/base64 :std/encoding/hex :std/encoding/json (only-in :std/crypto/digest md5 sha256 Digest::md5 Digest::sha256 digest-update! digest-final!) (only-in :std/crypto/hmac hmac-sha256) (only-in :std/encoding/zlib uncompress)
+(import (only-in "issue-write" id-of now) :std/string/misc "../text/patterns" :std/encoding/base64 :std/encoding/hex :std/encoding/json (only-in :std/crypto/digest md5 sha256 Digest::md5 Digest::sha256 digest-update! digest-final!) (only-in :std/crypto/hmac hmac-sha256) "../text/gunzip"
         "../template/value" "settings" "db" "helpers" "model" "web" (only-in "files" new-uuid) (only-in "password" same?) (only-in "issue-write" insert!) (only-in "jwt" make-key new-private-key sign-token key->jwk signer-algorithm) (only-in "webauthn" url-base64 url-bytes)
-        (only-in "lfs" file-answer) (only-in "registry" body-fill) (only-in "quota" room-for?) (only-in "accounts" new-secret) "action-logs" "action-runs" "action-tasks" "../actions/protobuf")
-(export identity-key runner-call artifacts-call artifact-service-call oidc-call new-runner! give-artifact in-folder)
+        "storage" (only-in "registry" body-fill) (only-in "quota" room-for?) (only-in "accounts" new-secret) "action-logs" "action-runs" "action-tasks" "../actions/protobuf")
+(export identity-key runner-call artifacts-call artifact-service-call oidc-call new-runner! give-artifact)
 
 ;;; Connect: a message in, a message out; what goes wrong is JSON
 
 (defstruct fault (code words))
 (def (no! code . l) (raise (make-fault code (string-concatenate l))))
-(def codes '((invalid_argument . 400) (unauthenticated . 401) (permission_denied . 403) (not_found . 404) (already_exists . 409) (unimplemented . 501) (internal . 500)))
+(def codes '((invalid_argument . 400) (unauthenticated . 401) (permission_denied . 403) (not_found . 404) (already_exists . 409) (resource_exhausted . 429) (unimplemented . 501) (internal . 500)))
 (def (fault-answer f) (make-answer (cdr (assq (fault-code f) codes)) '(("Content-Type" . "application/json")) (string->utf8 (go-json (vector "code" (symbol->string (fault-code f)) "message" (fault-words f))))))
-(def most-in-message 67108864)
-(def (message-of rq)
-  (let* ((b (read-body rq most-in-message)) (packed (header rq "Content-Encoding")) (b (if (equal? packed "gzip") (uncompress b) b))) (with-catch (lambda (_) (no! 'invalid_argument "unmarshal message: this isn't a protocol buffer")) (lambda () (pb-read b)))))
+(def most-in-message 67108864) (def most-of-strangers 65536) ; what anybody may send who isn't a runner yet: its name, labels and token
+(def (message-of rq (most most-in-message))
+  (let* ((too-large (lambda () (no! 'resource_exhausted "message is larger than " (number->string most) " bytes")))
+         (b (with-catch (lambda (e) (if (answer? e) (too-large) (raise e))) (lambda () (read-body rq most))))
+         (b (if (equal? (header rq "Content-Encoding") "gzip") (or (with-catch (lambda (_) (no! 'invalid_argument "this isn't gzip")) (lambda () (gunzip b most))) (too-large)) b))) (with-catch (lambda (_) (no! 'invalid_argument "unmarshal message: this isn't a protocol buffer")) (lambda () (pb-read b)))))
 (def (runner-call rq names)
   (with-catch
    (lambda (e) (cond ((fault? e) (fault-answer e)) ((answer? e) e) (else (log-line "error: runner: " (call-with-output-string (cut display-exception e <>))) (fault-answer (make-fault 'internal "internal error")))))
    (lambda ()
      (let (kind (car (string-split (string-append (or (header rq "Content-Type") "") ";") #\;)))
        (cond ((not (actions-on?)) (plain 404 "Not found.\n"))
-             ((equal? names ["ping.v1.PingService" "Ping"]) (let (m (message-of rq)) (answer-with (pb 1 (string-append "Hello, " (pb-text m 1) "!")))))
+             ((equal? names ["ping.v1.PingService" "Ping"]) (let (m (message-of rq most-of-strangers)) (answer-with (pb 1 (string-append "Hello, " (pb-text m 1) "!")))))
              ((not (and (= (length names) 2) (string=? (car names) "runner.v1.RunnerService"))) (plain 404 "Not found.\n")) ((not (equal? (rq-method rq) "POST")) (plain 405 "Method not allowed.\n"))
              ((not (string=? kind "application/proto")) (make-answer 415 '(("Accept-Post" . "application/proto")) (u8vector)))
-             (else (let* ((act (assoc (cadr names) acts)) (_ (unless act (no! 'unimplemented "unknown method"))) (runner (and (not (string=? (car act) "Register")) (who-runs rq (car act)))) (m (message-of rq))) (answer-with ((cdr act) rq runner m)))))))))
+             (else (let* ((act (assoc (cadr names) acts)) (_ (unless act (no! 'unimplemented "unknown method"))) (runner (and (not (string=? (car act) "Register")) (who-runs rq (car act)))) (m (message-of rq (if runner most-in-message most-of-strangers)))) (answer-with ((cdr act) rq runner m)))))))))
 (def (answer-with m) (make-answer 200 '(("Content-Type" . "application/proto")) (pb-raw m)))
 (def (who-runs rq act)
   (let* ((uuid (or (header rq "X-Runner-Uuid") "")) (secret (or (header rq "X-Runner-Token") "")) (r (and (no-nul? uuid) (<= (string-length secret) 200) (row (string-append "SELECT * FROM action_runner WHERE uuid = ? AND " alive) uuid))))
@@ -96,7 +98,8 @@
     (with-catch (lambda (e) (if (and (pair? e) (eq? (car e) 'unknown-step)) (no! 'invalid_argument "unknown step number " (number->string (cadr e)) " for task " (number->string (id-of t))) (raise e))) (lambda () (keep-summaries! t l))) (pb)))
 (def acts (list (cons "Register" register) (cons "Declare" declare!) (cons "FetchTask" fetch) (cons "FetchSingleTask" fetch-one) (cons "UpdateTask" update-task) (cons "UpdateLog" update-log) (cons "UpdateStepSummary" update-summary)))
 
-;;; Artifacts. Kept as <data>/actions_artifacts/<run mod 255>/<artifact mod 255>/<when>.chunk; pieces lie in tmp<run>/ and tmpv4<run>/ until then
+;;; Artifacts. Kept in the storage's area "actions_artifacts" as <run mod 255>/<artifact mod 255>/<when>.chunk; pieces lie in tmp<run>/ and tmpv4<run>/ of
+;;; the pieces' folder until then
 
 (def (says status words*) (make-answer status '(("Content-Type" . "text/plain;charset=utf-8") ("X-Content-Type-Options" . "nosniff")) (string->utf8 (string-append words* "\n"))))
 (def (fails! status words*) (raise (says status words*)))
@@ -116,13 +119,14 @@
                   (artifact-named run-id name path)))))))
 (def (good-name! name) (when (or (member name '("" "." "..")) (> (string-length name) 255) (not (no-nul? name)) (rx-find "[\\\\/\":<>|*?\r\n]" name)) (fails! 400 "Error checking artifact name contains invalid character")) name)
 (def (room! t) (unless (room-for? (hash-ref t 'owner_id) "size:assets:artifacts") (fails! 413 "Quota exceeded")))
-(def (in-folder name) (string-append (artifacts-folder) "/" (safe-name name)))
+(def (in-folder name) (string-append (pieces-folder) "/" (named name)))
+(def (delete-piece! name) (with-catch void (lambda () (forget-aside! (in-folder name)))))
 (def (folder-names name) (let (p (in-folder name)) (if (file-exists? p) (directory-files p) [])))
 (def (number n) (number->string n))
 ;; what comes is written beside, and takes its name only when it was all there. digest: a new one to feed, or #f; => how many bytes
 (def (keep-body! rq name digest check)
   (let* ((path (in-folder name)) (aside (string-append path "." (new-uuid) ".part")) (got 0))
-    (make-folders-for! path)
+    (make-folders! (path-directory* path))
     (unwind-protect
       (begin
         (call-with-output-file aside (lambda (port) ((body-fill rq) (lambda (b n) (when (> n 0) (set! got (+ got n)) (when digest (digest-update! digest b 0 n)) (write-subu8vector b 0 n port))))))
@@ -139,25 +143,33 @@
   (list-sort (lambda (a b) (< (car a) (car b)))
              (let loop ((l (folder-names (string-append "tmp" (number run-id)))) (out []))
                (if (null? l) out (let (m (rx-find "^([0-9]+)-([0-9]+)-([0-9]+)-([0-9]+)\\.chunk$" (car l))) (loop (cdr l) (if (and m (= (string->number (caddr m)) artifact-id)) (cons [(string->number (cadddr m)) (string->number (list-ref m 4)) (string-append "tmp" (number run-id) "/" (car l))] out) out)))))))
+;; after a change that failed: a statement that took too long, or whose connection was lost, may be in all the same. So the row is asked, and what can't be asked stays
+(def (drop-unnamed! name)
+  (with-catch (lambda (e) (log-line "error: a file was left that may belong to nothing: actions_artifacts/" name ": " (trouble-words e)))
+    (lambda () (unless (value "SELECT id FROM action_artifact WHERE storage_path = ? LIMIT 1" name) (forget-now! "actions_artifacts" name)))))
 (def (merge! a size encoding chunks checksum) ; => #f when some are missing
   (let* ((right (let loop ((l chunks) (next 0) (out [])) (cond ((null? l) (and (= next size) (reverse out))) ((= (caar l) next) (loop (cdr l) (+ 1 (cadar l)) (cons (car l) out))) (else (loop (cdr l) next out))))))
     (and right
-         (let* ((name (string-append (number (modulo (hash-ref a 'run_id) 255)) "/" (number (modulo (id-of a) 255)) "/" (number (* 1000 (micro))) (if (string=? encoding "gzip") ".chunk.gz" ".chunk"))) (path (in-folder name)) (digest (and (string-prefix? "sha256:" checksum) (Digest::sha256))) (old (text (hash-ref a 'storage_path))))
-           (make-folders-for! path)
-           (call-with-output-file path
-             (lambda (port)
-               (for-each (lambda (c) (call-with-input-file (in-folder (caddr c)) (lambda (in) (let ((b (make-u8vector 65536))) (let loop () (let (n (read-subu8vector b 0 65536 in 1)) (when (> n 0) (when digest (digest-update! digest b 0 n)) (write-subu8vector b 0 n port) (loop)))))))) right)))
-           (unless (or (not digest) (string=? checksum (string-append "sha256:" (hex-encode (digest-final! digest))))) (delete-file path) (fails! 500 "Error merge chunks"))
-           (unless (= (file-size* path) size) (delete-file path) (fails! 500 "Error merge chunks"))
-           (change! "action_artifact" (id-of a) 'storage_path name 'file_compressed_size size 'status 2 'updated_unix (now))
-           (for-each (lambda (c) (delete-artifact-file! (caddr c))) chunks) (unless (string=? old name) (delete-artifact-file! old)) #t))))
+         (let* ((name (string-append (number (modulo (hash-ref a 'run_id) 255)) "/" (number (modulo (id-of a) 255)) "/" (number (* 1000 (micro))) (if (string=? encoding "gzip") ".chunk.gz" ".chunk"))) (path (aside-for "actions_artifacts" name)) (digest (and (string-prefix? "sha256:" checksum) (Digest::sha256))) (old (text (hash-ref a 'storage_path))))
+           (unwind-protect
+             (begin
+               (call-with-output-file path
+                 (lambda (port)
+                   (for-each (lambda (c) (call-with-input-file (in-folder (caddr c)) (lambda (in) (let ((b (make-u8vector 65536))) (let loop () (let (n (read-subu8vector b 0 65536 in 1)) (when (> n 0) (when digest (digest-update! digest b 0 n)) (write-subu8vector b 0 n port) (loop)))))))) right)))
+               (unless (or (not digest) (string=? checksum (string-append "sha256:" (hex-encode (digest-final! digest))))) (fails! 500 "Error merge chunks"))
+               (unless (= (file-size* path) size) (fails! 500 "Error merge chunks"))
+               (put-away! "actions_artifacts" name path)
+               (with-catch (lambda (e) (drop-unnamed! name) (raise e)) (lambda () (change! "action_artifact" (id-of a) 'storage_path name 'file_compressed_size size 'status 2 'updated_unix (now))))
+               (for-each (lambda (c) (delete-piece! (caddr c))) chunks) (unless (string=? old name) (delete-artifact-file! old)) #t)
+             (forget-aside! path))))))
 (def (give-artifact rq a headers)
-  (let (name (text (hash-ref a 'storage_path)))
-    (if (or (string=? name "") (not (file-exists? (in-folder name)))) (fails! 404 "Error artifact not found")
-        (let* ((path (in-folder name)) (size (file-size* path)) (m (rx-find "^bytes=([0-9]{1,18})-([0-9]{0,18})$" (or (header rq "Range") ""))) (from (if m (string->number (cadr m)) 0)) (to (let (n (and m (string->number (caddr m)))) (if (and n (>= n from)) (min n (- size 1)) (- size 1)))))
+  (let* ((name (text (hash-ref a 'storage_path))) (packed? (equal? (hash-ref a 'content_encoding) "gzip")) ; S3 couldn't say so of it
+         (away (and (not packed?) (not (string=? name "")) (sent-on rq "actions_artifacts" name (hash-ref a 'artifact_path)))) (size (and (not away) (not (string=? name "")) (kept-size "actions_artifacts" name))))
+    (cond (away away) ((not size) (fails! 404 "Error artifact not found")) (else
+        (let* ((m (rx-find "^bytes=([0-9]{1,18})-([0-9]{0,18})$" (or (header rq "Range") ""))) (from (if m (string->number (cadr m)) 0)) (to (let (n (and m (string->number (caddr m)))) (if (and n (>= n from)) (min n (- size 1)) (- size 1)))))
           (if (and m (>= from size)) (make-answer 416 (list (cons "Content-Range" (string-append "bytes */" (number size)))) (u8vector))
-              (file-answer rq (if m 206 200) path from (+ 1 (- to from))
-                (append headers (if m (list (cons "Content-Range" (string-append "bytes " (number from) "-" (number to) "/" (number size)))) []) (list '("Accept-Ranges" . "bytes") '("Content-Type" . "application/octet-stream") '("X-Content-Type-Options" . "nosniff") (cons "Content-Length" (number (+ 1 (- to from))))))))))))
+              (kept-answer rq (if m 206 200) "actions_artifacts" name from (+ 1 (- to from))
+                (append headers (if m (list (cons "Content-Range" (string-append "bytes " (number from) "-" (number to) "/" (number size)))) []) (list '("Accept-Ranges" . "bytes") '("Content-Type" . "application/octet-stream") '("X-Content-Type-Options" . "nosniff") (cons "Content-Length" (number (+ 1 (- to from)))))))))))))
 (def (md5-of s) (hex-encode (md5 (string->utf8 s))))
 
 ;; /api/actions_pipeline/_apis/pipelines/workflows/<run>/artifacts…
@@ -242,7 +254,8 @@
                            (let* ((ids (map (lambda (m) (utf8->string (string->utf8 (cadr m)))) (all-matches "<Latest>\\s*([^<]*?)\\s*</Latest>" (read-file-string* listed))))
                                   (chunks (let loop ((l ids) (at 0) (out [])) (if (null? l) (reverse out) (let* ((name (block-name run-id a (car l))) (p (in-folder name)) (_ (unless (file-exists? p) (fails! 500 "Error merge chunks"))) (n (file-size* p))) (loop (cdr l) (+ at n) (if (zero? n) out (cons [at (+ at n -1) name] out)))))))
                                   (size (foldl (lambda (c n) (+ 1 (cadr c))) 0 chunks)))
-                             (change! "action_artifact" (id-of a) 'file_size size) (delete-file listed) (merge! a size "application/zip" chunks checksum))
+                             (change! "action_artifact" (id-of a) 'file_size size) ;; the list goes last: when this fails they ask again, and without it there would be an artifact of nothing
+                             (let (done (merge! a size "application/zip" chunks checksum)) (when done (forget-aside! listed)) done))
                            (merge! a (or (hash-ref a 'file_compressed_size) 0) "application/zip" (chunks-of run-id (id-of a)) checksum))
                    (fails! 500 "Error merge chunks"))
                  (gives (vector "ok" #t "artifactId" (number (id-of a))))))
@@ -263,7 +276,7 @@
 
 (def identity-key
   (delay (let* ((algorithm (setting "actions.ID_TOKEN_SIGNING_ALGORITHM" "RS256")) (file (setting "actions.ID_TOKEN_SIGNING_PRIVATE_KEY_FILE" "actions_id_token/private.pem")) (path (if (string-prefix? "/" file) file (string-append (data-path) "/" file))))
-           (unless (file-exists? path) (make-folders-for! path) (call-with-output-file [path: path permissions: #o600 create: #t] (cut display (new-private-key algorithm) <>)))
+           (unless (file-exists? path) (make-folders! (path-directory* path)) (call-with-output-file [path: path permissions: #o600 create: #t] (cut display (new-private-key algorithm) <>)))
            (make-key algorithm (read-file-string* path)))))
 (def (oidc-call rq names)                   ; /api/actions/.well-known/…, /api/actions/_apis/pipelines/workflows/<run>/idtoken
   (with-catch

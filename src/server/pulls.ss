@@ -1,7 +1,7 @@
 ;;; pulls.ss: a pull request's conversation, commits and files (routers/web/repo/pull.go, services/pull).
 (import :std/string/misc "../text/patterns" :std/encoding/json :std/io :std/net/http/server
         "../template/value" "settings" "locale" "helpers" "db" "model" (only-in "signatures" verification-of-row) (only-in "own-key" own-key own-id) "will-sign" "protection" "web" "page" "markup" "repo" "diff" "commits" "issues" "issue-view"
-        (only-in "git" ref-name? branch-commit run-git git-text commit-id read-commit commit-message commit-author-name commit-author-email load-commits! remembered drain object-id? entry-at blob text-of entry-type))
+        (only-in "git" ref-name? branch-commit run-git git-text commit-id read-commit commit-message commit-author-name commit-author-email load-commits! remembered drain object-id? entry-at blob text-of entry-type entry-size))
 (export #t)
 
 (def (review-icon n) (case n ((1) "check") ((3) "diff") ((4) "dot-fill") (else "comment")))
@@ -30,18 +30,22 @@
 ;; what git allows in a name, so that none is read as more than a name (main^, main:file, main@{1})
 (def (merge-base directory a b) (remembered [directory 'base a b] (lambda () (let (s (git-text directory "merge-base" "--" a b)) (and s (let (l (string-split s #\newline)) (and (pair? l) (object-id? (car l)) (car l))))))))
 (def (commits-between directory from to)
-  (remembered [directory 'between from to] (lambda () (filter object-id? (string-split (or (git-text directory "log" "--format=%H" (string-append from ".." to) "--") "") #\newline)))))
+  (or (remembered [directory 'between from to] (lambda () (let (s (git-text directory "log" "--format=%H" (string-append from ".." to) "--")) (and s (filter object-id? (string-split s #\newline)))))) []))
 (def (files-between directory from to)
-  (remembered [directory 'files from to] (lambda () (length (filter (lambda (s) (not (string=? s ""))) (string-split (or (git-text directory "diff" "--name-only" "-z" from to "--") "") #\nul))))))
+  (or (remembered [directory 'files from to] (lambda () (let (s (git-text directory "diff" "--name-only" "-z" from to "--")) (and s (length (filter (lambda (s) (not (string=? s ""))) (string-split s #\nul))))))) 0))
 
 (defstruct found (base head commits) final: #t) ; ids; the newest commit first
 
+;; the repository it comes from, for u: one they can't read is as one that is gone
+(def (head-shown pr u)
+  (let* ((r (repo-by-id (hash-ref pr 'head_repo_id))) (owner (and r (user-by-id (hash-ref r 'owner_id))))) (and owner (or (eqv? (hash-ref pr 'head_repo_id) (hash-ref pr 'base_repo_id)) (can? (access-mode u owner r) r 1 1)) r)))
 ;; what every page of a pull request says at its top. => found, or #f when its branches are gone
 (def (assign-pull! rq repo o mode directory refs i issue)
   (let* ((pr (row "SELECT * FROM pull_request WHERE issue_id = ?" (hash-ref i 'id))) (pull (field issue 'PullRequest [])) (u (rq-user rq)) (merged? (on? (hash-ref pr 'has_merged))) (closed? (on? (hash-ref i 'is_closed))) (base-branch (text (hash-ref pr 'base_branch))) (head-branch (text (hash-ref pr 'head_branch)))
-         (head-repo (repo-by-id (hash-ref pr 'head_repo_id))) (same? (eqv? (hash-ref pr 'head_repo_id) (hash-ref pr 'base_repo_id))) (head-owner (if head-repo (hash-ref head-repo 'owner_name) "")) (head (commit-id directory (head-ref pr))) (base (branch-commit directory base-branch))
+         (head-repo (head-shown pr u)) (same? (eqv? (hash-ref pr 'head_repo_id) (hash-ref pr 'base_repo_id))) (head-owner (if head-repo (hash-ref head-repo 'owner_name) "")) (head (commit-id directory (head-ref pr))) (base (branch-commit directory base-branch))
          (branch-at (head-now pr)) (target (cond (same? head-branch) ((not head-repo) (string-append ":" head-branch)) (else (string-append head-owner "/" (hash-ref head-repo 'name) ":" head-branch))))
          (link-of (lambda (r branch) (string-append (repo-link r) "/src/branch/" (path-escape-segments branch)))) (start (text (hash-ref pr 'merge_base))) (from (and head (if (or merged? (not base)) (and (commit-id directory start) start) (merge-base directory base head)))) (commits (if from (commits-between directory from head) [])) (prefix (work-in-progress (text (hash-ref i 'name)))))
+    (unless head-repo (set-field! pull 'HeadRepo (void)))
     (put! rq 'PageIsPullList #t 'Issue issue 'Title (string-append "#" (number->string (hash-ref i 'index)) " - " (with-aliases (text (hash-ref i 'name)))) 'EnableFeed #t 'FeedURL (field issue 'HTMLURL []) 'HeadTarget target 'BaseTarget base-branch 'HeadBranchLink (if (and head-repo (not (eqv? (hash-ref pr 'flow) 1))) (link-of head-repo head-branch) "") 'BaseBranchLink (link-of repo base-branch)
       'BaseBranch base-branch 'HeadBranch head-branch 'HeadUserName head-owner 'BaseName (hash-ref repo 'owner_name) 'NumCommits (length commits) 'NumFiles (if from (files-between directory from head) 0)
       'CommitIDs (let (t (make-hash-table)) (for-each (lambda (id) (hash-put! t (string->symbol id) #t)) commits) t) 'Branches (branch-names refs (text (hash-ref repo 'default_branch))) 'IsIssuePoster (and u (eqv? (hash-ref u 'id) (hash-ref i 'poster_id))) 'HasIssuesOrPullsWritePermission (can? mode repo 3 2)
@@ -59,6 +63,8 @@
     (when from (let (n (totals directory [(if (string=? start "") from start) head])) (put! rq 'Diff (new-object 'Diff 'Files [] 'TotalAddition (car n) 'TotalDeletion (cdr n)))))
     (and from (make-found from head commits))))
 
+;; not for everybody. What is merged into an open repository says nothing of one that isn't
+(def (shut? repo) (or (on? (hash-ref repo 'is_private)) (not (eqv? 0 (count-of (value "SELECT visibility FROM user WHERE id = ?" (hash-ref repo 'owner_id)))))))
 ;; what other programs said of its last commit, and what the branch's rule wants to hear
 (def (statuses! rq repo pr head)
   (let* ((rule (rule-of pr)) (asks? (and rule (on? (hash-ref rule 'enable_status_check)) #t)) (l (if head (statuses-of (hash-ref repo 'id) head) [])) (said (map (lambda (s) (text (hash-ref s 'context))) l))
@@ -82,8 +88,8 @@
 
 (def (signature u) (string-append (let (full (string-trim (text (hash-ref u 'full_name)))) (rx-replace* "[<>\n]" (if (string=? full "") (hash-ref u 'name) full) "")) " <" (user-email u) ">"))
 (def (user-email u) (if (on? (hash-ref u 'keep_email_private)) (string-append (hash-ref u 'lower_name) "@" (setting "service.NO_REPLY_ADDRESS" (string-append "noreply." (setting "server.DOMAIN" "localhost")))) (hash-ref u 'email)))
-(def (merge-message repo i pr directory home style (extra []))
-  (let* ((title (text (hash-ref i 'name))) (number (string-append "(#" (number->string (hash-ref i 'index)) ")")) (head-repo (repo-by-id (hash-ref pr 'head_repo_id))) (branch (text (hash-ref pr 'head_branch))) (base (text (hash-ref pr 'base_branch)))
+(def (merge-message repo i pr directory home style (extra []) for: (u 'server)) ; for: whoever it is shown to, a row or #f
+  (let* ((title (text (hash-ref i 'name))) (number (string-append "(#" (number->string (hash-ref i 'index)) ")")) (head-repo (let (r (if (eq? u 'server) (repo-by-id (hash-ref pr 'head_repo_id)) (head-shown pr u))) (and r (or (shut? repo) (not (shut? r))) r))) (branch (text (hash-ref pr 'head_branch))) (base (text (hash-ref pr 'base_branch)))
          (approvers ((let (most (whole-setting "repository.pull-request.DEFAULT_MERGE_MESSAGE_MAX_APPROVERS" 10)) (lambda (l) (if (< most 0) l (first-of l most)))) (rows (string-append "SELECT user.* FROM review JOIN user ON user.id = review.reviewer_id WHERE review.id IN (SELECT max(id) FROM review WHERE issue_id = ? AND type IN (1, 3) " (if (setting-on? "repository.pull-request.DEFAULT_MERGE_MESSAGE_OFFICIAL_APPROVERS_ONLY" #t) "AND official = 1 " "") "AND dismissed = 0 GROUP BY reviewer_id) AND review.type = 1 ORDER BY review.updated_unix") (hash-ref i 'id))))
          (message (if (equal? style "squash") (string-append title " " number)
                     (string-append "Merge pull request '" title "' " number " from " (cond ((eqv? (hash-ref pr 'head_repo_id) (hash-ref pr 'base_repo_id)) "") (head-repo (string-append (hash-ref head-repo 'owner_name) "/" (hash-ref head-repo 'name) ":")) (else "<deleted>:")) branch " into " base)))
@@ -136,12 +142,12 @@
 
 ;; comments on lines: those of one review, or (review #f) all someone may see. Pending ones are their writer's alone.
 (def (line-comments issue rq repo owner names review outdated?)
-  (let* ((me (if (rq-user rq) (hash-ref (rq-user rq) 'id) 0)) (id (field issue 'ID [])) (config (make-hash-table)))
+  (let* ((me (if (rq-user rq) (hash-ref (rq-user rq) 'id) 0)) (knows? (knows-members? (rq-user rq) owner)) (id (field issue 'ID [])) (config (make-hash-table)))
     (map (lambda (c)
            (let* ((k (comment-object c issue rq repo owner names)) (extra (count-of (hash-ref c 'extra_lines_count))) (line (count-of (hash-ref c 'line))))
              (for-each (lambda (n v) (set-field! k n v)) '(ExtraLinesCount UnsignedLine UnsignedDisplayLine DisplayLine DiffSide CodeCommentLink Review ShowRole)
                        [extra (abs line) (+ (abs line) extra) (if (< line 0) (- line extra) (+ line extra)) (if (< line 0) "previous" "proposed") (lambda _ (string-append (field issue 'Link []) "/files#" (field k 'HashTag []))) (or (hash-get config (hash-ref c 'review_id)) (let (r (or (review-by-id (hash-ref c 'review_id)) (void))) (hash-put! config (hash-ref c 'review_id) r) r))
-                        (role-of repo owner (hash-ref c 'poster_id) issue (field k 'HasOriginalAuthor []))])
+                        (role-of repo owner (hash-ref c 'poster_id) issue (field k 'HasOriginalAuthor []) knows?)])
              k))
          (apply rows (string-append "SELECT comment.* FROM comment LEFT JOIN review ON review.id = comment.review_id WHERE comment.issue_id = ? AND comment.type = 21 AND (coalesce(review.type, 2) <> 0 OR review.reviewer_id = ?)" (if review " AND comment.review_id = ?" "") (if (or review outdated?) "" " AND comment.invalidated = 0") " ORDER BY comment.created_unix, comment.id")
                 id me (if review [review] [])))))
@@ -159,15 +165,24 @@
   (let* ((t (with-catch (lambda (_) #f) (lambda () (string->json (field c 'Content []) (JSONReadOptions object-as-hash: #t))))) (get (lambda (k) (and (hash-table? t) (or (hash-get t k) (hash-get t (symbol->string k)))))) (ids (let (l (get 'commit_ids)) (if (list? l) (filter object-id? l) []))) (force? (eq? #t (get 'is_force_push))))
     (set-field! c 'IsForcePush force?)
     (if (and force? (= (length ids) 2)) (begin (set-field! c 'OldCommit (car ids)) (set-field! c 'NewCommit (cadr ids)) (set-field! c 'Commits (map (lambda (_) (new-object 'SignCommitWithStatuses 'Status (void) 'Statuses [])) ids)))
-      (let (l (listed directory repo-id (filter (lambda (id) (commit-id directory id)) ids))) (set-field! c 'Commits l) (set-field! c 'CommitsNum (length l))))))
+      (let (l (listed directory repo-id ids)) (set-field! c 'Commits l) (set-field! c 'CommitsNum (length l))))))
 
 ;; who may ask for reviews (CanDoerChangeReviewRequests): who opened it, the repository's owner, collaborators, teams that see its pull requests
 (def (asks-reviewers? me repo poster)
   (let (id (hash-ref repo 'id))
     (or (eqv? me poster) (eqv? me (hash-ref repo 'owner_id)) (value "SELECT id FROM collaboration WHERE repo_id = ? AND user_id = ?" id me)
         (value "SELECT team.id FROM team JOIN team_repo ON team_repo.team_id = team.id JOIN team_user ON team_user.team_id = team.id JOIN team_unit ON team_unit.team_id = team.id WHERE team.org_id = ? AND team_repo.repo_id = ? AND team_user.uid = ? AND team.authorize >= 1 AND team_unit.type = 3 AND team_unit.access_mode > 0 LIMIT 1" (hash-ref repo 'owner_id) id me))))
+;; which teams have a repository is for its organisation's members and the repository's administrators
+(def (knows-teams? u repo) (and u (or (member-of? (hash-ref u 'id) (hash-ref repo 'owner_id)) (at-least? (mode-of u (hash-ref repo 'id)) 3)) #t))
+;; of a list of people (`user`), for who isn't one of those: without who hides that they are a member, or hides altogether. => text and values
+(def (people-told u repo knows?)
+  (if knows? (values "" [])
+    (values (string-append " AND user.id NOT IN (SELECT uid FROM org_user WHERE org_id = ? AND is_public = 0) AND (user.visibility <> 2 OR user.id = ?"
+                           " OR EXISTS (SELECT 1 FROM collaboration WHERE collaboration.repo_id = ? AND collaboration.user_id = ?))") ; who works there with them sees them
+            (let (me (if u (hash-ref u 'id) 0)) [(hash-ref repo 'owner_id) me (hash-ref repo 'id) me]))))
 (def (reviewers! rq repo i pr issue)
-  (let* ((id (hash-ref i 'id)) (u (rq-user rq)) (me (and u (hash-ref u 'id))) (poster (hash-ref i 'poster_id)) (choose? (and u (asks-reviewers? me repo poster) #t))
+  (let*-values (((u) (rq-user rq)) ((knows?) (knows-teams? u repo)) ((told whom) (people-told u repo knows?)))
+  (let* ((id (hash-ref i 'id)) (me (and u (hash-ref u 'id))) (poster (hash-ref i 'poster_id)) (choose? (and u (asks-reviewers? me repo poster) #t))
          (reviews (append (rows "SELECT * FROM review WHERE id IN (SELECT max(id) FROM review WHERE issue_id = ? AND reviewer_team_id = 0 AND type IN (1, 3, 4) AND dismissed = 0 AND original_author_id = 0 GROUP BY issue_id, reviewer_id) ORDER BY updated_unix" id)
                           (rows "SELECT * FROM review WHERE id IN (SELECT max(id) FROM review WHERE issue_id = ? AND reviewer_team_id <> 0 AND original_author_id = 0 GROUP BY issue_id, reviewer_team_id) ORDER BY updated_unix" id)))
          (chosen (map (lambda (r) (let* ((team (count-of (hash-ref r 'reviewer_team_id))) (request? (eqv? (hash-ref r 'type) 4)) (t (and (> team 0) (row "SELECT * FROM team WHERE id = ?" team))))
@@ -175,14 +190,14 @@
                                       'User (if (> team 0) (void) (user-or-ghost (hash-ref r 'reviewer_id))) 'Team (if t (new-object 'Team 'ID team 'Name (hash-ref t 'name)) (void)))))
                       reviews))
          (owner (user-by-id (hash-ref repo 'owner_id))) (single? (not (organization? owner))) (private? (or (on? (hash-ref repo 'is_private)) (eqv? (hash-ref owner 'visibility) 2)))
-         (others (if choose? (rows (string-append "SELECT * FROM user WHERE is_active = 1 AND id <> ? AND (id IN (SELECT user_id FROM access WHERE repo_id = ? AND mode >= 1)" (cond ((not private?) " OR id IN (SELECT user_id FROM watch WHERE repo_id = ? AND watch_selection_pull_requests = 1) OR id IN (SELECT uid FROM org_user WHERE org_id = ?)") (single? " OR id = ? OR id = ?") (else " AND ? = ?")) ") ORDER BY name")
-                                   poster (hash-ref repo 'id) (if private? (hash-ref repo 'owner_id) (hash-ref repo 'id)) (hash-ref repo 'owner_id)) [])))
+         (others (if choose? (apply rows (string-append "SELECT * FROM user WHERE is_active = 1 AND id <> ? AND (id IN (SELECT user_id FROM access WHERE repo_id = ? AND mode >= 1)" (cond ((not private?) " OR id IN (SELECT user_id FROM watch WHERE repo_id = ? AND watch_selection_pull_requests = 1) OR id IN (SELECT uid FROM org_user WHERE org_id = ?)") (single? " OR id = ? OR id = ?") (else " AND ? = ?")) ")" told " ORDER BY name")
+                                   poster (hash-ref repo 'id) (if private? (hash-ref repo 'owner_id) (hash-ref repo 'id)) (hash-ref repo 'owner_id) whom) [])))
     (put! rq 'CanChooseReviewer choose? 'OriginalReviews (map review-object (rows "SELECT * FROM review WHERE id IN (SELECT max(id) FROM review WHERE issue_id = ? AND reviewer_team_id = 0 AND type IN (1, 3, 4) AND original_author_id <> 0 GROUP BY issue_id, original_author_id) ORDER BY updated_unix" id)) 'PullReviewers chosen
       'TeamReviewers (if choose? (append (filter (lambda (r) (field r 'IsTeam [])) chosen)
                                          (filter-map (lambda (t) (and (not (ormap (lambda (r) (eqv? (field r 'ItemID []) (- (hash-ref t 'id)))) chosen)) (new-object 'Reviewer 'IsTeam #t 'Checked #f 'CanChange #t 'ItemID (- (hash-ref t 'id)) 'User (void) 'Team (new-object 'Team 'ID (hash-ref t 'id) 'Name (hash-ref t 'name)) 'Review (void))))
-                                                     (rows "SELECT DISTINCT team.* FROM team JOIN team_repo ON team_repo.team_id = team.id JOIN user o ON o.id = team.org_id WHERE team.org_id = ? AND o.type = 1 AND team_repo.repo_id = ? AND team.authorize >= 1 ORDER BY team.name" (hash-ref repo 'owner_id) (hash-ref repo 'id)))) [])
+                                                     (if (not knows?) [] (rows "SELECT DISTINCT team.* FROM team JOIN team_repo ON team_repo.team_id = team.id JOIN user o ON o.id = team.org_id WHERE team.org_id = ? AND o.type = 1 AND team_repo.repo_id = ? AND team.authorize >= 1 ORDER BY team.name" (hash-ref repo 'owner_id) (hash-ref repo 'id))))) [])
       'Reviewers (if choose? (append (filter (lambda (r) (not (field r 'IsTeam []))) chosen)
-                                     (filter-map (lambda (o) (and (not (ormap (lambda (r) (eqv? (field r 'ItemID []) (hash-ref o 'id))) chosen)) (new-object 'Reviewer 'IsTeam #f 'Checked #f 'CanChange #t 'ItemID (hash-ref o 'id) 'User (user-object o) 'Team (void) 'Review (void)))) others)) []))))
+                                     (filter-map (lambda (o) (and (not (ormap (lambda (r) (eqv? (field r 'ItemID []) (hash-ref o 'id))) chosen)) (new-object 'Reviewer 'IsTeam #f 'Checked #f 'CanChange #t 'ItemID (hash-ref o 'id) 'User (user-object o) 'Team (void) 'Review (void)))) others)) [])))))
 
 (def styles '((AllowMerge . "merge") (AllowRebase . "rebase") (AllowRebaseMerge . "rebase-merge") (AllowSquash . "squash") (AllowFastForwardOnly . "fast-forward-only") (AllowManualMerge . "manually-merged")))
 (def (style-allowed? config key) (config-on? config key (not (memq key '(AllowFastForwardOnly AllowManualMerge)))))
@@ -203,7 +218,7 @@
                      (set-field! c 'Review r)))))
               comments)
     (reviewers! rq repo i pr issue)
-    (let-values (((message body) (merge-message repo i pr directory home style)) ((squash squash-body) (merge-message repo i pr directory home "squash")))
+    (let-values (((message body) (merge-message repo i pr directory home style for: u)) ((squash squash-body) (merge-message repo i pr directory home "squash" for: u)))
       (put! rq 'PageIsPullConversation #t 'DefaultMergeMessage message 'DefaultMergeBody body 'DefaultSquashMergeMessage squash 'DefaultSquashMergeBody squash-body))
     (set-field! o 'MustGetUnit
       (lambda _ (new-object 'RepoUnit 'PullRequestsConfig
@@ -292,7 +307,7 @@
         (cond ((and (string-prefix? "@@" s) (hunk-start s 2)) => (lambda (at) (loop (cdr l) at out))) ((or (not at) (string=? s "") (memv (string-ref s 0) '(#\- #\\))) (loop (cdr l) at out)) (else (loop (cdr l) (+ at 1) (cons (cons at (substring s 1 (string-length s))) out))))))))
 ;; do the other lines of a range still follow its first, which is now line `at`
 (def (range-kept? directory path n extra at patch to found)
-  (let* ((was (new-side patch)) (e (entry-at directory to (string-split path #\/))) (now (if e (list->vector (string-split (text-of (blob directory e)) #\newline)) (vector))) (is (lambda (k) (and (<= 1 k (vector-length now)) (vector-ref now (- k 1))))) (said (lambda (k) (let (p (assv k was)) (and p (cdr p))))) (all (iota extra 1)))
+  (let* ((was (new-side patch)) (e (entry-at directory to (string-split path #\/))) (now (if (and e (equal? (entry-type e) "blob") (< (or (entry-size e) 0) 8388608)) (list->vector (string-split (text-of (blob directory e)) #\newline)) (vector))) (is (lambda (k) (and (<= 1 k (vector-length now)) (vector-ref now (- k 1))))) (said (lambda (k) (let (p (assv k was)) (and p (cdr p))))) (all (iota extra 1)))
     (if (and (said n) (equal? (said n) (is at)) (andmap (lambda (i) (and (said (+ n i)) (is (+ at i)))) all)) (andmap (lambda (i) (string=? (said (+ n i)) (is (+ at i)))) all)
       (andmap (lambda (i) (let (f (assv (+ n i) found)) (or (not f) (not (string=? (cadr f) to)) (= (caddr f) (+ at i))))) all))))
 
@@ -317,7 +332,7 @@
 (def (mark-seen! rq u pr directory to files all?)
   (let* ((r (and u (row "SELECT * FROM review_state WHERE user_id = ? AND pull_id = ? ORDER BY updated_unix DESC, id DESC LIMIT 1" (hash-ref u 'id) (hash-ref pr 'id)))) (states (seen-states r)) (state (lambda (name) (let (p (assoc name states)) (if p (cdr p) 0)))) (metadata (data rq 'DiffFileMetadata)))
     (when (and r all? (pair? states))
-      (let* ((from (text (hash-ref r 'commit_sha))) (since (if (or (not (object-id? from)) (string=? from to)) [] (remembered [directory 'changed from to] (lambda () (string-split (or (git-text directory "diff" "--name-only" "-z" from to "--") "") #\nul)))))
+      (let* ((from (text (hash-ref r 'commit_sha))) (since (if (or (not (object-id? from)) (string=? from to)) [] (or (remembered [directory 'changed from to] (lambda () (let (s (git-text directory "diff" "--name-only" "-z" from to "--")) (and s (string-split s #\nul))))) [])))
              (changed (filter-map (lambda (f) (let* ((name (field f 'Name [])) (s (state name))) (cond ((eqv? s 1) (set-field! f 'HasChangedSinceLastReview #t) #f) ((member name since) (set-field! f 'HasChangedSinceLastReview #t) (cons name 1)) (else (when (eqv? s 2) (set-field! f 'IsViewed #t) (set-field! f 'ShouldBeHidden #t)) #f)))) files)))
         (when (pair? changed) (now-seen! (hash-ref u 'id) (hash-ref pr 'id) from changed) (set! states (append changed states)))))
     (for-each (lambda (m) (set-field! m 'IsViewed (eqv? 2 (state (field m 'Name []))))) metadata)

@@ -3,10 +3,10 @@
 ;;; A SECURITY BOUNDARY. A token stands for one person and one issue or comment, signed with a secret of theirs that changes with their
 ;;; password (`user.rands`), and ends after a year. Whoever has the mail may write so, as in Forgejo: nobody asks who sent it. What the
 ;;; person may do is looked at when it comes, as for the form of the page.
-(import :std/string/misc :std/encoding/base32 :std/crypto/hmac "../text/patterns" "../text/mime" "../text/html-text" "../text/reply" "../template/value" "settings" "helpers" "db" "model" "imap"
+(import :std/string/misc :std/encoding/base32 :std/crypto/hmac "../text/patterns" "../text/mime" "../text/html-text" "../text/reply" (only-in "markup" reading) "../template/value" "settings" "helpers" "db" "model" "imap"
         (only-in "web" log-line) (only-in "issue-write" id-of now blocked-here? comment! comment-row watch! pull?) (only-in "issue-forms" write?) (only-in "issue-view" issue-by-id) (only-in "reviews" add-remark! tell-of-remark!)
-        (only-in "quota" over-quota? quota-on? enough-room-at!) (only-in "files" attachments-on? keep-file! file-allowed? types-for-issues take-files! file-path) (only-in "releases" add-file!))
-(export incoming? reply-token unsubscribe-token reply-address reply-reference start-incoming! handle-mail! token-names gob-int gob-byte gob-bytes unpack)
+        (only-in "quota" over-quota? quota-on? enough-room-at!) (only-in "files" attachments-on? drop-kept! keep-file! file-allowed? types-for-issues take-files!) (only-in "releases" add-file!))
+(export incoming? reply-token unsubscribe-token reply-address reply-reference start-incoming! no-more-mails! handle-mail! token-names gob-int gob-byte gob-bytes unpack)
 
 (def (of name default) (setting (string-append "email.incoming." name) default))
 (def (incoming?) (setting-on? "email.incoming.ENABLED" #f))
@@ -89,20 +89,20 @@
       ((and c (not (memv (hash-ref c 'type) '(0 1 2 9 21 22 28 32)))) #t) ; to a letter about closing, merging …: a comment too
       ((and c (> (or (hash-ref c 'review_id) 0) 0) (eqv? 0 (value "SELECT type FROM review WHERE id = ?" (hash-ref c 'review_id)))) #t) ; still being written
       (else
-       (let* ((words (string-trim (text-subst (mail-reply (mail-text m html->plain-text)) "\x0;" ""))) (words (if (> (string-length words) 65535) (substring words 0 65535) words)) (kept (if (attachments-on?) (keep-files! u repo (mail-files m)) [])))
+       (let* ((written (mail-text m html->plain-text)) (words (string-trim (text-subst (mail-reply (if (> (string-length written) 200000) (substring written 0 200000) written)) "\x0;" ""))) (words (if (> (string-length words) 65535) (substring words 0 65535) words)) (kept (if (attachments-on?) (keep-files! u repo (mail-files m)) [])))
          (if (and (string=? words "") (null? kept)) (begin (drop! kept) #t)
            (begin
              (with-catch (lambda (e) (drop! kept) (raise e))
                (lambda ()
-                 (in-transaction
+                 (reading [words] (lambda () (in-transaction
                   (lambda ()
                     (let (uuids (map (lambda (k) (hash-ref (add-file! u repo #f (car k) (cdr k) "") 'uuid)) kept))
                       (if (and c (eqv? (hash-ref c 'type) 21))
                         (let (id (add-remark! u repo i (hash-ref c 'review_id) words (hash-ref c 'tree_path) (or (hash-ref c 'extra_lines_count) 0) (hash-ref c 'commit_sha) (hash-ref c 'line) (text (hash-ref c 'patch)) (on? (hash-ref c 'invalidated)))) (take-files! (id-of u) (id-of repo) (id-of i) id uuids) (tell-of-remark! u repo i id words))
-                        (comment! u repo i words files: uuids)))))))
+                        (comment! u repo i words files: uuids)))))))))
              (log-line "an answer by mail: " (hash-ref u 'name) " in " (hash-ref repo 'owner_name) "/" (hash-ref repo 'name) "#" (number->string (hash-ref i 'index))) #t))))))
     (else #t)))
-(def (drop! kept) (for-each (lambda (k) (let (p (file-path (cadr k))) (when (file-exists? p) (delete-file p)))) kept))
+(def (drop! kept) (for-each (lambda (k) (drop-kept! (cadr k))) kept))
 (def (keep-files! u repo l)                 ; => ((name uuid . size) …): those that may be sent, ten at most
   (let loop ((l l) (n 0) (out []))
     (if (or (null? l) (= n (max 0 (or (string->number (setting "attachment.MAX_FILES" "5")) 5)))) (reverse out)
@@ -118,6 +118,9 @@
     (let (fault (address-fault))
       (if fault (begin (log-line "error: email.incoming.REPLY_TO_ADDRESS: " fault) (exit 1))
         (spawn (lambda () (let loop () (with-catch (lambda (e) (log-line "error: incoming mails: " (rx-replace* "#u8\\([^)]*\\)?" (call-with-output-string (cut display-exception e <>)) "…"))) read-all!) (thread-sleep! 10) (loop))))))))
+;; A mail counts as read once it is fetched: so it is fetched and dealt with under this lock, and a server that stops takes the lock and keeps it
+(def taking (make-mutex 'incoming))
+(def (no-more-mails! seconds) (mutex-lock! taking (max .1 seconds))) ; => #f: one takes longer than that
 (def (read-all!)
   (let* ((tls? (setting-on? "email.incoming.USE_TLS" #f)) (port (string->number (of "PORT" "0"))) (most (max 1024 (or (string->number (of "MAXIMUM_MESSAGE_SIZE" "10485760")) 10485760)))
          (c (imap-connect (of "HOST" "") (if (memv port '(#f 0)) (if tls? 993 143) port) tls?: tls? insecure?: (setting-on? "email.incoming.SKIP_TLS_VERIFY" #f))))
@@ -126,8 +129,10 @@
        (imap-login! c (of "USERNAME" (of "USER" "")) (secret-setting "email.incoming.PASSWORD" "email.incoming.PASSWD")) (imap-select! c (of "MAILBOX" "INBOX"))
        (let loop ()
          (let (done (filter (lambda (n)
-                              (let (b (imap-fetch c n most))
-                                (and b (with-catch (lambda (e) (log-line "error: an incoming mail: " (call-with-output-string (cut display-exception e <>))) #f) (lambda () (handle-mail! b))))))
+                              (with-lock taking
+                                (lambda ()
+                                  (let (b (imap-fetch c n most))
+                                    (and b (with-catch (lambda (e) (log-line "error: an incoming mail: " (call-with-output-string (cut display-exception e <>))) #f) (lambda () (handle-mail! b))))))))
                             (imap-search c most)))
            (when (and (pair? done) (setting-on? "email.incoming.DELETE_HANDLED_MESSAGE" #t)) (imap-delete! c done))
            (imap-idle c 1200) (thread-sleep! 1) (loop))))

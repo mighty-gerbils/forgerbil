@@ -1,37 +1,36 @@
 ;;; files.ss: files sent along with releases, issues and comments: where they lie and what they belong to (models/repo/attachment.go,
-;;; services/attachment). They lie in <data>/attachments/a/b/ab…: the first letters of their names, which are uuids.
+;;; services/attachment). They lie in the storage's area "attachments" at a/b/ab…: the first letters of their names, which are uuids.
 (import :std/io :std/string/misc "../text/patterns" :std/encoding/hex (only-in :std/crypto/random random-bytes)
-        (only-in "model" text) "../template/value" "settings" "helpers" "db" "web")
+        (only-in "model" text) "../template/value" "settings" "helpers" "db" "storage" "web")
 (export #t)
 
-(def (attachments-path) (setting "attachment.PATH" (string-append (data-path) "/attachments")))
 (def (attachments-on?) (setting-on? "attachment.ENABLED" #t))
 (def (uuid? s) (and (string? s) (rx-find "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" s) #t))
 (def (new-uuid)
   (let (b (random-bytes 16))
     (u8vector-set! b 6 (bitwise-ior 64 (bitwise-and 15 (u8vector-ref b 6)))) (u8vector-set! b 8 (bitwise-ior 128 (bitwise-and 63 (u8vector-ref b 8))))
     (let (s (hex-encode b)) (joined (map (lambda (p) (substring s (car p) (cdr p))) '((0 . 8) (8 . 12) (12 . 16) (16 . 20) (20 . 32))) "-"))))
-(def (file-path uuid) (unless (uuid? uuid) (error "not an attachment's name" uuid)) (string-append (attachments-path) "/" (substring uuid 0 1) "/" (substring uuid 1 2) "/" uuid))
-(def (drop-file! a) (when (string=? (text (hash-ref a 'external_url)) "") (let (p (file-path (hash-ref a 'uuid))) (when (file-exists? p) (delete-file p)))))
-(def (make-folders! path) (unless (file-exists? path) (make-folders! (path-directory* path)) (with-catch (lambda (e) (unless (file-exists? path) (raise e))) (lambda () (create-directory path)))))
-(def (path-directory* p) (let (i (string-rindex p #\/)) (if (and i (> i 0)) (substring p 0 i) "/")))
+(def (place-of-file uuid) (unless (uuid? uuid) (error "not an attachment's name" uuid)) (string-append (substring uuid 0 1) "/" (substring uuid 1 2) "/" uuid))
+(def (forget-file! uuid) (forget-kept! "attachments" (place-of-file uuid)))
+(def (drop-file! a) (when (string=? (text (hash-ref a 'external_url)) "") (forget-file! (hash-ref a 'uuid))))
 (def (largest-file) (* 1048576 (or (string->number (setting "attachment.MAX_SIZE" "2048")) 2048)))
 
 ;; Keeps what fill writes. fill: (lambda (take) …), take: (lambda (buffer start end) …). => (uuid . size), or #f: too large. Nothing stays of what fails.
 (def (keep-file! fill)
-  (let* ((uuid (new-uuid)) (path (file-path uuid)) (size 0) (most (largest-file)) (whole? #f))
-    (make-folders! (path-directory* path))
+  (let* ((uuid (new-uuid)) (path (aside-for "attachments" (place-of-file uuid))) (size 0) (most (largest-file)) (whole? #f))
     (unwind-protect
       (begin
         (using (writer (open-file-writer path) : Writer)
           (unwind-protect
             (let/cc stop (fill (lambda (b start end) (set! size (+ size (- end start))) (when (> size most) (stop #f)) (writer.write b start end))) (set! whole? #t))
             (writer.close)))
-        (and whole? (cons uuid size)))
-      (unless whole? (when (file-exists? path) (delete-file path))))))
-(def (first-bytes-of uuid most)
-  (let* ((path (file-path uuid)) (size (file-size path)))
-    (call-with-file-reader path (lambda ((r : Reader)) (let* ((b (make-u8vector most)) (n (r.read b 0 most (min size most)))) (subu8vector b 0 n))))))
+        (and whole? (begin (put-away! "attachments" (place-of-file uuid) path) (cons uuid size))))
+      (forget-aside! path))))
+;; after a change that failed: what was kept for it goes, unless a row has it all the same (the connection to the database was lost at its very end)
+(def (drop-kept! uuid)
+  (with-catch (lambda (e) (log-line "error: a file was left that may belong to nothing: attachments/" (place-of-file uuid) ": " (trouble-words e)))
+    (lambda () (unless (value "SELECT id FROM attachment WHERE uuid = ? LIMIT 1" uuid) (forget-now! "attachments" (place-of-file uuid))))))
+(def (first-bytes-of uuid most) (or (kept-part "attachments" (place-of-file uuid) 0 most) (error "an attachment is missing" uuid)))
 
 ;;; What they belong to. An upload waits, belonging to nothing, until a form of its uploader's names it.
 
@@ -46,7 +45,7 @@
 ;; rows and files; the files when the change is certain
 (def (drop-files! l)
   (for-each (lambda (a) (run! "DELETE FROM attachment WHERE id = ?" (hash-ref a 'id))) l)
-  (after-commit! (lambda () (for-each (lambda (a) (with-catch (lambda (_) (log-line "error: could not be removed: attachment " (text (hash-ref a 'uuid)))) (lambda () (drop-file! a)))) l))))
+  (for-each drop-file! l))
 ;; after a text was changed: files it no longer has go, new ones come
 (def (keep-only! user-id repo-id issue-id comment-id uuids)
   (drop-files! (filter (lambda (a) (not (member (hash-ref a 'uuid) uuids))) (files-with issue-id comment-id)))

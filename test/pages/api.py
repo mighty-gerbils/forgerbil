@@ -22,11 +22,15 @@ MEANT = [(r".", r"^(nothing|repos/drew)$", r"."),                    # an addres
   (r"visitor", r"^(orgs|users)/(hall|cellar)", r"."), (r"kim", r"^(orgs|users)/cellar|orgs/cellar/perm", r"."),
   (r".", r"^users/\w+/orgs/(robin|nothing)/", r"."), (r".", r"^teams/\d+/repos/drew/", r"^\."),   # no organisation at all: other words, or 200
   (r"robin|kim", r"^users/\w+/orgs/hall/perm", r"^(status 200 / 403|\.|Cache)"),                  # what somebody else may do there is for its members to know
-  (r"visitor", r"^orgs$", r"email"), (r"visitor", r"^users/nobody/orgs", r"."),                    # an e-mail address isn't for visitors
+  (r"visitor", r"^orgs$", r"email"), # an e-mail address isn't for visitors
   (r"robin-public|one-repo|notify", r"^orgs(\?|$)", r"."), (r"robin-public", r"^user/teams", r"."),  # Forgejo forgets to ask what the token is for
   (r"robin-public", r"^users/guild/repos", r"^X-Total"), (r"robin-public", r"^users/cellar", r"."),
   (r".", r"/permission$", r"^\.user\."),                      # Forgejo shows them as the repository's owner would see them, the port as who asks
-  (r"token", r"^users?/", r"required scope")]                # which of several scopes are named
+  (r"token", r"^users?/", r"required scope"),                # which of several scopes are named
+  # who hides that they belong to an organisation is told to its members only; feeds tell what is about a part one may read, and a token too; so labels
+  (r"visitor|robin|kim|token", r"^repos/(guild|hall|cellar)/\w+/(assignees|reviewers|collaborators)$", r"."), (r"robin", r"^repos/cellar/safe/(labels|milestones)", r"."),
+  (r"robin|kim", r"^(users/(drew|guild)|repos/guild/closed)/(activities/feeds|heatmap)", r"."), (r"token (read-user|user-and-repo|read-repo|read-issue|one-repo)", r"/(activities/feeds|heatmap)", r"."),
+  (r"robin|kim|token", r"/issues/\d+/(dependencies|blocks)$", r"^(\.|\[)")]      # an issue one can't read has neither title nor address
 
 def ask(base, path, who=None, method="GET", headers={}):
     r = urllib.request.Request(base + "/api/v1/" + path, method=method, headers={**({"Authorization": who} if who else {}), **headers})
@@ -109,7 +113,7 @@ def new_paths():             # people, what happened, git's own objects, statuse
     for u in ("drew", "robin", "kim", "guild", "nobody"): yield from (f"users/{u}/{q}" for q in ("followers", "following", "following/drew", "tokens", "tokens?limit=1&page=2", "activities/feeds", "activities/feeds?limit=3&page=2", "activities/feeds?only-performed-by=true", "activities/feeds?date=2026-12-23", "heatmap", "gpg_keys"))
     for r in ("drew/sample", "drew/talk", "drew/diffs", "drew/secret", "drew/empty", "guild/closed", "robin/talk"):
         yield from (f"repos/{r}/{q}" for q in ("assignees", "reviewers", "activities/feeds", "activities/feeds?limit=2&page=2", "git/refs", "git/refs/heads", "git/refs/heads/main", "git/refs/tags/v1.0", "git/refs/nothing", "git/trees/main", "git/trees/main?recursive=true", "git/trees/main?per_page=2&page=2", "git/trees/nothing", "git/tags/0123456789012345678901234567890123456789", "git/blobs/0123456789012345678901234567890123456789", "git/notes/main",
-                                              "commits/main/status", "commits/main/statuses", "statuses/main", "commits/nothing/status", "compare/main...main", "compare/main...feature", "compare/nothing...main", "editorconfig/README.md", "signing-key.gpg", "times", "times/drew", "issues/pinned", "pulls/pinned", "new_pin_allowed", "issue_templates", "issue_config", "issue_config/validate", "flags", "media/README.md", "archive/main.zip/x", "branches/main/x"))
+                                              "commits/main/status", "commits/main/statuses", "statuses/main", "commits/nothing/status", "compare/main...main", "compare/main...feature", "compare/HEAD...main", "compare/main...HEAD", "push_mirrors", "compare/nothing...main", "editorconfig/README.md", "signing-key.gpg", "times", "times/drew", "issues/pinned", "pulls/pinned", "new_pin_allowed", "issue_templates", "issue_config", "issue_config/validate", "flags", "media/README.md", "archive/main.zip/x", "branches/main/x"))
     for n in (1, 2, 3, 30, 31, 999): yield from (f"repos/drew/talk/issues/{n}/{q}" for q in ("timeline", "timeline?limit=3&page=2", "dependencies", "blocks", "times", "assets", "subscriptions", "reactions", "comments"))
     yield from (f"repos/drew/talk/pulls/{q}" for q in ("main/feature", "main/nothing", "30/merge", "33/merge", "30/reviews"))
     for r in ("drew/sample", "drew/shelf", "drew/talk", "guild/closed", "drew/secret", "drew/empty", "hall/table", "drew/nowhere"):

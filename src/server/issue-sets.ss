@@ -104,7 +104,7 @@
          (count (lambda (closed) (value (string-append "SELECT count(*) FROM milestone WHERE " condition) (id-of repo) closed keyword keyword))) (open (count 0)) (closed (count 1)) (total (if closed? closed open)) (size (or (string->number (setting "ui.ISSUE_PAGING_NUM" "20")) 20)) (at (max 1 (int-of rq "page")))
          (link (lambda (state) (string-append (milestones-link repo) "?state=" state "&q=" (query-escape keyword) "&sort=" (query-escape sort)))) (state (if closed? "closed" "open")))
     (put! rq 'Title (tr-text "repo.milestones") 'PageIsIssueList #t 'PageIsMilestones #t 'OpenCount open 'ClosedCount closed 'OpenLink (link "open") 'ClosedLink (link "closed") 'State state 'SortType sort 'Keyword keyword 'IsShowClosed closed?
-      'Milestones (map (cut shown-milestone rq repo <> directory) (rows (string-append "SELECT * FROM milestone WHERE " condition " ORDER BY " (milestone-orders sort) " LIMIT ? OFFSET ?") (id-of repo) (if closed? 1 0) keyword keyword size (* size (- at 1))))
+      'Milestones (map (cut shown-milestone rq repo <> directory) (rows (string-append "SELECT * FROM milestone WHERE " condition " ORDER BY " (milestone-orders sort) ", id LIMIT ? OFFSET ?") (id-of repo) (if closed? 1 0) keyword keyword size (* size (- at 1))))
       'Page (pagination total size at 5 (string-append "state=" state "&q=" (query-escape keyword))))
     (page rq 200 "repo/issue/milestones")))
 (def (milestone-form! rq edit? title content deadline)

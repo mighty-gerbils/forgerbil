@@ -2,7 +2,7 @@
 ;;; administrators change them (models/git/protected_branch.go, routers/web/repo/setting/protected_branch.go, protected_tag.go,
 ;;; default_branch.go). What the rules do is in protection.ss.
 (import (only-in "events" tell!) :std/string/misc "../text/patterns"
-        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "protection" "web" "page" "repo" "issues" "issue-view" "issue-write" "issue-forms" "pulls" "pushes" "merges")
+        "../template/value" "settings" "locale" "helpers" "db" "git" "model" "protection" "web" "page" "repo" "issues" "issue-view" "issue-write" "issue-forms" "pulls" "pushes" "holding" "merges")
 (export begin-at! rules-page rules-form settings-link rule-readers rule-teams save-rule! drop-rule! look-again-for! save-tag-rule! drop-tag-rule! tag-rule readable? longest-name)
 
 (def longest-name 255)                      ; of a rule: what PostgreSQL's column holds
@@ -136,7 +136,7 @@
 
 ;; pages, archives and pull requests begin at another branch => #f: there is no such one. An empty repository's first may have any name
 (def (begin-at! repo branch u)
-  (with-lock merging
+  (holding [(repo-path repo)]
     (lambda ()
       (let ((directory (repo-path repo)) (none? (on? (hash-ref repo 'is_empty))))
         (and (ref-name? branch) (or none? (branch-commit directory branch))

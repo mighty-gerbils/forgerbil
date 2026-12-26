@@ -1,16 +1,17 @@
 ;;; lfs.ss: large files kept beside git (Git LFS): where they lie, which repository has which, who may ask for one, locks, the short-lived
 ;;; tokens for it (models/git/lfs*.go, modules/lfs, services/auth/method/lfs_token.go). A SECURITY BOUNDARY: all repositories share one store,
 ;;; named by what the files hold. So knowing a file's name is never enough: who can't read a repository that has it sends it again.
-(import :std/io :std/string/misc "../text/patterns" :std/encoding/hex (only-in :std/crypto/random random-bytes) :std/crypto/digest
-        "../template/value" "settings" "helpers" "db" "git" "model" (only-in "webauthn" url-bytes) (only-in "files" make-folders! path-directory*) "web" "jwt")
+(import (only-in "../text/lists" append-all) :std/io :std/string/misc "../text/patterns" :std/encoding/hex (only-in :std/crypto/random random-bytes) :std/crypto/digest
+        "../template/value" "settings" "helpers" "db" "git" "model" (only-in "webauthn" url-bytes) "storage" "web" "jwt")
 (export #t)
 
 (def (lfs-on?) (setting-on? "server.LFS_START_SERVER" #f))
-(def (lfs-folder) (let (s (setting "lfs.PATH" (setting "server.LFS_CONTENT_PATH" "lfs"))) (if (string-prefix? "/" s) s (string-append (data-path) "/" s))))
 (def (largest-lfs) (or (string->number (setting "server.LFS_MAX_FILE_SIZE" "0")) 0)) ; 0: any
 (def (oid? s) (and (string? s) (= (string-length s) 64) (object-id? s)))
-(def (lfs-path oid) (unless (oid? oid) (error "not the name of an LFS file" oid)) (string-append (lfs-folder) "/" (substring oid 0 2) "/" (substring oid 2 4) "/" (substring oid 4 64)))
-(def (lfs-there? oid size) (let (p (lfs-path oid)) (and (file-exists? p) (= (file-size p) size))))
+(def (lfs-place oid) (unless (oid? oid) (error "not the name of an LFS file" oid)) (string-append (substring oid 0 2) "/" (substring oid 2 4) "/" (substring oid 4 64))) ; in the storage's area "lfs"
+(def (lfs-there? oid size) (eqv? size (kept-size "lfs" (lfs-place oid))))
+(def (row-is-enough? oid size) (or (away? "lfs") (lfs-there? oid size))) ; for one a repository has: S3 isn't asked first, but when it is read
+(def (first-of-lfs oid n) (or (kept-part "lfs" (lfs-place oid) 0 n) (error "a file is missing in LFS" oid)))
 
 ;;; Pointers: the little text git keeps in the place of such a file
 
@@ -20,7 +21,7 @@
        (let (m (rx-find "^version https://git-lfs\\.github\\.com/spec/v1[^\n]*\n(?:oid sha256:)?([0-9a-f]{64})\n(?:size )?([0-9]{1,18})(?:\n|$)" (text-of bytes))) (and m (cons (cadr m) (string->number (caddr m)))))))
 ;; what a file of a repository points to, when that is here and the repository has it: => (oid . size), or #f
 (def (pointed-to repo-id bytes)
-  (let (p (and (lfs-on?) (pointer-of bytes))) (and p (let (r (lfs-row repo-id (car p))) (and r (lfs-there? (car p) (hash-ref r 'size)) (cons (car p) (hash-ref r 'size)))))))
+  (let (p (and (lfs-on?) (pointer-of bytes))) (and p (let (r (lfs-row repo-id (car p))) (and r (row-is-enough? (car p) (hash-ref r 'size)) (cons (car p) (hash-ref r 'size)))))))
 
 ;; every pointer that lies anywhere in the repository: ((sha oid . size) …)
 (def (pointers-in directory)
@@ -28,7 +29,7 @@
     (run-git directory ["cat-file" "--batch-all-objects" "--batch-check=%(objectname) %(objecttype) %(objectsize)"] #f
       (lambda (out) (each-line-of out (lambda (line) (let (w (string-split line #\space)) (when (and (= (length w) 3) (string=? (cadr w) "blob") (let (n (string->number (caddr w))) (and n (< 60 n 1024)))) (set! ids (cons (car w) ids)))))))
       seconds: 600)
-    (filter-map (lambda (id) (let (p (pointer-of (or (git-bytes directory "cat-file" "blob" id) (u8vector)))) (and p (cons id p)))) (likely directory (reverse ids)))))
+    (filter-map (lambda (id) (let (p (pointer-of (or (git-bytes directory "cat-file" "blob" id) (u8vector)))) (and p (cons id p)))) (append-all (map (cut likely directory <>) (in-lots (reverse ids) 20000))))))
 ;; of many small files those that begin like a pointer: git reads all in one go
 (def (likely directory ids)
   (if (null? ids) []
@@ -43,21 +44,6 @@
   (let (rest "")
     (drain out (lambda (b n) (let loop ((s (string-append rest (text-of (subu8vector b 0 n))))) (let (i (string-index s #\newline)) (if i (begin (use (substring s 0 i)) (loop (substring s (+ i 1) (string-length s)))) (set! rest s))))))))
 
-;;; A file as an answer, or a part of it; not in memory
-
-(def (file-answer rq status path from count headers)
-  (let (send (lambda (take)
-               (call-with-file-reader path
-                 (lambda ((r : Reader))
-                   (let (b (make-u8vector 65536))
-                     (let skip ((left from)) (when (> left 0) (let (n (r.read b 0 (min left 65536) 0)) (if (zero? n) (error "a file ended early" path) (skip (- left n))))))
-                     (let loop ((left count)) (when (> left 0) (let (n (r.read b 0 (min left 65536) 0)) (if (zero? n) (error "a file ended early" path) (begin (take b n) (loop (- left n)))))))))))) 
-    (if (or (equal? (rq-method rq) "HEAD") (<= count 65536))
-      (make-answer status headers (let (parts []) (unless (equal? (rq-method rq) "HEAD") (send (lambda (b n) (set! parts (cons (subu8vector b 0 n) parts))))) (u8vector-concatenate (reverse parts))))
-      (make-answer status headers (lambda (req res) (stream! rq res headers send status))))))
-
-(def (first-of-file path n) (call-with-file-reader path (lambda ((r : Reader)) (let (b (make-u8vector n)) (let (got (if (zero? n) 0 (r.read b 0 n n))) (subu8vector b 0 got))))))
-
 ;;; Which repository has which
 
 (def (lfs-row repo-id oid) (row "SELECT * FROM lfs_meta_object WHERE repository_id = ? AND oid = ?" repo-id oid))
@@ -69,7 +55,11 @@
   (with-lock store
     (lambda ()
       (run! "DELETE FROM lfs_meta_object WHERE repository_id = ? AND oid = ?" repo-id oid)
-      (and (not (value "SELECT id FROM lfs_meta_object WHERE oid = ? LIMIT 1" oid)) (let (p (lfs-path oid)) (when (file-exists? p) (delete-file p)) #t)))))
+      (gone-with-the-last! oid))))
+(def (gone-with-the-last! oid)              ; call with the store held
+  (and (not (value "SELECT id FROM lfs_meta_object WHERE oid = ? LIMIT 1" oid)) (not (held? "lfs" (lfs-place oid)))
+       (begin (with-catch (lambda (e) (log-line "error: could not be removed: lfs/" oid ": " (trouble-words e))) (lambda () (forget-now! "lfs" (lfs-place oid)))) #t)))
+(def (drop-orphans! oids) (for-each (lambda (oid) (when (oid? oid) (with-lock store (lambda () (gone-with-the-last! oid))))) oids)) ; after their rows went, outside of any transaction, like all that holds the store
 (def (copy-lfs! from to)                    ; a fork has what it was made from has; in the caller's transaction
   (let (at (current-seconds)) (run! "INSERT INTO lfs_meta_object (oid, size, repository_id, created_unix, updated_unix) SELECT oid, size, ?, ?, ? FROM lfs_meta_object WHERE repository_id = ?" to at at from)
     (run! "UPDATE repository SET lfs_size = ?, size = coalesce(git_size, 0) + ? WHERE id = ?" (lfs-size to) (lfs-size to) to)))
@@ -85,20 +75,26 @@
     (and (let/cc stop (fill (lambda (b n) (set! got (+ got n)) (when (> got size) (stop #f)) (when (> n 0) (digest-update! digest b 0 n) (write b n)))) #t) (= got size) (hex-encode (digest-final! digest)))))
 ;; => #f, or why not: size, hash. sent?: it has to be sent even if it is here, as a proof that who asks has it
 (def (take-lfs! repo-id oid size fill sent?)
-  (def (mine) (with-lock store (lambda () (and (lfs-there? oid size) (begin (claim! repo-id oid size) #t)))))
+  (def away (away? "lfs"))
+  (def (claimed!) (with-lock store (lambda () (claim! repo-id oid size))))
+  ;; S3 is asked without the store, which all others wait for; the file is held meanwhile
+  (def (mine) (if away (with-held store "lfs" (lfs-place oid) (lambda () (and (lfs-there? oid size) (begin (claimed!) #t)))) (with-lock store (lambda () (young-again! "lfs" (lfs-place oid)) (and (lfs-there? oid size) (begin (claim! repo-id oid size) #t))))))
   (cond
    ((and (not sent?) (mine)) #f)
    (else
-    (let* ((folder (string-append (lfs-folder) "/tmp")) (aside (string-append folder "/" (hex-encode (random-bytes 16)))))
-      (make-folders! folder)
+    (let ((aside (aside-in "lfs")) (kept? #f))
       (unwind-protect
         (let (name (using (writer (open-file-writer aside) : Writer) (unwind-protect (digest-fill size fill (lambda (b n) (writer.write b 0 n))) (writer.close))))
           (cond
            ((not name) 'size) ((not (string=? name oid)) 'hash)
+           (away
+            (unwind-protect
+              (with-held store "lfs" (lfs-place oid) (lambda () (unless (lfs-there? oid size) (put-away! "lfs" (lfs-place oid) aside oid)) (claimed!) (set! kept? #t)))
+              (unless kept? (drop-orphans! [oid])))
+            #f)
            (else
-            (make-folders! (path-directory* (lfs-path oid)))
-            (with-lock store (lambda () (unless (lfs-there? oid size) (rename-file aside (lfs-path oid))) (claim! repo-id oid size))) #f)))
-        (when (file-exists? aside) (delete-file aside)))))))
+            (with-lock store (lambda () (young-again! "lfs" (lfs-place oid)) (unless (lfs-there? oid size) (put-away! "lfs" (lfs-place oid) aside)) (claim! repo-id oid size))) #f)))
+        (forget-aside! aside))))))
 ;; bytes, or a file of git's, kept there instead: => the pointer's text
 (def (into-lfs! repo-id directory bytes)    ; bytes: or a git object's id
   (let* ((size (if (string? bytes) (string->number (string-trim (or (git-text directory "cat-file" "-s" bytes) "0"))) (u8vector-length bytes)))
@@ -131,7 +127,7 @@
 (def our-key #f)
 (def (token-key)
   (or our-key
-      (let (b (with-catch (lambda (_) #f) (lambda () (url-bytes (setting "server.LFS_JWT_SECRET" "")))))
+      (let (b (with-catch (lambda (_) #f) (lambda () (url-bytes (secret-setting "server.LFS_JWT_SECRET")))))
         (set! our-key (make-key "HS256" (if (and b (= (u8vector-length b) 32)) b (random-bytes 32)))) our-key))) ; none in app.ini: one until the next start
 (def (lfs-token repo-id user-id operation seconds)
   (let (at (current-seconds)) (sign-token (token-key) (go-map 'RepoID repo-id 'Op operation 'UserID user-id 'exp (+ at seconds) 'nbf at))))

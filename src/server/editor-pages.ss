@@ -14,6 +14,7 @@
 ;; the branch the address begins with, and the path after it. use: (lambda (branch commit names) …); commit #f: there is nothing in the repository yet
 (def (on-branch rq repo o mode directory rest use)
   (cond
+   ((andmap (cut string=? <> "") rest) (not-found rq))  ; no branch named
    ((not (rq-user rq)) (sign-in-first rq)) ((not (editable? (rq-user rq) repo mode #f)) (not-found rq))
    (else
     (let* ((refs (all-refs directory)) (default (field o 'DefaultBranch [])) (home (ref-commit refs (string-append "refs/heads/" default))) (rest (filter (lambda (n) (not (string=? n ""))) rest)))
@@ -133,7 +134,7 @@
            (else
             (let* ((root (commit-tree (read-commit directory id))) (path (joined names "/")) (new (string-trim (or (git-fed directory ["hash-object" "-w" "--stdin"] (string->utf8 (text-subst (form-value form "content") "\r" "")) []) "")))
                    (tree (with-index directory (lambda (git) (and (git ["read-tree" root] "") (git ["update-index" "-z" "--index-info"] (string-append (entry-mode e) " " new "\t" path "\x0;")) (string-trim (or (git ["write-tree"] "") ""))))))
-                   (files (if tree (read-diff directory [root tree "--"] (most-lines)) [])))
+                   (files (if tree (read-diff directory [root tree "--"] (most-lines) repo-id: (hash-ref repo 'id)) [])))
               (if (null? files) (plain 200 (tr-text "repo.editor.no_changes_to_show"))
                 (let* ((lines (lambda (blob) (delay (blob-lines directory (make-entry "100644" "blob" blob 0 (entry-name e)))))) (f (file-object (car files) #f #f (lines (entry-id e)) (lines new) (make-budget 2) #f)))
                   (put! rq 'File f) (html-answer (fragment rq "repo/editor/diff_preview" (rq-data rq)))))))))))))

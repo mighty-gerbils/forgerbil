@@ -49,14 +49,14 @@
         (let* ((offset (number at 4)) (end (let find ((k (+ at 8))) (cond ((>= k size) (wrong)) ((zero? (u8vector-ref b k)) k) (else (find (+ k 1)))))) (name (name-text (subu8vector b (+ at 8) end))))
           (if (string=? name "#Pdb") (string-concatenate (cons* (hex offset 4) (hex (+ offset 4) 2) (hex (+ offset 6) 2) (map (lambda (k) (hex (+ offset 8 k) 1)) (iota 8))))
             (loop (+ i 1) (+ at 8 (* 4 (quotient (+ 4 (- end at 8)) 4))))))))))
-(def (read-symbols path)                    ; => (name id . bytes) …
+(def (read-symbols path)                    ; => (name id . where it is in there) …; one after the other, for they may be large
   (from-archive
    (lambda ()
      (let loop ((l (zip-entries path)) (left 268435456) (out []))
        (if (null? l) (if (null? out) (loses! 400 "package does not contain PDB files") (reverse out))
          (let* ((name (zipped-name (car l))) (file (let (i (string-rindex name #\/)) (if i (substring name (+ i 1) (string-length name)) name))) (kind (let (i (string-rindex file #\.)) (if i (string-downcase (substring file i (string-length file))) ""))))
            (cond ((or (string-suffix? "/" name) (member kind '(".nuspec" ".xml" ".psmdcp" ".rels" ".p7s"))) (loop (cdr l) left out))
-                 ((and (string=? kind ".pdb") (plain-name? file)) (let (b (zip-file path (car l) (min left 134217728))) (loop (cdr l) (- left (u8vector-length b)) (cons (cons* file (debug-id b) b) out))))
+                 ((and (string=? kind ".pdb") (plain-name? file)) (let (b (zip-file path (car l) (min left 134217728))) (loop (cdr l) (- left (u8vector-length b)) (cons (cons* file (debug-id b) (car l)) out))))
                  (else (loses! 400 "package contains invalid files")))))))))
 
 ;; a file beside those of a version that is there already
@@ -81,8 +81,13 @@
       (with ([name version symbols? _ _] (read-nuspec path))
         (unless symbols? (loses! 400 "unexpected package type"))
         (let ((l (read-symbols path)) (v (or (version-named (place-owner at) "nuget" name version) (gone!))))
-          (add! at v t (string-downcase (string-append name "." version ".snupkg")) "" [])
-          (for-each (lambda (x) (with-taken (lambda (take) (take (cddr x) (u8vector-length (cddr x)))) #f (lambda (t) (add! at v t (string-downcase (car x)) (cadr x) [(cons "nuget.symbol.id" (cadr x))])))) l)
+          ;; each is written aside before the first is kept: that moves the package itself away from path, or sends it to S3
+          (let unpack ((left l) (ready []))
+            (if (pair? left)
+              (with-taken (lambda (take) (let (b (zip-file path (cddr (car left)) 134217728)) (take b (u8vector-length b)))) #f (lambda (t) (unpack (cdr left) (cons (cons (car left) t) ready))))
+              (begin
+                (add! at v t (string-downcase (string-append name "." version ".snupkg")) "" [])
+                (for-each (lambda (p) (with ([file id . _] (car p)) (add! at v (cdr p) (string-downcase file) id [(cons "nuget.symbol.id" id)]))) (reverse ready)))))
           (bare 201))))))
 
 ;;; Finding

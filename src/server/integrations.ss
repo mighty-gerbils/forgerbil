@@ -75,7 +75,7 @@
       (let (v (with-catch (lambda (e) (if (string? e) e (string-append "no answer from " url)))
                 (lambda ()
                   (let (p (parts-of url)) (unless (and p (string-prefix? "https://" url)) (raise (string-append "this address can't be asked: " url))) (when (blocked? (car p)) (raise (string-append "this server isn't asked: " (car p)))))
-                  (let-values (((status bytes) (fetch-outside url (hosts-for-issuers) seconds: (max 1 (min 60 (quotient (milliseconds-setting "authorized_integration.REQUEST_TIMEOUT" "10s") 1000))) redirects?: #f verify?: #t)))
+                  (let-values (((status bytes) (fetch-outside url (hosts-for-issuers) seconds: (max 1 (min 60 (quotient (milliseconds-setting "authorized_integration.REQUEST_TIMEOUT" "10s") 1000))) redirects?: #f verify?: #t who: 'usual)))
                     (unless (= status 200) (raise (string-append url " answers " (number->string status))))
                     (when (> (u8vector-length bytes) largest) (raise (string-append url " says more than " (number->string largest) " bytes")))
                     (let (t (with-catch (lambda (_) #f) (lambda () (string->json (utf8->string bytes) (JSONReadOptions object-as-hash: #t))))) (if (hash-table? t) t (raise (string-append url " doesn't answer with a JSON object"))))))))

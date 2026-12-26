@@ -1,7 +1,7 @@
 ;;; cards.ss: the picture other sites show with a link to a repository, an issue, a pull request or a release (routers/web/repo/card.go).
 ;;; Who sees one is decided before, as for the page itself. It is drawn anew when anything on it is another: what is kept is found by all it shows.
 ;;; Pictures of people and repositories are drawn when they are PNG; in the place of others nothing is.
-(import "../text/lists" "../text/patterns" "../template/value" "../draw/font" "../draw/canvas" "settings" "locale" "helpers" "db" "model" "web" "repo" "issues"
+(import "../text/lists" "../text/patterns" "../template/value" "../draw/font" "../draw/canvas" "settings" "locale" "helpers" "db" "model" (only-in "storage" kept-again kept-in-blocks) "web" "repo" "issues"
         (only-in "language" language-stats) (only-in "issue-view" define-one-issue-page!) (only-in "issue-write" id-of) (only-in "releases" release-of-tag) (only-in "release-pages" set-release-card!))
 (export card-of-repo card-of-issue card-of-release)
 
@@ -18,11 +18,11 @@
     (let* ((s (if (> (string-length s) 2000) (substring s 0 2000) s)) (lines (wrapped-lines (force go-font) size s (- x1 x0) 20)) (high (* size (length lines))) (room (- y1 y0)))
       (let loop ((l lines) (y (+ y0 size (case at ((top) 0) ((middle) (quotient (- room high) 2)) (else (- room high))))))
         (when (pair? l) (draw-line! c (force go-font) size (car l) x0 y grey box) (loop (cdr l) (+ y size)))))))
-(def (picture-in! c box margin file) (let (p (and file (read-png (read-file-bytes file)))) (when p (apply draw-picture-in! c (append (within box margin) [p])))))
+(def (picture-in! c box margin file) (let (p (and file (read-png (kept-again (car file) (cdr file))))) (when p (apply draw-picture-in! c (append (within box margin) [p])))))
 
-;;; Which picture: a file of ours, or #f
+;;; Which picture: a file of ours, (area . name), or #f
 
-(def (file-of folder name) (let (path (string-append (data-path) "/" folder "/" name)) (and (rx-find "^[0-9a-f-]+$" name) (file-exists? path) (< (file-size path) 4194304) path)))
+(def (file-of area name) (let (kept (and (rx-find "^[0-9a-f-]+$" name) (kept-in-blocks area name))) (and kept (< (car kept) 4194304) (cons area name))))
 (def (person-file u) (let (m (and u (rx-find "^/avatars/([0-9a-f-]+)$" (kept-picture u 256)))) (and m (file-of "avatars" (cadr m)))))
 (def (repo-file repo) (or (file-of "repo-avatars" (text (hash-ref repo 'avatar))) (person-file (user-by-id (hash-ref repo 'owner_id)))))
 

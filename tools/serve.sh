@@ -15,12 +15,12 @@ podman unshare chown -R 0:0 "$scratch/copy"
 [ -z "$FORGERBIL_CA" ] || podman unshare cp "$FORGERBIL_CA" "$scratch/copy/ca.pem"
 case "$1" in
   image)
-    exec podman run -d --log-driver k8s-file --name forgerbil-dev ${FORGERBIL_PG:+--network forgerbil-net} --userns keep-id:uid=1000,gid=1000 --read-only --tmpfs /tmp --cap-drop all --security-opt no-new-privileges --security-opt label=disable -e FORGERBIL_PWNED ${FORGERBIL_CA:+-e SSL_CERT_FILE=/var/lib/gitea/ca.pem} \
+    exec podman run -d --stop-timeout 60 --log-driver k8s-file --name forgerbil-dev ${FORGERBIL_PG:+--network forgerbil-net} ${FORGERBIL_LISTEN:+-e FORGERBIL_LISTEN} --userns keep-id:uid=1000,gid=1000 --read-only --tmpfs /tmp --cap-drop all --security-opt no-new-privileges --security-opt label=disable -e FORGERBIL_PWNED ${FORGERBIL_CA:+-e SSL_CERT_FILE=/var/lib/gitea/ca.pem} \
       -p 127.0.0.1:3018:3000 -p 127.0.0.1:3028:2222 -v "$scratch/copy:/var/lib/gitea" localhost/forgerbil:latest ;;
   modules) set -- sh -c "export PATH=/opt/gerbil/bin:\$PATH GERBIL_PATH=$PWD/.gerbil; exec gxi -e '(import :forgerbil/src/server/main)' -e '(main)'" ;;
   profile) FORGERBIL_MISSING= ; set -- sh -c "export PATH=/opt/gerbil/bin:\$PATH GERBIL_PATH=$PWD/.gerbil; exec gxprof --eager -o /var/lib/gitea/profile.out $PWD/tools/profile.ss $FORGERBIL_PROFILE" ;;
   *) set -- /app/forgerbil ;;
 esac
-exec podman run -d --log-driver k8s-file --name forgerbil-dev --network host --security-opt label=disable -v "$PWD/.gerbil/bin:/app:ro" -v "$PWD:$PWD:ro" -v "$scratch/embedded:/assets:ro" -v "$PWD/data:/assets/data:ro" \
+exec podman run -d --stop-timeout 60 --log-driver k8s-file --name forgerbil-dev --network host --security-opt label=disable -v "$PWD/.gerbil/bin:/app:ro" -v "$PWD:$PWD:ro" -v "$scratch/embedded:/assets:ro" -v "$PWD/data:/assets/data:ro" \
   -v "$scratch/copy:/var/lib/gitea" -e FORGERBIL_CONFIG=/var/lib/gitea/custom/conf/app.ini -e FORGERBIL_ASSETS=/assets -e FORGERBIL_HOOKS="$PWD/tools/hooks" -e FORGERBIL_PWNED -e FORGERBIL_MISSING="${FORGERBIL_MISSING-1}" \
-  ${FORGERBIL_CA:+-e SSL_CERT_FILE=/var/lib/gitea/ca.pem} -e LANG=C.UTF-8 -e FORGERBIL_GIT_HOME=/tmp ${GERBIL_TREE:+-v "$GERBIL_TREE:/opt/gerbil:ro"} "${GERBIL_IMAGE:-localhost/forgerbil-gerbil}" "$@"
+  ${FORGERBIL_LISTEN:+-e FORGERBIL_LISTEN} ${FORGERBIL_CA:+-e SSL_CERT_FILE=/var/lib/gitea/ca.pem} -e LANG=C.UTF-8 -e FORGERBIL_GIT_HOME=/tmp ${GERBIL_TREE:+-v "$GERBIL_TREE:/opt/gerbil:ro"} "${GERBIL_IMAGE:-localhost/forgerbil-gerbil}" "$@"

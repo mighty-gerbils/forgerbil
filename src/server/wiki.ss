@@ -2,7 +2,7 @@
 ;;; one Markdown file at its top. Commits are made of git's objects there, as in code-write.ss; rules for branches don't hold in wikis.
 ;;; Who may is asked by the callers. Git access to it is in repo.ss and ssh.ss, `as-wiki` in model.ss.
 (import :std/net/http/server :std/string/misc "../text/patterns"
-        "../template/value" "settings" "locale" "helpers" "db" "events" "git" "model" "web" "page" "repo" "markup" "odd" "issues" (only-in "issue-view" unit-config) (only-in "pulls" text-of-config) (only-in "merges" merging git-fed identity new-commit!) "will-sign" (only-in "signatures" trust-model)
+        "../template/value" "settings" "locale" "helpers" "db" "events" "git" "model" "web" "page" "repo" "markup" "odd" "issues" (only-in "issue-view" unit-config) (only-in "pulls" text-of-config) "holding" (only-in "merges" git-fed identity new-commit!) "will-sign" (only-in "signatures" trust-model)
         (only-in "code-write" with-index) (only-in "code-pages" grep) (only-in "commits" listed commit-page raw-diff number-of) (only-in "issue-forms" define-form! go-to longer?))
 (export #t)
 
@@ -47,7 +47,7 @@
 (def (page-here directory id web) (find-file directory id (file-of web)))
 (def (page-files directory id) (filter-map (lambda (e) (and (equal? (entry-mode e) "100644") (let (web (web-of (entry-name e))) (and web (cons web e))))) (list-tree directory id)))
 (def (changes-of directory id name)         ; how many commits changed it
-  (remembered [directory 'count id name] (lambda () (or (string->number (string-trim (or (git-text directory "--literal-pathspecs" "rev-list" "--count" id "--" name) "0"))) 0))))
+  (or (remembered [directory 'count id name] (lambda () (let (s (git-text directory "--literal-pathspecs" "rev-list" "--count" id "--" name)) (and s (string->number (string-trim s)))))) 0))
 (def (history-of directory id name size at)
   (filter object-id? (string-split (or (git-text directory "--literal-pathspecs" "rev-list" (string-append "--max-count=" (number->string size)) (string-append "--skip=" (number->string (* size (- at 1)))) id "--" name) "") #\newline)))
 
@@ -56,9 +56,11 @@
 ;; what: created, edited or deleted. old: the page it was; new: what it is to be called. An edited page may be a new one, but never takes another's place (it does in Forgejo)
 (def (change-wiki! u repo what old new bytes message)
   (if (and new (reserved? new)) 'reserved
-    (with-lock merging
+    (holding [(repo-path (as-wiki repo))]
       (lambda ()
         (let/cc return
+          ;; renamed or given away since it was looked up: nothing is made where it was
+          (let (now-is (repo-by-id (hash-ref repo 'id))) (unless (and now-is (string=? (repo-path now-is) (repo-path repo))) (return 'moved)))
           (let* ((w (as-wiki repo)) (directory (begin (init-wiki! w) (repo-path w))) (branch (wiki-branch w)) (head (branch-commit directory branch)) (tree (and head (commit-tree (read-commit directory head))))
                  (here? (lambda (name) (and head (file-here directory head name) #t))) (place (lambda (web) (let (as-is (string-append web ".md")) (if (here? as-is) as-is (file-of web)))))
                  (from (and old (place old))) (to (and new (place new))) (nothing (make-string (if (equal? (hash-ref repo 'object_format_name) "sha256") 64 40) #\0)) (drop (lambda (name) (string-append "0 " nothing "\t" name "\x0;"))))
@@ -111,10 +113,11 @@
                   (cond ((equal? action "_edit") (put! rq 'PageIsWikiEdit #t 'content (text-of (blob directory e)) 'sidebarPresent #f 'footerPresent #f) (page rq 200 "repo/wiki/new"))
                         ((equal? action "_revision") (revisions rq repo directory id e)) (else (view-page rq repo directory id web e)))))))))))))
 
+(def (page-text directory e) (if (>= (blob-length directory e) shown-below) (string-append (text-of (blob-start directory e 8000)) "\n[…]\n") (text-of (blob directory e)))) ; a page that is far too large: how it begins
 (def (view-page rq repo directory id web e)
   (let* ((names (reference-names repo (rq-user rq) (repo-path repo))) (names (make-names (names-site names) (names-base names) (names-user? names) (lambda (_) #f) #f (names-preview names)))
          (part (lambda (name) (and (not (string=? web name)) (page-here directory id name)))) (side (part "_Sidebar")) (foot (part "_Footer")) 
-         (rendered (lambda (e contents) (let* ((s (text-of (blob directory e))) (small? (< (string-length s) 1048576))) (or (and small? (markdown->html s (make-links (go-text (hash-ref (rq-data rq) 'RepoLink)) 'wiki "" #f) names contents)) (html-text s)))))
+         (rendered (lambda (e contents) (let* ((s (page-text directory e)) (small? (< (string-length s) 1048576))) (or (and small? (markdown->html s (make-links (go-text (hash-ref (rq-data rq) 'RepoLink)) 'wiki "" #f) names contents)) (html-text s)))))
          (contents (box "")) (shown! (lambda (e contents text status) (let-values (((s found) (mark-odd-html (go-text (rendered e contents)) "wiki"))) (put! rq text (html s) status (escape-status found))))))
     (shown! e contents 'content 'EscapeStatus)
     (put! rq 'Pages (filter-map (lambda (p) (and (not (member (car p) '("_Sidebar" "_Footer"))) (page-object p 0))) (page-files directory id)) 'sidebarPresent (and side #t) 'footerPresent (and foot #t)
@@ -129,11 +132,11 @@
     (page rq 200 "repo/wiki/pages")))
 (def (revisions rq repo directory id e)
   (let* ((name (entry-name e)) (count (changes-of directory id name)) (at (max 1 (number-of rq "page"))) (size 50))
-    (put! rq 'Username (hash-ref repo 'owner_name) 'Reponame (hash-ref repo 'name) 'content (text-of (blob directory e)) 'sidebarPresent #f 'footerPresent #f 'CommitCount count
+    (put! rq 'Username (hash-ref repo 'owner_name) 'Reponame (hash-ref repo 'name) 'content (page-text directory e) 'sidebarPresent #f 'footerPresent #f 'CommitCount count
       'Commits (listed directory (hash-ref repo 'id) (history-of directory id name size at)) 'Page (pagination count size at 5 "action=_revision"))
     (page rq 200 "repo/wiki/revision")))
 (def (raw-page rq directory id web)
-  (let* ((name (file-of web)) (e (and id (or (find-file directory id name) (find-file directory id (without-end name ".md")))))) (if e (raw-file directory e) (not-found rq))))
+  (let* ((name (file-of web)) (e (and id (or (find-file directory id name) (find-file directory id (without-end name ".md")))))) (if e (raw-file rq directory e) (not-found rq))))
 (def (search-wiki rq directory id)          ; ten pages, three lines of each
   (let* ((words (string-trim (query rq "q"))) (found (or (and id (not (string=? words "")) (not (longer? words 1000)) (grep directory id words "union" "")) [])))
     (put! rq 'Results

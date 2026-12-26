@@ -1,14 +1,10 @@
 ;;; action-logs.ss: what jobs wrote (modules/actions/log.go). While a job runs its log lies in the database, in the tables Forgejo keeps such
-;;; files in; when it is over it becomes a file, <data>/actions_log/<owner>/<repository>/<xx>/<task>.log.zst.
-(import (only-in "issue-write" id-of) :std/io :std/string/misc (only-in "helpers" rfc3339 make-moment) "settings" "db" (only-in "issue-write" insert!) "model" "zstd")
+;;; files in; when it is over it becomes a file of the storage's area "actions_log": <owner>/<repository>/<xx>/<task>.log.zst.
+(import (only-in "issue-write" id-of) :std/io :std/string/misc (only-in "helpers" rfc3339 make-moment) "settings" "db" "storage" (only-in "issue-write" insert!) "model" "zstd")
 (export #t)
 
-(def (folder-of key default) (let (s (setting (string-append "storage." default ".PATH") (setting (string-append default ".PATH") default))) (if (string-prefix? "/" s) s (string-append (data-path) "/" s))))
-(def (logs-folder) (folder-of "" "actions_log"))
-(def (artifacts-folder) (folder-of "" "actions_artifacts"))
-(def (safe-name name) (when (or (string=? name "") (string-prefix? "/" name) (string-index name #\nul) (member ".." (string-split name #\/))) (error "not a file's name" name)) name)
-(def (log-path name) (string-append (logs-folder) "/" (safe-name name)))
-(def (make-folders-for! path) (let loop ((l (cdr (string-split path #\/))) (at "")) (when (and (pair? l) (pair? (cdr l))) (let (at (string-append at "/" (car l))) (unless (file-exists? at) (with-catch (lambda (e) (unless (file-exists? at) (raise e))) (lambda () (create-directory at)))) (loop (cdr l) at)))))
+;; pieces of an artifact are kept here until it is whole: beside the whole ones, or in a folder of ours when those are in S3
+(def (pieces-folder) (if (away? "actions_artifacts") (string-append (data-path) "/tmp/actions_artifacts") (store-folder (store-of "actions_artifacts"))))
 
 ;;; Files in the database: blocks of 32 KB
 
@@ -58,23 +54,24 @@
 (def (store-log! name)                      ; => is it there now?
   (let (m (stored name))
     (and m
-         (let* ((path (log-path name)) (aside (string-append path ".new")) (size (hash-ref m 'file_size)) (at 0))
-           (make-folders-for! path)
-           (call-with-output-file aside
-             (lambda (port)
-               (let ((read (lambda () (and (< at size) (let (b (stored-slice m at (+ at 131072))) (set! at (+ at (u8vector-length b))) b)))) (write (lambda (b) (write-subu8vector b 0 (u8vector-length b) port))))
-                 (if (string-suffix? ".zst" name) (seekable-zstd read write) (let loop () (let (b (read)) (when b (write b) (loop))))))))
-           (rename-file aside path) #t))))
+         (let ((aside (aside-for "actions_log" name)) (size (hash-ref m 'file_size)) (at 0))
+           (unwind-protect
+             (begin
+               (call-with-output-file aside
+                 (lambda (port)
+                   (let ((read (lambda () (and (< at size) (let (b (stored-slice m at (+ at 131072))) (set! at (+ at (u8vector-length b))) b)))) (write (lambda (b) (write-subu8vector b 0 (u8vector-length b) port))))
+                     (if (string-suffix? ".zst" name) (seekable-zstd read write) (let loop () (let (b (read)) (when b (write b) (loop))))))))
+               (put-away! "actions_log" name aside) #t)
+             (forget-aside! aside))))))
 (def (has-log? task) (not (string=? (text (hash-ref task 'log_filename)) "")))
-(def (part-of-file path) (lambda (from count) (call-with-input-file path (lambda (port) (input-port-byte-position port from) (let* ((b (make-u8vector count)) (n (read-subu8vector b 0 count port))) (unless (= n count) (error "a log is shorter than it says" path)) b)))))
 (def (log-slice task start end)             ; => bytes, or #f: there is none
   (let (name (text (hash-ref task 'log_filename)))
     (and (has-log? task) (not (on? (hash-ref task 'log_expired)))
          (if (on? (hash-ref task 'log_in_storage))
-             (let (path (log-path name))
-               (and (file-exists? path)
-                    (let* ((size (file-size* path)) (at (part-of-file path))) (if (string-suffix? ".zst" name) (seekable-slice at size start end) (let (end (min end size)) (if (< start end) (at start (- end start)) (u8vector)))))))
+             (let (kept (kept-in-blocks "actions_log" name))
+               (and kept
+                    (let ((size (car kept)) (at (cdr kept))) (if (string-suffix? ".zst" name) (seekable-slice at size start end) (let (end (min end size)) (if (< start end) (at start (- end start)) (u8vector)))))))
              (let (m (stored name)) (and m (stored-slice m start end)))))))
 (def (file-size* path) (file-info-size (file-info path)))
 (def (remove-log! task)
-  (when (has-log? task) (let (name (text (hash-ref task 'log_filename))) (if (on? (hash-ref task 'log_in_storage)) (let (p (log-path name)) (when (file-exists? p) (delete-file p))) (forget-stored! name)))))
+  (when (has-log? task) (let (name (text (hash-ref task 'log_filename))) (if (on? (hash-ref task 'log_in_storage)) (forget-kept! "actions_log" name) (forget-stored! name)))))

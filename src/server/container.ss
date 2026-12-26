@@ -2,7 +2,7 @@
 ;;; distribution-spec). A SECURITY BOUNDARY: a program first gets a short-lived token for its name and password; it reaches no further than
 ;;; what it was got with, and ends with it. A layer can be taken from another image only by who may read that one.
 (import (only-in :std/os/fcntl O_CREAT O_APPEND) :std/io :std/net/http/server :std/string/misc "../text/patterns" :std/encoding/hex :std/encoding/json (only-in :std/crypto/random random-bytes) (only-in :std/crypto/digest sha256) (only-in :std/crypto/hmac hmac-sha256)
-        "../template/value" "settings" "helpers" "db" "model" "web" "api" "jwt" "lfs" "packages" "registry" (only-in "npm" repository-of-url may-link?) (only-in "webauthn" url-bytes) (only-in "files" make-folders!) (only-in "issue-write" id-of insert!))
+        "../template/value" "settings" "helpers" "db" "model" "web" "api" "jwt" "lfs" "packages" "registry" (only-in "npm" repository-of-url may-link?) (only-in "webauthn" url-bytes) (only-in "storage" make-folders!) (only-in "issue-write" id-of insert!))
 (export image-token by-image-token images-call image-name? sha-name tagged-versions)
 
 (def version-header '("Docker-Distribution-Api-Version" . "registry/2.0"))
@@ -13,13 +13,13 @@
 (def (fails! code (message "") (status (cdr (assq code codes)))) (raise (said code message status)))
 (def (who-are-you) (said 'UNAUTHORIZED "" 401 (cons "WWW-Authenticate" (string-append "Bearer realm=\"" (app-url) "v2/token\",service=\"container_registry\",scope=\"*\""))))
 (def (image-name? s) (and (<= (string-length s) 255) (rx-find "^[a-z0-9]+([._-][a-z0-9]+)*(/[a-z0-9]+([._-][a-z0-9]+)*)*$" s) #t))
-(def (reference? s) (and (rx-find "^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}$" s) #t))
+(def (reference? s) (and (rx-find "^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}$" s) (not (string-ci=? s "_upload")) #t)) ; that is the version for what no manifest names yet
 (def (sha-name b) (string-append "sha256:" (hash-ref b 'hash_sha256)))
 
 ;;; Tokens: for a day, for whom, with what scopes; also what they were got with: another password or a removed token ends them
 
 (def image-key
-  (delay (let (b (with-catch (lambda (_) #f) (lambda () (url-bytes (setting "oauth2.JWT_SECRET" ""))))) (make-key "HS256" (hmac-sha256 (if (and b (>= (u8vector-length b) 32)) b (random-bytes 32)) (string->utf8 "forgerbil: images"))))))
+  (delay (let (b (with-catch (lambda (_) #f) (lambda () (url-bytes (secret-setting "oauth2.JWT_SECRET"))))) (make-key "HS256" (hmac-sha256 (if (and b (>= (u8vector-length b) 32)) b (random-bytes 32)) (string->utf8 "forgerbil: images"))))))
 (def (proof-of u) (substring (hex-encode (sha256 (string->utf8 (string-append (text (hash-ref u 'passwd)) "|" (text (hash-ref u 'salt)))))) 0 32))
 (def (got-by rq c)                          ; the access token's id; 0: a password
   (if (eq? (call-how c) 'token)
@@ -178,11 +178,14 @@
     (unless (or tagged? (string=? reference digest)) (fails! 'DIGEST_INVALID))
     (unless (or (one-image? kind) (index? kind)) (fails! 'MANIFEST_INVALID))
     (check-size! (place-user at) (place-owner at) "container" (u8vector-length bytes))
+    ;; the store holds the database: what takes long is refused, or read, before
+    (when (or (> (length (items h "layers")) 1000) (> (length (items h "manifests")) 500)) (fails! 'MANIFEST_INVALID "An image has 1000 layers at most, an index 500 images"))
+    (def about (and (one-image? kind) (description-of at name h)))
     (with-taken (lambda (take) (take bytes (u8vector-length bytes))) #f
       (lambda (t)
         (changing-packages
          (lambda ()
-           (let-values (((metadata* parts references) (if (one-image? kind) (an-image at name h) (an-index at name h))))
+           (let-values (((metadata* parts references) (if (one-image? kind) (an-image at name h about) (an-index at name h))))
              (let* ((u (place-user at)) (owner (place-owner at)) (low (string-downcase reference)))
                (let-values (((p waiting) (image! at name)))
                  (link-image! at p name metadata*)
@@ -202,11 +205,16 @@
                    (tell-package! "created" u owner p (version-by-id (id-of v)))))))))))
     (answer* 201 (cons "Location" (string-append "/v2/" (hash-ref (place-owner at) 'lower_name) "/" name "/manifests/" reference)) (cons "Docker-Content-Digest" digest) (cons "ETag" (string-append "\"" digest "\"")))))
 ;; => (values (type . metadata's fields) ((file media-type digest) …) [])
-(def (an-image at name h)
-  (def (part d)
+(def (description-of at name h)             ; an image's own JSON, which its manifest calls "config": read outside of the store
+  (let* ((digest (get-text (hash-get h "config") "digest")) (f (or (and (digest? digest) (blob-of (place-owner at) name digest)) (fails! 'BLOB_UNKNOWN))) (b (blob-by-id (hash-ref f 'blob_id))) (_ (when (> (hash-ref b 'size) 8388608) (fails! 'MANIFEST_INVALID "The image's description is too long")))
+         (bytes (blob-bytes b)))
+    (if (zero? (u8vector-length bytes)) (make-hash-table) (or (parsed bytes) (fails! 'MANIFEST_INVALID "The image's description isn't JSON")))))
+(def (an-image at name h about)
+  (def known (make-hash-table))             ; an empty layer may stand there many times
+  (def (part d) (let (k (cons (get-text d "digest") (hash-get d "size"))) (or (hash-get known k) (let (x (found d)) (hash-put! known k x) x))))
+  (def (found d)
     (let* ((digest (get-text d "digest")) (f (or (and (digest? digest) (blob-of (place-owner at) name digest)) (fails! 'BLOB_UNKNOWN)))) (unless (eqv? (hash-get d "size") (hash-ref (blob-by-id (hash-ref f 'blob_id)) 'size)) (fails! 'SIZE_INVALID)) [f (get-text d "mediaType") digest]))
-  (let* ((config (hash-get h "config")) (first (part config)) (layers (map part (items h "layers"))) (b (blob-by-id (hash-ref (car first) 'blob_id))) (_ (when (> (hash-ref b 'size) 8388608) (fails! 'MANIFEST_INVALID "The image's description is too long")))
-         (bytes (read-bytes (blob-path (hash-ref b 'hash_sha256)))) (about (if (zero? (u8vector-length bytes)) (make-hash-table) (or (parsed bytes) (fails! 'MANIFEST_INVALID "The image's description isn't JSON")))) (annotations ["annotations" (get-map h "annotations")]))
+  (let* ((first (part (hash-get h "config"))) (layers (let loop ((l (map part (items h "layers"))) (out [])) (cond ((null? l) (reverse out)) ((memq (car l) out) (loop (cdr l) out)) (else (loop (cdr l) (cons (car l) out)))))) (annotations ["annotations" (get-map h "annotations")]))
     (values (append (if (string-ci=? (cadr first) "application/vnd.cncf.helm.config.v1+json") (chart-fields about) (image-fields about)) annotations) (cons first layers) [])))
 (def (platform os machine variant) (string-append os "/" machine (if (string=? variant "") "" (string-append "/" variant))))
 (def (image-fields h)
@@ -217,11 +225,12 @@
 (def (chart-fields h)
   (let (from (get-texts h "sources")) ["helm" "description" (get-text h "description") "authors" (map (cut get-text <> "name") (items h "maintainers")) "project_url" (web-link (get-text h "home")) "repository_url" (if (pair? from) (web-link (car from)) "")]))
 (def (an-index at name h)
-  (let (l (map (lambda (m)
+  (let* ((known (make-hash-table)) (size-of (lambda (v) (kept! known v (lambda () (or (value "SELECT sum(size) FROM package_blob WHERE id IN (SELECT blob_id FROM package_file WHERE version_id = ?)" v) 0)))))
+         (l (map (lambda (m)
                  (unless (one-image? (get-text m "mediaType")) (fails! 'MANIFEST_INVALID))
                  (let* ((digest (get-text m "digest")) (f (or (and (digest? digest) (manifest-of (place-owner at) name digest)) (fails! 'MANIFEST_BLOB_UNKNOWN))) (p (hash-get m "platform")))
-                   (vector "platform" (if (hash-table? p) (platform (get-text p "os") (get-text p "architecture") (get-text p "variant")) "linux/amd64") "digest" digest "size" (or (value "SELECT sum(size) FROM package_blob WHERE id IN (SELECT blob_id FROM package_file WHERE version_id = ?)" (hash-ref f 'version_id)) 0))))
-               (items h "manifests")))
+                   (vector "platform" (if (hash-table? p) (platform (get-text p "os") (get-text p "architecture") (get-text p "variant")) "linux/amd64") "digest" digest "size" (size-of (hash-ref f 'version_id)))))
+               (items h "manifests"))))
     (values ["oci" "manifests" l] [] (map (cut vector-ref <> 3) l))))
 ;; the first time: to the repository its label names, or of the same name
 (def (link-image! at p name fields)

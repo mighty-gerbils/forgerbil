@@ -1,7 +1,7 @@
 ;;; commands.ss: what can be done from the shell, as `forgejo` has it (cmd/): accounts, tokens, runners, secrets. Whoever can start this
 ;;; program with app.ini may do all of it, nobody is asked for a password. A server that runs meanwhile sees what was changed in the database.
 (import :std/string/misc :std/encoding/hex (only-in :std/crypto/random random-bytes) "../text/lists" "../template/value" "settings" "helpers" "db" "model" "password" "fresh"
-        (only-in "orgs" refusal? refusal-words) (only-in "accounts" check-new-password! set-password! new-token! token-named? normal-scopes)
+        "command-line" "dump" "doctor" "source-commands" "other-commands" (only-in "manage" manager-command) (only-in "orgs" refusal?) (only-in "accounts" check-new-password! set-password! new-token! token-named?)
         (only-in "people-changes" make-account! delete-account! drop-factors!) (only-in "action-settings" registration make-actions-place) (only-in "api" salt-hex) (only-in "issue-write" id-of insert!))
 (export command! command-words)
 
@@ -10,6 +10,18 @@
   forgerbil [--config app.ini]                 the server (also: web)
   forgerbil check                              what app.ini asks for and isn't there
   forgerbil migrate                            makes the tables of a new database, or those of an older Forgejo into 17.0.4's
+  forgerbil dump [--file NAME | --file -] [--type zip|tar|tar.gz|tar.zst|tar.xz|tar.bz2] [--database sqlite3|postgres] [--tempdir FOLDER] [--quiet | --verbose]
+                 [--skip-repository] [--skip-log] [--skip-custom-dir] [--skip-lfs-data] [--skip-attachment-data] [--skip-package-data] [--skip-index] [--skip-repo-archives]
+                                               all of it in one archive, while the server goes on (docs/backup.md: how to put it back)
+  forgerbil doctor check [--list] [--default] [--run NAME,…] [--all] [--fix]
+  forgerbil doctor cleanup-commit-status [--dry-run]
+  forgerbil manager (shutdown | restart | reload-templates | flush-queues [--timeout 60s] [--non-blocking] | processes [--no-system] [--json])
+  forgerbil admin auth list
+  forgerbil admin auth (add-oauth | add-ldap | add-ldap-simple | add-smtp) --name NAME …, (update-oauth | update-ldap | update-ldap-simple | update-smtp) --id N …, delete --id N
+  forgerbil admin repo-sync-releases
+  forgerbil admin sendmail --title … [--content …] [--force]
+  forgerbil admin user create-authorized-integration --username NAME --name … --issuer … [--claim-eq claim=value] [--claim-in …] [--claim-glob …] [--claim-glob-in …] [--scope …] [--repo OWNER/NAME]
+  forgerbil embedded (list | view | extract [--custom | --destination FOLDER] [--overwrite | --rename]) [PATTERN …]
   forgerbil admin user create --username NAME --email ADDRESS (--password … | --random-password) [--admin] [--restricted] [--fullname …]
                               [--must-change-password=false] [--access-token [--access-token-name …] [--access-token-scopes …]]
   forgerbil admin user list [--admin]
@@ -22,32 +34,6 @@
   forgerbil forgejo-cli actions (generate-runner-token | generate-secret | register --secret … [--scope …] [--name …] [--labels …])
   forgerbil generate secret (SECRET_KEY | INTERNAL_TOKEN | JWT_SECRET)
 ")
-
-(def (fail! . words) (error (string-concatenate words)))
-(def (say . words) (for-each display words) (newline) (force-output))
-
-;; --name value, --name=value, -n value; known: ((name kind . other names) …), kind: text, flag, number or many. => a table, and the words besides
-(def (options args known)
-  (let (table (make-hash-table-string))
-    (def (kind-of word) (or (find (lambda (k) (member word (cons (car k) (cddr k)))) known) (fail! "flag provided but not defined: -" word)))
-    (let loop ((l args) (rest []))
-      (cond ((null? l) (values table (reverse rest)))
-            ((string=? (car l) "--") (values table (append (reverse rest) (cdr l))))
-            ((and (string-prefix? "-" (car l)) (> (string-length (car l)) 1))
-             (let* ((s (let (s (car l)) (substring s (if (string-prefix? "--" s) 2 1) (string-length s)))) (at (string-index s #\=)) (k (kind-of (if at (substring s 0 at) s))) (given (and at (substring s (+ at 1) (string-length s))))
-                    (keep (lambda (v) (hash-put! table (car k) (if (eq? (cadr k) 'many) (append (hash-ref table (car k) []) (string-split v #\,)) v)))))
-               (cond ((eq? (cadr k) 'flag) (hash-put! table (car k) (cond ((not given) #t) ((member given '("true" "1" "t" "T" "TRUE" "True")) #t) ((member given '("false" "0" "f" "F" "FALSE" "False")) #f) (else (fail! "invalid boolean value \"" given "\" for -" (car k))))) (loop (cdr l) rest))
-                     (given (keep given) (loop (cdr l) rest))
-                     ((null? (cdr l)) (fail! "flag needs an argument: -" (car k)))
-                     (else (keep (cadr l)) (loop (cddr l) rest)))))
-            (else (loop (cdr l) (cons (car l) rest)))))))
-(def (nothing-more rest) (when (pair? rest) (fail! "unexpected argument: " (car rest))))
-(def (required t . names) (for-each (lambda (n) (unless (hash-key? t n) (fail! n " is not set")) (when (string=? (string-trim (hash-ref t n)) "") (fail! n " is required"))) names))
-(def (person name) (or (user-by-name (string-trim name)) (fail! "user does not exist [uid: 0, name: " name "]")))
-(def (plain-words s) (let loop ((l (string->list (go-text s))) (in? #f) (out [])) (cond ((null? l) (list->string (reverse out))) ((char=? (car l) #\<) (loop (cdr l) #t (cons #\space out))) ((char=? (car l) #\>) (loop (cdr l) #f out)) (in? (loop (cdr l) #t out)) (else (loop (cdr l) #f (cons (car l) out))))))
-(def (refused thunk) (with-catch (lambda (e) (if (refusal? e) (fail! (plain-words (refusal-words e))) (raise e))) thunk))
-
-(def (scopes-of text) (let (l (normal-scopes (filter (lambda (s) (not (string=? s ""))) (map string-trim (string-split text #\,))))) (unless l (fail! "invalid access token scope provided: " text)) (when (member l '(() ("public-only"))) (fail! "access token does not have any permission")) l))
 
 ;;; admin user
 
@@ -73,9 +59,6 @@
         (run! "UPDATE user SET is_admin = ? WHERE id = ?" (if (hash-ref t "admin" #f) 1 0) (id-of u))
         (say "New user '" name "' has been successfully created!")
         (when scopes (say "Access token was successfully created... " (in-transaction (lambda () (new-token! u token-name scopes #f)))))))))
-(def (columns lines)                        ; as Go's tabwriter does it: each as wide as its widest and one more, five at least; not the last
-  (let (widths (let loop ((l (car lines)) (i 0)) (if (null? l) [] (cons (max 5 (+ 1 (greatest-of (map (lambda (r) (string-length (list-ref r i))) lines)))) (loop (cdr l) (+ i 1))))))
-    (for-each (lambda (r) (say (string-concatenate (let loop ((l r) (w widths)) (if (null? (cdr l)) [(car l)] (cons (string-append (car l) (make-string (- (car w) (string-length (car l))) #\space)) (loop (cdr l) (cdr w)))))))) lines)))
 (def (list-users args)
   (let-values (((t rest) (options args '(("admin" flag)))) ((yes) (lambda (v) (if (on? v) "true" "false"))))
     (nothing-more rest)
@@ -143,15 +126,21 @@
 
 ;;; Which one
 
-;; before: the words of the command; opens the database when that needs one
-(def (command! words open!)
+;; words: the command's; path: app.ini's; settings!: reads it; open!: the database too
+(def (command! words path settings! open!)
   (def (with-data f args) (open!) (f args))
   (match words
     (["admin" "user" what . args]
-     (let (f (assoc what [(cons "create" create-user) (cons "list" list-users) (cons "change-password" change-password) (cons "must-change-password" must-change) (cons "delete" delete-user) (cons "generate-access-token" user-token) (cons "reset-mfa" reset-factors)]))
+     (let (f (assoc what [(cons "create" create-user) (cons "list" list-users) (cons "change-password" change-password) (cons "must-change-password" must-change) (cons "delete" delete-user) (cons "generate-access-token" user-token) (cons "reset-mfa" reset-factors) (cons "create-authorized-integration" create-integration)]))
        (if f (with-data (cdr f) args) (fail! "there is no admin user " what))))
     (["admin" "regenerate" . _] (say "Nothing to do: git over SSH asks the server for each key, and hooks aren't kept in the repositories."))
-    (["admin" "auth" . _] (fail! "login sources are made on the page /admin/auths"))
+    (["admin" "auth" . args] (source-command args open!))
+    (["admin" "repo-sync-releases" . args] (with-data sync-releases args))
+    (["admin" "sendmail" . args] (send-to-all args settings!))
+    (["dump" . args] (settings!) (dump args path))
+    (["doctor" . args] (doctor args path settings! open!))
+    (["manager" . args] (manager-command args settings!))
+    (["embedded" . args] (embedded args settings!))
     (["actions" (? (cut member <> '("generate-runner-token" "grt"))) . args] (with-data runner-token args))
     (["forgejo-cli" "actions" "generate-runner-token" . args] (with-data runner-token args))
     (["forgejo-cli" "actions" "register" . args] (with-data register-runner args))
@@ -159,5 +148,7 @@
     (["generate" "secret" "SECRET_KEY"] (say (new-secret-key)))
     (["generate" "secret" "INTERNAL_TOKEN"] (say (new-internal-token)))
     (["generate" "secret" (? (cut member <> '("JWT_SECRET" "LFS_JWT_SECRET")))] (say (new-jwt-secret)))
-    ([(? (cut member <> '("dump" "doctor" "dump-repo" "restore-repo" "embedded" "manager" "migrate-storage" "cert" "docs")) what) . _] (fail! "forgerbil has no `" what "`: Forgejo's own can be run on the same data while this server is stopped"))
+    ([(? (cut member <> '("dump-repo" "restore-repo" "migrate-storage" "docs")) what) . _] (fail! "forgerbil has no `" what "`: Forgejo's own can be run on the same data while this server is stopped"))
+    (["cert" . _] (fail! "forgerbil doesn't speak TLS, the proxy before it does. A certificate for a trial: openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 365 -subj /CN=<host> -addext subjectAltName=DNS:<host> -keyout key.pem -out cert.pem"))
+    ([(? (cut member <> '("serv" "hook" "keys")) what) . _] (fail! "`" what "` is what Forgejo's sshd and git call: here that is forgerbil-ssh and the hooks of the image"))
     (else (fail! "no such command: " (string-join words " ") ". `forgerbil help` lists them"))))

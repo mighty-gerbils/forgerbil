@@ -1,5 +1,6 @@
 ;;; forges.ss: what other forges say of a repository by their APIs: GitHub (and GitBucket, which speaks the same), GitLab, Gitea and Forgejo, Gogs
 ;;; (services/migrations/github.go, gitbucket.go, gitlab.go, gitea_downloader.go, gogs.go). Each answer becomes the same few tables, whoever gave it.
+;;; OneDev, Codebase, Pagure and Bitbucket have modules of their own, which ask by what is here (see "Dialects").
 ;;; A SECURITY BOUNDARY: the address is one that somebody here named, so remotes.ss is asked again for every question and every redirect; name, password
 ;;; and token go to that host only; answers are limited in size and depth, and nothing in them is trusted: numbers, names of branches and commits
 ;;; are looked at here, texts lose their NULs. brought.ss writes the rows.
@@ -8,13 +9,13 @@
 (export #t)
 
 ;; id: the number tables have for it; words: what the page writes before the token
-(def kinds* '((2 . "GitHub") (4 . "GitLab") (9 . "Forgejo") (3 . "Gitea") (5 . "Gogs") (7 . "GitBucket")))
+(def kinds* '((2 . "GitHub") (4 . "GitLab") (9 . "Forgejo") (3 . "Gitea") (5 . "Gogs") (6 . "OneDev") (7 . "GitBucket") (8 . "Codebase") (10 . "Pagure") (11 . "BitbucketDC")))
 (def (kind-by-name s) (let (k (find (lambda (k) (string=? (string-downcase (cdr k)) s)) kinds*)) (and k (car k))))
 (def (kind-word n) (string-downcase (cond ((assv n kinds*) => cdr) (else "Git"))))
-(def (takes-token? n) (and (memv n '(2 3 4 9)) #t))
+(def (takes-token? n) (and (memv n '(2 3 4 9 11)) #t))
 
 ;; base: "https://host/folder", api: where its API begins, path: "owner/name". keys: ways to say who asks, each a list of headers; left: for each how many
-;; questions it has, and until when, or #f. until: (lambda () …): stop?
+;; questions it has, and until when, or #f. until: (lambda () …): stop? project: GitLab's number for it; a dialect's: a table of what it has to remember
 (defstruct forge (kind base api path keys left doer until project) final: #t)
 (defstruct fault-of-forge (status words) final: #t)
 
@@ -30,7 +31,8 @@
 (def (yes? j . keys) (eq? #t (apply at j keys)))
 (def (many v) (if (list? v) (filter hash-table? v) []))
 ;; => seconds, or #f; Go's empty time is none
-(def (time-in j . keys) (let* ((s (apply word j keys)) (s (if (rx-find "[+-][0-9]{4}$" s) (string-append (substring s 0 (- (string-length s) 2)) ":" (substring s (- (string-length s) 2) (string-length s))) s)) (t (time-from s))) (and t (> (car t) 0) (car t))))
+(def (time-in j . keys) (time-said (apply word j keys)))
+(def (time-said s) (let* ((s (if (rx-find "[+-][0-9]{4}$" s) (string-append (substring s 0 (- (string-length s) 2)) ":" (substring s (- (string-length s) 2) (string-length s))) s)) (t (time-from s))) (and t (> (car t) 0) (car t))))
 (def (sha-in j . keys) (let (s (apply word j keys)) (if (rx-find "^([0-9a-f]{40}|[0-9a-f]{64})$" s) s "")))
 ;; a name git takes, and no more than one: else ""
 (def (ref-in j . keys) (let (s (apply word j keys)) (if (good-name? s) s "")))
@@ -45,20 +47,20 @@
 (def ((where-allowed doer) url)
   (let ((where (or (parts-of url) (no-address! 'url url))) (scheme (string-downcase (car (string-split url #\:)))))
     (allowed-remote! (make-remote scheme #f #f (if (string-index (car where) #\:) (string-append "[" (car where) "]") (car where)) (cdr where) "/") doer #f)))
-;; reading JSON needs a stack as deep as it is nested
+;; reading JSON needs a stack as deep as it is nested, and "{}," a hundred times the room it takes here
 (def (too-deep? (b : :u8vector))
   (let (end (u8vector-length b))
-    (let loop ((i 0) (depth 0) (in-text? #f))
-      (if (>= i end) #f
+    (let loop ((i 0) (depth 0) (in-text? #f) (parts 0))
+      (if (or (>= i end) (> parts 1000000)) (< i end)
         (let (c (u8vector-ref b i))
-          (cond (in-text? (cond ((= c 92) (loop (+ i 2) depth #t)) ((= c 34) (loop (+ i 1) depth #f)) (else (loop (+ i 1) depth #t))))
-                ((= c 34) (loop (+ i 1) depth #t)) ((or (= c 91) (= c 123)) (or (> depth 60) (loop (+ i 1) (+ depth 1) #f))) ((or (= c 93) (= c 125)) (loop (+ i 1) (- depth 1) #f)) (else (loop (+ i 1) depth #f))))))))
+          (cond (in-text? (cond ((= c 92) (loop (+ i 2) depth #t parts)) ((= c 34) (loop (+ i 1) depth #f parts)) (else (loop (+ i 1) depth #t parts))))
+                ((= c 34) (loop (+ i 1) depth #t parts)) ((or (= c 91) (= c 123)) (or (> depth 60) (loop (+ i 1) (+ depth 1) #f (+ parts 1)))) ((or (= c 93) (= c 125)) (loop (+ i 1) (- depth 1) #f parts)) (else (loop (+ i 1) depth #f (if (= c 44) (+ parts 1) parts)))))))))
 (def (whole-answer status reader length)
   (let (parts [])
     (read-by-parts reader length most-of-a-page (lambda (b start end) (set! parts (cons (subu8vector b start end) parts))))
     (u8vector-concatenate (reverse parts))))
 (def (parsed-answer b)
-  (if (too-deep? b) (raise (make-fault-of-forge 0 "The other server's answer is nested too deep"))
+  (if (too-deep? b) (raise (make-fault-of-forge 0 "The other server's answer is nested too deep, or has too many parts"))
     (with-catch (lambda (_) (raise (make-fault-of-forge 0 "The other server's answer can't be read"))) (lambda () (string->json (text-of b) (JSONReadOptions object-as-hash: #t))))))
 (def (address-of f path . query)
   (string-append (forge-api f) path (let loop ((l query) (sep "?")) (if (null? l) "" (string-append sep (car l) "=" (query-escape (if (number? (cadr l)) (number->string (cadr l)) (cadr l))) (loop (cddr l) "&"))))))
@@ -98,7 +100,12 @@
 (def (failure-words url status made)
   (let* ((j (and (u8vector? made) (with-catch false (lambda () (parsed-answer made))))) (says (if (hash-table? j) (let (m (word j "message")) (if (string=? m "") (word j "error") m)) "")))
     (string-append (if (eqv? status 401) "Authentication failed: " "") "GET " (bare-url url) ": " (number->string status) (if (string=? says "") "" (string-append " " (ellipsis says 300))))))
-(def (get* f url) (let-values (((headers b) (ask-forge f url whole-answer "application/json"))) (values headers (parsed-answer b))))
+(def list-so-far (make-parameter #f))       ; a vector with the bytes read for the list that is being kept whole, or #f
+(def (get* f url)
+  (let-values (((headers b) (ask-forge f url whole-answer "application/json")))
+    (let (so-far (list-so-far)) (when so-far (vector-set! so-far 0 (+ (vector-ref so-far 0) (u8vector-length b))) (when (> (vector-ref so-far 0) 67108864) (too-long! url))))
+    (values headers (parsed-answer b))))
+(def (too-long! url) (raise (make-fault-of-forge 0 (string-append "The other server's list is too long: " (bare-url url)))))
 (def (get f path . query) (let-values (((_ j) (get* f (apply address-of f path query)))) j))
 ;; the same, but #f when there is no such thing there
 (def (get? f path . query) (with-catch (lambda (e) (if (and (fault-of-forge? e) (memv (fault-of-forge-status e) '(403 404 405 410 501))) #f (raise e))) (lambda () (apply get f path query))))
@@ -112,13 +119,17 @@
         (unless again?
           (use l)
           (cond
-           ((> page 100000) (void))
+           ((> page 20000) (too-long! (address-of f path)))
            ((and link (rx-find "[?&](page|after)=([^&>;]+)[^>;]*>; *rel=\"next\"" link)) => (lambda (m) (loop (+ page 1) (if (string=? (cadr m) "page") [] ["after" (decoded (caddr m))]) first)))
            (next (unless (string=? (string-trim next) "") (loop (+ page 1) [] first)))
            (link (void)) ; Forgejo and GitHub leave it out only when there is one page
            ((>= (length l) size) (loop (+ page 1) [] first))
            (else (void))))))))
-(def (all-pages f size path . query) (let (out []) (apply each-page f size (lambda (l) (set! out (cons l out))) path query) (append-all (reverse out))))
+;; the whole list at once: 64 MB and 200,000 things at most
+(def (all-pages f size path . query)
+  (let ((out []) (n 0))
+    (parameterize ((list-so-far (vector 0))) (apply each-page f size (lambda (l) (set! out (cons l out)) (set! n (+ n (length l))) (when (> n 200000) (too-long! (address-of f path)))) path query))
+    (append-all (reverse out))))
 
 ;; a file that belongs to a release, written where take-part! puts it. fill: (lambda (reader length) …)
 (def (get-file f url fill) (let-values (((_ made) (ask-forge f url (lambda (status reader length) (if (= status 200) (fill reader length) (whole-answer status reader length))) "application/octet-stream" (max 600 (seconds-for "MIGRATE" 600))))) made))
@@ -128,21 +139,27 @@
 
 (def (split-path p) (filter (lambda (s) (not (string=? s ""))) (string-split p #\/)))
 ;; the folders of an address that can be a repository's; else raises
-(def (address-parts r)
+(def (address-parts r (kind #f))
+  (cond ((dialect-for kind) => (lambda (d) ((hash-ref d 'place) r)))
+        (else (let (parts (folders-in r)) (when (< (length parts) 2) (no-address! 'url (remote->url r #f))) parts))))
+(def (folders-in r)
   (unless (member (remote-scheme r) '("http" "https")) (no-address! 'protocol (remote-host r)))
   (let (parts (split-path (rx-replace "\\.git/?$" (car (string-split (string-append (remote-path r) "?") #\?)) "")))
-    (when (or (< (length parts) 2) (ormap (lambda (p) (rx-find "%|^\\.\\.?$" p)) parts)) (no-address! 'url (remote->url r #f)))
+    (when (or (null? parts) (ormap (lambda (p) (rx-find "%|^\\.\\.?$" p)) parts)) (no-address! 'url (remote->url r #f)))
     parts))
-(def (open-forge kind r token doer until)
+(def (origin r) (string-append (remote-scheme r) "://" (remote-host r) (if (remote-port r) (string-append ":" (number->string (remote-port r))) "")))
+(def (basic r) (let (user (or (remote-user r) "")) (if (string=? user "") [] [(cons "Authorization" (string-append "Basic " (base64-encode (string->utf8 (string-append user ":" (or (remote-password r) ""))))))])))
+(def (no-breaks! keys start) (when (ormap (lambda (l) (ormap (lambda (h) (rx-find "[[:cntrl:]]" (cdr h))) l)) keys) (no-address! 'url start)))
+(def (open-forge kind r token doer until) (if (dialect-for kind) (open-dialect kind r token doer until) (open-usual kind r token doer until)))
+(def (open-usual kind r token doer until)
   (using (r :- remote)
     (let* ((parts (address-parts r)) (host (if (string=? r.host "www.github.com") "github.com" r.host)) (n (length parts)))
       (let* ((start (string-append r.scheme "://" host (if r.port (string-append ":" (number->string r.port)) ""))) (folder (list-head* parts (- n 2))) (folder (if (and (eqv? kind 7) (pair? folder) (string=? (last folder) "git")) (list-head* folder (- (length folder) 1)) folder))
              (path (joined (map path-escape (list-tail parts (- n 2))) "/")) (base (if (eqv? kind 4) start (string-append start (string-concatenate (map (lambda (p) (string-append "/" (path-escape p))) folder)))))
-             (tokens (filter (lambda (s) (not (string=? s ""))) (map string-trim (string-split token #\,)))) (basic (if (and r.user (not (string=? r.user ""))) [(cons "Authorization" (string-append "Basic " (base64-encode (string->utf8 (string-append r.user ":" (or r.password "")))))) ] []))
-             (keys (cond ((null? tokens) [basic]) ((memv kind '(2 7)) (map (lambda (t) [(cons "Authorization" (string-append "Bearer " t))]) tokens)) ((eqv? kind 4) [[(cons "Authorization" (string-append "Bearer " (string-trim token)))]]) (else [[(cons "Authorization" (string-append "token " (string-trim token)))]])))
+             (tokens (filter (lambda (s) (not (string=? s ""))) (map string-trim (string-split token #\,)))) (keys (cond ((null? tokens) [(basic r)]) ((memv kind '(2 7)) (map (lambda (t) [(cons "Authorization" (string-append "Bearer " t))]) tokens)) ((eqv? kind 4) [[(cons "Authorization" (string-append "Bearer " (string-trim token)))]]) (else [[(cons "Authorization" (string-append "token " (string-trim token)))]])))
              (api (case kind ((2) (if (string=? base "https://github.com") "https://api.github.com/" (string-append base "/api/v3/"))) ((7) (string-append base "/api/v3/")) ((4) (string-append base "/api/v4/")) (else (string-append base "/api/v1/"))))
              (f (make-forge kind base api path (list->vector keys) (make-vector (length keys) #f) doer until #f)))
-        (when (ormap (lambda (l) (ormap (lambda (h) (rx-find "[[:cntrl:]]" (cdr h))) l)) keys) (no-address! 'url start))
+        (no-breaks! keys start)
         (if (eqv? kind 4) (open-gitlab f start parts r (null? tokens)) f)))))
 (def (list-head* l n) (if (<= n 0) [] (cons (car l) (list-head* (cdr l) (- n 1)))))
 ;; its own folder and a project's groups look alike: the first address with an API is it
@@ -179,20 +196,23 @@
 ;;; The repository
 
 ;; => a table: clone (where git finds it, or #f: at the address given) description website topics picture
-(def (forge-info f)
+(def (forge-info f) (if (dialect-of f) (told-by f 'info) (usual-info f)))
+(def (usual-info f)
   (let* ((j (if (gitlab? f) (get f (project f)) (get f (repos f)))) (clone (word j (if (gitlab? f) "http_url_to_repo" "clone_url"))))
     (hash (clone (and (under? clone (forge-base f)) (parse-remote clone))) (description (word j "description")) (website (word j (if (github? f) "homepage" "website")))
           (topics (cond ((or (github? f) (gitlab? f)) (let (l (at j "topics")) (if (list? l) (map clean (filter string? l)) []))) ((gitea? f) (let* ((t (get? f (repos f "/topics"))) (l (and t (at t "topics")))) (if (list? l) (map clean (filter string? l)) []))) (else [])))
           (picture (cond ((gogs? f) (string-append (forge-base f) "/repo-avatars/" (number->string (count* j "id")))) ((github? f) "") (else (word j "avatar_url")))))))
 
-(def (forge-milestones f)
+(def (forge-milestones f) (if (dialect-of f) (told-by f 'milestones) (usual-milestones f)))
+(def (usual-milestones f)
   (map (lambda (m)
          (let* ((closed (or (time-in m "closed_at") (and (gitlab? f) (string=? (word m "state") "closed") (time-in m "updated_at")))) (created (time-in m "created_at")) (updated (time-in m "updated_at")))
            (hash (title (brief m "title")) (content (word m "description")) (closed? (string=? (word m "state") "closed")) (closed closed) (created (or created (and (gitea? f) closed))) (updated (or updated (and (gitea? f) closed)))
                  (deadline (if (gitlab? f) (day-seconds (word m "due_date")) (time-in m "due_on"))))))
        (cond ((gitlab? f) (all-pages f 100 (project f "/milestones") "state" "all" "per_page" 100)) ((gogs? f) (many (get f (repos f "/milestones")))) (else (all-pages f (size-of f) (repos f "/milestones") "state" "all" (per f) (size-of f))))))
 (def (scoped s) (let (i (text-at s "::")) (if i (string-append (substring s 0 i) "/" (substring s (+ i 2) (string-length s))) s))) ; GitLab's "group::name"
-(def (forge-labels f)
+(def (forge-labels f) (if (dialect-of f) (told-by f 'labels) (usual-labels f)))
+(def (usual-labels f)
   (map (lambda (l) (let (name (brief l "name")) (hash (name (if (gitlab? f) (scoped name) name)) (colour (word l "color")) (description (brief l "description")) (exclusive? (if (gitlab? f) (and (text-at name "::") #t) (yes? l "exclusive"))))))
        (cond ((gitlab? f) (all-pages f 100 (project f "/labels") "per_page" 100)) ((gogs? f) (many (get f (repos f "/labels")))) (else (all-pages f (size-of f) (repos f "/labels") (per f) (size-of f))))))
 (def (label-names f i) (let (l (at i "labels")) (cond ((not (list? l)) []) ((gitlab? f) (map (lambda (s) (cut-at (scoped (clean s)) 255)) (filter string? l))) (else (map (cut brief <> "name") (many l))))))
@@ -200,7 +220,7 @@
 ;; files: tables with name count created url, and own?: is it there, or somewhere else, so that only its address is kept
 (def (forge-releases f)
   (cond
-   ((gogs? f) [])
+   ((or (gogs? f) (dialect-of f)) [])
    ((gitlab? f)
     (map (lambda (r) (hash (tag (ref-in r "tag_name")) (target (sha-in r "commit" "id")) (title (brief r "name")) (content (word r "description")) (draft? #f) (early? #f) (created (time-in r "created_at")) (person (person-in r "author"))
                            (files (map (lambda (a) (let (url (word a "url")) (hash (name (brief a "name")) (count 0) (size #f) (created #f) (url url) (own? (under? url (forge-base f)))))) (many (at r "assets" "links"))))))
@@ -237,6 +257,7 @@
         (closed (or (time-in j "closed_at") (and (gogs? f) (string=? (word j "state") "closed") (time-in j "updated_at")))) (person (person-in j (if (gitlab? f) "author" "user"))) (reactions (reactions-of f j path))))
 (def (forge-issues f use)
   (cond
+   ((dialect-of f) (told-by f 'issues use))
    ((gitlab? f)
     (each-page f 100 (lambda (l) (use (filter-map (lambda (j) (and (not (yes? j "confidential")) (> (count* j "iid") 0) (shifted f (forge-issue f j (count* j "iid") (count* j "iid") #f (project f "/issues/" (count* j "iid") "/award_emoji"))))) l)))
                (project f "/issues") "state" "all" "sort" "desc" "order_by" "created_at" "per_page" 100))
@@ -272,6 +293,7 @@
 (def (forge-comments f i)
   (let ((there (hash-ref i 'there)) (number (hash-ref i 'number)))
     (cond
+     ((dialect-of f) (told-by f 'comments i))
      ((gitlab? f)
       (let (path (project f (if (hash-ref i 'pull?) "/merge_requests/" "/issues/") there))
         (append (append-all (map (lambda (d) (filter-map (cut note-in f <> number) (many (at d "notes")))) (all-pages f 100 (string-append path "/discussions") "per_page" 100)))
@@ -295,6 +317,7 @@
 (def (forge-pulls f use)
   (cond
    ((gogs? f) (void))
+   ((dialect-of f) (told-by f 'pulls use))
    ((gitlab? f)
     (each-page f 100
       (lambda (l) (use (filter-map (lambda (short) (let (there (count* short "iid")) (and (> there 0) (request-in f (get f (project f "/merge_requests/" there)) there)))) l)))
@@ -330,7 +353,7 @@
       ((4)
        (let (j (get? f (project f "/merge_requests/" there "/approvals")))
          (if (not j) [] (map (lambda (a) (review 1 (person-in a "user") "" (or (time-in a "approved_at") (time-in j "created_at") (time-in j "updated_at")) #f [])) (many (at j "approved_by"))))))
-      (else []))))
+      (else (if (dialect-of f) (told-by f 'reviews i) [])))))
 (def (review-kind s) (cond ((assoc (string-upcase s) '(("APPROVED" . 1) ("COMMENTED" . 2) ("COMMENT" . 2) ("CHANGES_REQUESTED" . 3) ("REQUEST_CHANGES" . 3) ("REQUEST_REVIEW" . 4) ("DISMISSED" . 2))) => cdr) (else #f))) ; one still being written is its writer's
 (def (remark-in f j lines?)
   (let ((hunk (word j "diff_hunk")) (new (count* j "position")) (old (count* j "original_position")))
@@ -343,3 +366,41 @@
         (if (null? l) at
           (let (c (if (string=? (car l) "") #\space (string-ref (car l) 0)))
             (case c ((#\-) (loop (cdr l) (+ old 1) new (- old))) ((#\+) (loop (cdr l) old (+ new 1) new)) ((#\\) (loop (cdr l) old new at)) (else (loop (cdr l) (+ old 1) (+ new 1) new)))))))))
+
+;;; Dialects: forges with a module of their own. Each is a table of procedures, by name; what isn't in it that forge hasn't got.
+;;;   place: a remote => [base api path], raises when that can't be a repository's address there     keys: remote token => the headers that say who asks
+;;;   person: remote token => [name password] for git     info milestones labels: f => tables, as above     issues pulls: f use     comments reviews: f issue
+;;; Nobody these name is ever an account here (account-of in brought.ss).
+
+(def dialects (make-hash-table))
+(def (dialect-for kind) (hash-ref dialects kind #f))
+(def (dialect-of f) (dialect-for (forge-kind f)))
+(def (told-by f what . args) (let (p (hash-ref (dialect-of f) what #f)) (if p (apply p f args) [])))
+(def (open-dialect kind r token doer until)
+  (let* ((d (dialect-for kind)) (keys [((hash-ref d 'keys) r (string-trim token))]))
+    (no-breaks! keys (origin r))
+    (with ([base api path] ((hash-ref d 'place) r)) (make-forge kind base api path (list->vector keys) (vector #f) doer until (make-hash-table)))))
+(def (git-person kind r token) ((hash-ref (dialect-for kind) 'person) r (string-trim token)))
+(def (own-person r token) [(remote-user r) (remote-password r)])
+
+;; asked for once, then remembered
+(def (once f key make) (let (known (forge-project f)) (car (or (hash-ref known key #f) (let (v [(make)]) (hash-put! known key v) v)))))
+(def (path-of . parts) (string-concatenate (map (lambda (p) (if (number? p) (number->string p) p)) parts)))
+;; what can be done without: => #f when it can't be had. A server that fails again and again isn't asked for such things any more
+(def (if-it-can f thunk)
+  (let* ((known (forge-project f)) (failed (hash-ref known 'failed 0)))
+    (and (< failed 50) (with-catch (lambda (e) (if (fault-of-forge? e) (begin (hash-put! known 'failed (+ failed 1)) #f) (raise e))) thunk))))
+;; the numbers of issues and pull requests are counted each by themselves in some: requests come after the last issue that was brought
+(def (last-number f) (hash-ref (forge-project f) 'last 0))
+(def (note-number! f n) (hash-put! (forge-project f) 'last (max n (last-number f))))
+
+(def (a-repository f folders description topics) ; folders: where git finds it below base
+  (hash (clone (and (not (ormap (cut member <> '("" "." "..")) folders)) (parse-remote (string-append (forge-base f) "/" (joined (map path-escape folders) "/"))))) (description description) (website "") (topics topics) (picture "")))
+(def (a-milestone title content closed? deadline) (hash (title title) (content content) (closed? closed?) (closed (and closed? deadline)) (created #f) (updated #f) (deadline deadline)))
+(def (a-label name colour description exclusive?) (hash (name (cut-at name 255)) (colour colour) (description (cut-at description 255)) (exclusive? exclusive?)))
+(def (an-issue number there . more)
+  (apply with-more (hash (number number) (there there) (pull? #f) (title "") (content "") (milestone "") (labels []) (closed? #f) (locked? #f) (created #f) (updated #f) (closed #f) (person '(0 . "")) (reactions [])) more))
+(def (a-pull number there . more)
+  (apply with-more (an-issue number there) 'pull? #t 'draft? #f 'merged? #f 'merged-at #f 'merged-as "" 'fork? #f 'head-owner "" 'head "" 'head-id "" 'base "" 'base-id "" 'flow 0 more))
+(def (a-comment number person content created updated) (hash (issue number) (kind 0) (content content) (created created) (updated updated) (person person) (from "") (to "") (reactions [])))
+(def (a-review number kind person content created remarks) (hash (issue number) (kind kind) (person person) (content content) (created created) (official? #f) (remarks remarks)))

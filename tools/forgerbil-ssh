@@ -24,11 +24,12 @@ case $kind in
   *) refuse "Internal Server Error (no specific error)" ;;
 esac
 case $GIT_PROTOCOL in *[!0-9a-zA-Z=:]*) GIT_PROTOCOL= ;; esac
+set --; while IFS= read -r line || [ -n "$line" ]; do set -- "$@" "$line"; done < "$d/environment"   # a line each: a setting of git's may have blanks
 case $verb in
-  upload-pack|upload-archive) exec env -i $(cat "$d/environment") ${GIT_PROTOCOL:+"GIT_PROTOCOL=$GIT_PROTOCOL"} git "$verb" "$directory" ;;
+  upload-pack|upload-archive) exec env -i "$@" ${GIT_PROTOCOL:+"GIT_PROTOCOL=$GIT_PROTOCOL"} git "$verb" "$directory" ;;
   receive-pack)
     trap '' HUP TERM   # who hangs up has still pushed: that is told below
-    env -i $(cat "$d/environment") "FORGERBIL_PUSH=$second" git $(cat "$d/receive${own:+-own}") receive-pack "$directory"; code=$?
+    env -i "$@" "FORGERBIL_PUSH=$second" git $(cat "$d/receive${own:+-own}") receive-pack "$directory"; code=$?
     ask done "$second" | sed 's/^/remote: /' >&2   # as git marks what a hook says
     exit $code ;;
 esac

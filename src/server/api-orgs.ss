@@ -56,10 +56,10 @@
     (let-values (((l total) (page-or-all c "user" (string-append "user.type = 1 AND user.id IN (SELECT org_id FROM org_user WHERE uid = ?" (if private? ")" " AND is_public = 1) AND user.visibility = 0")) [(row-id u)] "user.lower_name")))
       (listed! c (map (cut org-json c <>) l) total))))
 (define-api! "GET" "user/orgs" ["user" "organization"] (lambda (c) (signed! c) (their-orgs c (call-user c))))
-(define-api! "GET" "users/:/orgs" ["user" "organization"] (lambda (c name) (signed! c) (their-orgs c (user-named c name))))
+(define-api! "GET" "users/:/orgs" ["user" "organization"] (lambda (c name) (let (u (user-named c name)) (signed! c) (their-orgs c u))))
 (define-api! "GET" "users/:/orgs/:/permissions" ["user" "organization"]
   (lambda (c name org-name)
-    (signed! c)
+    (user-named c name) (signed! c)         ; who isn't there is a 404 to visitors too
     (let* ((u (user-named c name)) (org (enter-org! c org-name)) (id (row-id org)) (flag (lambda (v) (and v #t))))
       (unless (or (site-admin? c) (eqv? (me c) (row-id u)) (member-of? (me c) id)) (stop 403 "Must be an organization member")) ; Forgejo tells anybody
       (unless (sees-owner? u org) (missing-as "HasOrgOrUserVisible"))

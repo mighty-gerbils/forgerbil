@@ -3,16 +3,18 @@
 ;;; (routers/web/misc, goget.go, metrics.go, events/events.go, modules/eventsource). Files in custom/public come before ours.
 (import :std/error :std/io :std/net/http/server :std/net/uri :std/string/misc "../text/patterns"
         "../template/value" "settings" "locale" "helpers" "db" "model" "web" (only-in "api" api-for-page) (only-in "git" ref-name?))
-(export small-page go-get landing-page events-page own-public)
+(export file-age small-page go-get landing-page events-page own-public)
 
 (def types '(("txt" . "text/plain; charset=utf-8") ("json" . "application/json") ("xml" . "text/xml; charset=utf-8") ("html" . "text/html; charset=utf-8") ("asc" . "text/plain; charset=utf-8")))
 (def (regular? path) (and (file-exists? path) (eq? (file-type path) 'regular)))
 (def (safe-names? names) (andmap (lambda (n) (and (not (member n '("" "." ".."))) (not (string-index n (lambda (c) (memv c '(#\nul #\/))))))) names))
 ;; the path of a file that who runs this server put into custom/public, or #f
 (def (own-public names) (and (pair? names) (safe-names? names) (let (path (string-append (custom-path) "/public/" (string-join names "/"))) (and (regular? path) path))))
+;; how long a browser may keep a file that seldom changes; 0s: it asks each time
+(def (file-age) (let (n (quotient (milliseconds-setting "server.STATIC_CACHE_TIME" "6h") 1000)) (cons "Cache-Control" (if (> n 0) (string-append "private, max-age=" (number->string n)) "max-age=0, private, must-revalidate"))))
 (def (sent-file path (type #f))
   (let (dot (rx-find "\\.([a-z0-9]+)$" path))
-    (make-answer 200 (list (cons "Content-Type" (or type (let (t (and dot (assoc (cadr dot) types))) (if t (cdr t) "text/plain; charset=utf-8")))) '("Cache-Control" . "private, max-age=21600") '("X-Content-Type-Options" . "nosniff")) (read-file-bytes path))))
+    (make-answer 200 (list (cons "Content-Type" (or type (let (t (and dot (assoc (cadr dot) types))) (if t (cdr t) "text/plain; charset=utf-8")))) (file-age) '("X-Content-Type-Options" . "nosniff")) (read-file-bytes path))))
 (def (own-or-usual names usual) (let (own (own-public names)) (sent-file (or own (string-append (assets) "/data/" usual)))))
 (def (json-text v) (make-answer 200 '(("Content-Type" . "application/json;charset=utf-8") ("X-Content-Type-Options" . "nosniff")) (string->utf8 (go-json v))))
 (def (moved to) (make-answer 301 (list (cons "Location" to)) (u8vector)))
@@ -34,7 +36,7 @@
        (let (own (own-public names))
          (if own (sent-file own "application/manifest+json;charset=UTF-8")
            (let (icon (lambda (name type) (vector "src" (string-append (app-url) "assets/img/" name) "type" type "sizes" "512x512")))
-             (make-answer 200 '(("Content-Type" . "application/manifest+json;charset=UTF-8") ("Cache-Control" . "private, max-age=21600"))
+             (make-answer 200 (list '("Content-Type" . "application/manifest+json;charset=UTF-8") (file-age))
                (string->utf8 (go-json (list->vector (append ["name" (app-name) "short_name" (app-name) "start_url" (app-url) "icons" [(icon "logo.png" "image/png") (icon "logo.svg" "image/svg+xml")]] (if (setting-on? "pwa.STANDALONE" #f) ["display" "standalone"] []))))))))))
       ([".well-known" "change-password"] (redirect "/user/settings/account"))
       ([".well-known" "security.txt"] (own-or-usual names "security.txt"))

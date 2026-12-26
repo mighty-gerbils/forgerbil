@@ -29,7 +29,7 @@
 ;;; Users
 
 (define-api! "GET" "user" ["user"] (lambda (c) (signed! c) (ok (user-for c (call-user c)))))
-(def user-orders '(("oldest" . "created_unix") ("newest" . "created_unix DESC") ("reversealphabetically" . "name DESC") ("recentupdate" . "updated_unix DESC") ("leastupdate" . "updated_unix")))
+(def user-orders '(("oldest" . "created_unix, id") ("newest" . "created_unix DESC, id DESC") ("reversealphabetically" . "name DESC") ("recentupdate" . "updated_unix DESC, id DESC") ("leastupdate" . "updated_unix, id")))
 (def (seen-users c)
   (let ((me (call-user c)) (public "user.visibility = 0"))
     (cond ((or (not me) (eq? (call-only c) 'public)) [public]) ((site-admin? c) ["1 = 1"])
@@ -170,9 +170,8 @@
            (place (cond ((not (string=? ref "")) (let (found (named-commit directory ref)) (and found (cons (car found) names)))) ((begins "refs/heads/")) ((begins "refs/tags/")) ((object-id? (car names)) (let (id (commit-id directory (car names))) (and id (cons id (cdr names)))))
                         (else (let (id (branch-commit directory (home-of c))) (and id (cons id names)))))) (names (if place (clean-path (cdr place)) (missing))) (e (and (pair? names) (entry-at directory (car place) names))))
       (unless (and e (equal? (entry-type e) "blob")) (missing))
-      (let ((kind (if (equal? (entry-mode e) "120000") "symlink" "file")) (a (if media? (media-file (call-rq c) (row-id (call-repo c)) directory e) (raw-file directory e))))
-        (header! c "X-Gitea-Object-Type" kind) (header! c "X-Forgejo-Object-Type" kind) (header! c "Cache-Control" "private, max-age=300") (header! c "Access-Control-Expose-Headers" "Content-Disposition")
-        (header! c "Content-Disposition" (named-inline (entry-name e))) a))))
+      (let ((kind (if (equal? (entry-mode e) "120000") "symlink" "file")) (a (if media? (media-file (call-rq c) (row-id (call-repo c)) directory e) (raw-file (call-rq c) directory e))))
+        (header! c "X-Gitea-Object-Type" kind) (header! c "X-Forgejo-Object-Type" kind) (header! c "Cache-Control" "private, max-age=300") (header! c "Access-Control-Expose-Headers" "Content-Disposition") a))))
 (define-repo-api! "raw/*" code 1 (by-path #f))
 (define-repo-api! "media/*" code 1 (by-path #t))
 (define-repo-api! "languages" code 1
@@ -181,7 +180,7 @@
 ;;; Labels and milestones
 
 (def talk ["issue"])
-(def (either-unit! c) (unless (or (has-unit? c 2) (has-unit? c 3)) (missing)))
+(def (either-unit! c) (unless (or (reads? c 2) (reads? c 3)) (missing))) ; labels and milestones say what the issues are about
 ;; labels and comments come all at once unless a page is asked for, whatever ?limit= says: so does Forgejo
 (def (page-or-all c table condition values* order)
   (if (string=? (asked c "page") "")
@@ -200,7 +199,7 @@
   (lambda (c)
     (either-unit! c)
     (let* ((state (asked c "state")) (name (asked c "name")) (found (every-of [["repo_id = ?" (row-id (call-repo c))] (cond ((string=? state "closed") ["is_closed = 1"]) ((string=? state "open") ["is_closed = 0"]) (else #f)) (and (not (string=? name "")) ["lower(name) LIKE ? ESCAPE '\\'" (like (string-downcase name))])])))
-      (let-values (((l total) (found-page c "milestone" (car found) (cdr found) "deadline_unix, name"))) (paged! c total #f) (ok (map milestone-json l))))))
+      (let-values (((l total) (found-page c "milestone" (car found) (cdr found) "deadline_unix, name, id"))) (paged! c total #f) (ok (map milestone-json l))))))
 (def (milestone-named c name)
   (or (and (rx-find "^[0-9]{1,15}$" name) (row "SELECT * FROM milestone WHERE repo_id = ? AND id = ?" (row-id (call-repo c)) (string->number name))) (row "SELECT * FROM milestone WHERE repo_id = ? AND name = ?" (row-id (call-repo c)) name)))
 (define-repo-api! "milestones/:" talk #f (lambda (c id) (either-unit! c) (ok (milestone-json (or (milestone-named c id) (missing))))))
@@ -278,6 +277,6 @@
 (define-repo-api! "pulls/:/files" code 3
   (lambda (c index)
     (let* ((pr (the-pull c index)) (ends (ends-of c pr)) (directory (directory-of c)) (from (repo-by-id (hash-ref pr 'head_repo_id))) (repo (if (and from (can? (mode-by c (user-by-id (hash-ref from 'owner_id)) from) from 1 1)) from (call-repo c)))
-           (space (assoc (asked c "whitespace") '(("ignore-all" . "-w") ("ignore-change" . "-b") ("ignore-eol" . "--ignore-space-at-eol")))) (all (read-diff directory (append (if space [(cdr space)] []) [(car ends) (cdr ends) "--"]) 0)) (skip (asked c "skip-to"))
+           (space (assoc (asked c "whitespace") '(("ignore-all" . "-w") ("ignore-change" . "-b") ("ignore-eol" . "--ignore-space-at-eol")))) (all (read-diff directory (append (if space [(cdr space)] []) [(car ends) (cdr ends) "--"]) 0 repo-id: (row-id (call-repo c)))) (skip (asked c "skip-to"))
            (files (if (string=? skip "") all (let loop ((l all)) (cond ((null? l) all) ((string=? (dfile-name (car l)) skip) l) (else (loop (cdr l))))))) (part (part-of files c)))
       (commit-pages! c (length files) #f) (ok (if (and (null? part) (> (page-at c) 1)) null (map (cut changed-file-json <> repo (cdr ends)) part))))))

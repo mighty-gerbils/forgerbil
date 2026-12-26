@@ -2,8 +2,8 @@
 ;;; http_client.go, endpoint.go, modules/repository/repo.go). A SECURITY BOUNDARY: another server says where a file lies, so each address it names
 ;;; is looked at like one that somebody typed; and a file this server has already is only given to who may read a repository that has it, else it
 ;;; has to come from there, whole and by its right name. Nothing here is asked inside a transaction.
-(import :std/io :std/string/misc :std/encoding/json (only-in :std/misc/ports read-file-u8vector) "../text/patterns" "../template/value" "settings" "helpers" "db" (only-in "quota" room-for?) "git" "model" (only-in "web" log-line) (only-in "issue-write" id-of)
-        (only-in "hook-sender" ask-by make-rules read-by-parts why) "mirror-rows" "remotes" (only-in "forges" where-allowed tls parsed-answer whole-answer whole-setting fault-of-forge? fault-of-forge-words) "lfs")
+(import :std/io :std/string/misc :std/encoding/json "../text/patterns" "../template/value" "settings" "helpers" "db" (only-in "quota" room-for?) "git" "model" (only-in "web" log-line) (only-in "issue-write" id-of)
+        (only-in "hook-sender" ask-by make-rules read-by-parts why) "mirror-rows" "remotes" (only-in "forges" where-allowed tls parsed-answer whole-answer whole-setting fault-of-forge? fault-of-forge-words) (only-in "storage" kept-whole) "lfs")
 (export lfs-endpoint check-endpoint! bring-lfs! send-lfs!)
 
 (def media-type "application/vnd.git-lfs+json")
@@ -69,10 +69,10 @@
             (allowed-remote! endpoint doer #f)
             (for-each
              (lambda (files)
-               (when (until) (error "canceled"))
+               (when (until) (error "it was stopped, or takes too long: the rest comes with the next round"))
                (unless (room?) (error "there is no room for them: the quota is used up"))
                (if (string=? (remote-scheme endpoint) "file") (for-each (lambda (f) (try repo (car f) (lambda () (from-folder! id endpoint f)))) files)
-                 (for-each (lambda (o) (let (f (asked-of o files)) (when f (try repo (car f) (lambda () (download! id doer o f until)))))) (batch doer endpoint "download" files until))))
+                 (for-each (lambda (o) (let (f (asked-of o files)) (when (and f (not (until))) (try repo (car f) (lambda () (download! id doer o f until)))))) (batch doer endpoint "download" files until))))
              (in-parts wanted (batch-size))))))))
     (let (size (lfs-size id)) (run! "UPDATE repository SET lfs_size = ?, size = coalesce(git_size, 0) + ? WHERE id = ?" size size id))))
 (def (kept! id f fill) (let (wrong (take-lfs! id (car f) (cdr f) fill #t)) (when wrong (error (if (eq? wrong 'size) "what came isn't as long as it should be" "what came is another file")))))
@@ -92,22 +92,24 @@
 ;;; Sending, before git pushes the pointers. A file is held in memory meanwhile, so a very large one isn't sent
 
 (def most-to-send 268435456)
-(def (send-lfs! repo doer endpoint)
+(def (send-lfs! repo doer endpoint until)
   (let (id (id-of repo))
     (try repo "sending its files"
       (lambda ()
         (let (ours (filter (lambda (f) (and (lfs-row id (car f)) (lfs-there? (car f) (cdr f)))) (each-once (map cdr (pointers-in (repo-path repo))))))
           (when (and (pair? ours) endpoint (not (string=? (remote-scheme endpoint) "file")))
             (allowed-remote! endpoint doer #f)
-            (for-each (lambda (files) (for-each (lambda (o) (let (f (asked-of o files)) (when f (try repo (car f) (lambda () (upload! doer o f)))))) (batch doer endpoint "upload" files false))) (in-parts ours (batch-size)))))))))
-(def (upload! doer object f)
+            (for-each (lambda (files)
+                        (when (until) (error "it takes too long: the rest goes with the next round"))
+                        (for-each (lambda (o) (let (f (asked-of o files)) (when (and f (not (until))) (try repo (car f) (lambda () (upload! doer o f until)))))) (batch doer endpoint "upload" files until))) (in-parts ours (batch-size)))))))))
+(def (upload! doer object f until)
   (when (at object "error") (error (string-append "it says " (short-words (at object "error")))))
   (let ((link (link-in object "upload")) (verify (link-in object "verify"))
         (say (lambda (method link type body)
                (let-values (((status _ b) (ask-by (make-rules (where-allowed doer) whole-answer (tls)) (car link)
-                                            (append (cdr link) (if (find (lambda (h) (string-ci=? (car h) "content-type")) (cdr link)) [] [(cons "Content-Type" type)]) [(cons "Accept" media-type) '("User-Agent" . "git-lfs/3 (Forgerbil)")]) (seconds) false method body)))
+                                            (append (cdr link) (if (find (lambda (h) (string-ci=? (car h) "content-type")) (cdr link)) [] [(cons "Content-Type" type)]) [(cons "Accept" media-type) '("User-Agent" . "git-lfs/3 (Forgerbil)")]) (seconds) until method body)))
                  (unless (= status 200) (error (string-append "it says " (number->string status))))))))
     (when link                                ; else it has the file
       (when (> (cdr f) most-to-send) (error "it is too large to be sent"))
-      (say "PUT" link "application/octet-stream" (read-file-u8vector (lfs-path (car f))))
+      (say "PUT" link "application/octet-stream" (or (kept-whole "lfs" (lfs-place (car f))) (error "the file is missing")))
       (when verify (say "POST" verify media-type (string->utf8 (go-json (vector "oid" (car f) "size" (cdr f)))))))))

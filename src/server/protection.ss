@@ -90,7 +90,7 @@
     (let loop ((l (filter object-id? ids)))
       (and (pair? l)
            (let*-values (((some rest) (let cut-off ((l l) (n 0) (out [])) (if (or (null? l) (= n 200)) (values (reverse out) l) (cut-off (cdr l) (+ n 1) (cons (car l) out))))))
-             (or (ormap (lambda (id v) (and (not (verdict-verified v)) id)) some (check-commits directory (map (cut read-commit directory <>) some))) (loop rest)))))))
+             (or (ormap (lambda (id v) (and (not (verdict-verified v)) id)) some (check-commits directory (read-commits directory some))) (loop rest)))))))
 (def (branch-refusal directory rule branch old new allowed?)
   (def (not-there? . arguments) (not (string=? (string-trim (apply surely-git directory "rev-list" "--max-count=1" arguments)) "")))
   (cond
@@ -165,7 +165,7 @@
 ;; whoever pushes, as they are now; a job is known by its token only
 (def (pusher p) (if (actions-user? (push-user p)) (push-user p) (user-by-id (hash-ref (push-user p) 'id))))
 ;; did it move anything: a refused one leaves the repository as it was
-(def (push-moved? p) (not (equal? (push-before p) (all-refs (repo-path (push-repo p))))))
+(def (push-moved? p repo) (not (equal? (push-before p) (all-refs (repo-path repo))))) ; repo: as it is now, it may have been renamed meanwhile
 (def (forgotten-pushes age)                 ; names of those that began so many seconds ago
   (let (now (current-seconds)) (with-lock push-lock (lambda () (filter (lambda (name) (> (- now (push-since (hash-ref under-way name))) age)) (hash-keys under-way))))))
 
@@ -198,6 +198,8 @@
 (def (ref-refusal u repo directory key? ref old new)
   (let ((below (lambda (prefix) (and (string-prefix? prefix ref) (substring ref (string-length prefix) (string-length ref))))) (writes? (or key? (writes-to? u repo))) (here (string-append (hash-ref repo 'owner_name) "/" (hash-ref repo 'name))))
     (cond
+     ;; git would show one commit in the place of another wherever it is asked: our own git never looks at these, a clone's may
+     ((and new (below "refs/replace/")) "Refs below refs/replace/ aren't taken here: they would show one commit in the place of another.")
      ((wiki? repo) (cond ((below "refs/for/") "Pull requests are not supported on the wiki.") ((below "refs/pull/") (string-append "Invalid ref: " ref)) (writes? #f) (else (not-to here u)))) ; rules are for the code
      ((below "refs/heads/")
       => (lambda (branch)
@@ -258,10 +260,10 @@
 (def address "")                            ; of this server, for the hook
 (def (server-address) address)
 (def (push-environment name) [(string-append "FORGERBIL_PUSH=" name) (string-append "FORGERBIL_ADDRESS=" address)])
-;; git passes over a hook it can't run without a word: then nobody may push. listen: "inet4:0.0.0.0:3000"
+;; git passes over a hook it can't run without a word: then nobody may push.
 (def hooks-work? #f)
 (def (pushes-checked?) hooks-work?)
-(def (start-hooks! listen)
-  (set! address (string-append "http://" (rx-replace "^0\\.0\\.0\\.0:" (rx-replace "^inet[46]:" listen "") "127.0.0.1:")))
+(def (start-hooks!)
+  (set! address (string-append "http://" (reached-at)))
   (set! hooks-work? (andmap (lambda (name) (with-catch false (lambda () (string=? (string-trim (hook-says name)) "here")))) '("pre-receive" "proc-receive" "own/pre-receive" "own/update" "own/post-receive" "own/proc-receive"))))
 (def (hook-says name) (let (port (open-process [path: (string-append hooks "/" name) arguments: ["here?"] stderr-redirection: #t])) (let (s (read-line port #f)) (close-port port) (if (string? s) s ""))))

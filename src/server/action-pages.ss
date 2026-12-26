@@ -4,7 +4,7 @@
 (import "../text/lists" :std/io :std/net/http/server :std/string/misc "../text/patterns"
         "../template/value" "settings" "locale" "helpers" "db" "git" "model" "web" "page" (except-in "repo" status-object) (only-in "markup" markdown->html make-links make-names) (only-in "issue-write" id-of now) (only-in "issues" user-or-ghost issue-link)
         (only-in "issue-forms" define-form! define-open-form! define-long-action! json-answer json-error go-to whole yes?) (only-in "settings-pages" told) (only-in "code-pages" ago workflow-badge) (only-in "pulls" on-pull-page!) (only-in "action-settings" status-words status-object)
-        "action-logs" "action-runs" (except-in "action-events" text-at first-line) (only-in "action-tasks" steps-of task-by-id runner-by-id delete-run! alive) (only-in "runner-api" give-artifact in-folder)
+        "action-logs" "action-runs" (except-in "action-events" text-at first-line) (only-in "action-tasks" steps-of task-by-id runner-by-id delete-run! alive) (only-in "runner-api" give-artifact) (only-in "storage" with-kept-file)
         (except-in "../actions/yaml-tree" between) (except-in "../actions/jobs" true?))
 (export #t)
 
@@ -47,7 +47,7 @@
   (with-catch
    (lambda (e) (if (yaml-error? e) (values (tr-text "actions.runs.invalid_workflow_helper" (yaml-error-words e)) #f) (raise e)))
    (lambda ()
-     (let* ((events (workflow-events (read-workflow (workflow-text w)) cron-wrong)) (tree (read-workflow (workflow-text w))) (n (node-at tree "jobs")) (jobs (if (and n (eq? (node-kind n) 'map)) (map cdr (node-value n)) [])))
+     (let* ((tree (tree-of w)) (events (workflow-events tree cron-wrong)) (n (node-at tree "jobs")) (jobs (if (and n (eq? (node-kind n) 'map)) (map cdr (node-value n)) [])))
        (values (cond ((null? jobs) (tr-text "actions.runs.no_job")) ((andmap (lambda (j) (pair? (job-needs j))) jobs) (tr-text "actions.runs.no_job_without_needs"))
                      ((find (lambda (l) (not (or (string-contains l "${{") (member l labels)))) (append-all (map job-labels jobs))) => (lambda (l) (tr-text "actions.runs.no_matching_online_runner.helper" l))) (else ""))
                tree)))))
@@ -103,10 +103,19 @@
   (let ((old (text (hash-ref run 'pre_execution_error))) (code (or (hash-ref run 'pre_execution_error_code) 0)) (details (map detail-text (json-list (hash-ref run 'pre_execution_error_details)))))
     (cond ((not (string=? old "")) (html-text old)) ((eqv? code 0) "") ((and (< code (vector-length error-keys)) (vector-ref error-keys code)) => (lambda (k) (safe-text (apply tr (string-append "actions.workflow." k) details)))) (else (html-text (string-append "unsupported error: code=" (number code)))))))
 (def (detail-text v) (if (list? v) (string-append "[" (joined (map go-text v) " ") "]") (go-text v)))
-(def (warnings-of run)
-  (let ((codes (json-list (hash-ref run 'pre_execution_warning_codes))) (details (json-list (hash-ref run 'pre_execution_warning_details))))
-    (if (null? codes) (void)
-        (let loop ((c codes) (d details)) (if (null? c) [] (cons (if (eqv? (car c) 1) (safe-text (apply tr "actions.workflow.permissions_warning" (map detail-text (if (and (pair? d) (list? (car d))) (car d) ["" ""])))) (html-text (string-append "unsupported warning: code=" (go-text (car c))))) (loop (cdr c) (if (pair? d) (cdr d) []))))))))
+;; the secrets that the workflow asks for and this run doesn't get, as the workflow names them: whether there are such isn't told
+(def asked-for (make-hash-table-string))    ; run and version => names: the page asks again every second
+(def (secrets-kept-back run jobs)
+  (if (not (withheld? run)) []
+      (let (key (string-append (number->string (id-of run)) ":" (number->string (or (hash-ref run 'version) 0)) ":" (number->string (length jobs))))
+        (or (hash-get asked-for key)
+            (let (names (unique* (append-all (map (lambda (j) (let (b (hash-ref j 'workflow_payload)) (if (u8vector? b) (secrets-named (utf8->string b)) []))) jobs))))
+              (when (> (hash-length asked-for) 1000) (set! asked-for (make-hash-table-string))) (hash-put! asked-for key names) names)))))
+(def (warnings-of run jobs)
+  (let ((codes (json-list (hash-ref run 'pre_execution_warning_codes))) (details (json-list (hash-ref run 'pre_execution_warning_details))) (kept-back (secrets-kept-back run jobs)))
+    (def said (if (null? kept-back) [] [(html-text (string-append "Secrets were withheld from this run: " (joined kept-back ", ") ". It runs what is in a pull request from a fork; only workflows for pull_request_target, which run what is in the target branch, get secrets then."))]))
+    (if (null? codes) (if (null? said) (void) said)
+        (let loop ((c codes) (d details)) (if (null? c) said (cons (if (eqv? (car c) 1) (safe-text (apply tr "actions.workflow.permissions_warning" (map detail-text (if (and (pair? d) (list? (car d))) (car d) ["" ""])))) (html-text (string-append "unsupported warning: code=" (go-text (car c))))) (loop (cdr c) (if (pair? d) (cdr d) []))))))))
 (def (outcome jobs)
   (let (l (map (cut hash-ref <> 'status) jobs)) (cond ((null? l) 0) ((andmap (cut eqv? <> 4) l) 4) ((andmap (cut memv <> '(1 4)) l) 1) ((memv 3 l) 3) ((memv 2 l) 2) (else 0))))
 (def (time-running since)
@@ -177,7 +186,7 @@
               "jobs" (map (lambda (j) (vector "id" (id-of j) "name" (text (hash-ref j 'name)) "status" (status-name (hash-ref j 'status)) "canRerun" (and valid (over? (hash-ref j 'status)) writes) "duration" (time-text (seconds-taken j)))) jobs)
               "commit" (vector "localeWorkflow" (tr-text "actions.runs.workflow") "localeAllRuns" (tr-text "actions.runs.all_runs_link") "shortSHA" (short-id (hash-ref run 'commit_sha)) "link" (commit-link repo run) "pusher" (vector "displayName" (display-name u) "link" (user-link u))
                                "branch" (vector "name" (pretty-ref ref) "link" (ref-link repo ref) "isDeleted" (branch-gone? repo ref)))
-              "preExecutionError" (error-of run) "preExecutionWarnings" (warnings-of run))
+              "preExecutionError" (error-of run) "preExecutionWarnings" (warnings-of run jobs))
       "currentJob"
       (vector "title" (text (hash-ref job 'name)) "steps" (map (lambda (s) (vector "summary" (text (hash-ref s 'name)) "duration" (time-text (seconds-taken s)) "status" (status-name (hash-ref s 'status)))) steps) "allAttempts" (attempts repo run job admin?) "summaries" (if task (summaries rq repo task) [])))
      "logs" (vector "stepsLog" (if task (filter-map (cut log-of task steps <>) cursors) [])))))
@@ -210,8 +219,8 @@
         (let (headers (list '("Content-Type" . "application/zip") '("X-Content-Type-Options" . "nosniff") (cons "Content-Disposition" (named-file name))))
           (make-answer 200 headers (lambda (req res) (stream! rq res headers (lambda (take) (write-zip (map (lambda (a) (cons (hash-ref a 'artifact_path) (reader-of a))) l) take)))))))))
 (def (reader-of a)                          ; => (lambda (use) …): use gets the port
-  (let (path (in-folder (hash-ref a 'storage_path)))
-    (lambda (use) (if (equal? (hash-ref a 'content_encoding) "gzip") (let (p (open-process [path: "gzip" arguments: ["-dc" path] stdin-redirection: #f])) (unwind-protect (use p) (close-port p))) (call-with-input-file path use)))))
+  (lambda (use)
+    (with-kept-file "actions_artifacts" (hash-ref a 'storage_path) (lambda (path) (if (equal? (hash-ref a 'content_encoding) "gzip") (let (p (open-process [path: "gzip" arguments: ["-dc" path] stdin-redirection: #f])) (unwind-protect (use p) (close-port p))) (call-with-input-file path use))))))
 (def crcs (list->vector (map (lambda (n) (let loop ((c n) (k 8)) (if (zero? k) c (loop (if (odd? c) (bitwise-xor #xEDB88320 (arithmetic-shift c -1)) (arithmetic-shift c -1)) (- k 1))))) (iota 256))))
 (def (crc-on c bytes n) (let loop ((i 0) (c c)) (if (= i n) c (loop (+ i 1) (bitwise-xor (vector-ref crcs (bitwise-and (bitwise-xor c (u8vector-ref bytes i)) 255)) (arithmetic-shift c -8))))))
 (def (little n count) (let ((b (make-u8vector count 0))) (let loop ((i 0) (n n)) (if (= i count) b (begin (u8vector-set! b i (bitwise-and n 255)) (loop (+ i 1) (arithmetic-shift n -8)))))))
@@ -256,9 +265,14 @@
 ;;; A stranger's pull request: whether its workflows wait for somebody, and who may let them
 
 (def (may-trust? mode u repo) (and u (or (at-least? mode 3) (on? (hash-ref u 'is_admin)) (writes? mode repo))))
+;; "once" counts for what somebody saw: Forgejo's form doesn't say what that was, so it is remembered here
+(def shown (make-hash-table-string))        ; somebody and a pull request => the number of the last run that waited when they saw its page
+(def (shown-key u pr) (string-append (number->string (id-of u)) ":" (number->string (id-of pr))))
+(def (remember-shown! u pr) (let (l (waiting-runs pr)) (when (pair? l) (when (> (hash-length shown) 10000) (set! shown (make-hash-table-string))) (hash-put! shown (shown-key u pr) (greatest-of (map id-of l))))))
 (on-pull-page!
  (lambda (rq repo mode pr)
    (when (reads? mode repo)
+     (when (may-trust? mode (rq-user rq) repo) (remember-shown! (rq-user rq) pr))
      (let (how (trust pr repo (user-by-id (value "SELECT poster_id FROM issue WHERE id = ?" (hash-ref pr 'issue_id)))))
        (put! rq 'PullRequestPosterIsNotTrustedWithActions (eq? how 'no) 'PullRequestPosterIsExplicitlyTrustedWithActions (eq? how 'explicitly) 'PullRequestPosterIsImplicitlyTrustedWithActions (eq? how 'implicitly) 'SomePullRequestRunsNeedApproval (pair? (waiting-runs pr)) 'UserCanDelegateTrustWithPullRequest (may-trust? mode (rq-user rq) repo))))))
 (define-long-action! "action-user-trust"
@@ -267,7 +281,7 @@
       (def (done) (redirect (string-append (issue-link repo (hash-ref i 'index) #t) "#pull-request-trust-panel")))
       (if (not (and pr (reads? mode repo) (may-trust? mode u repo))) (not-found rq)
           (match (form-value form "trust")
-            ("always" (trust-always! (id-of u) (id-of repo) poster) (done)) ("once" (trust-once! (id-of u) pr) (done)) ("deny" (turn-away! pr) (done)) ("revoke" (trust-no-more! (id-of repo) poster) (done))
+            ("always" (trust-always! (id-of u) (id-of repo) poster) (done)) ("once" (unless (trust-once! (id-of u) pr (hash-ref shown (shown-key u pr) 0)) (flash! rq "error" "Nothing was started: more was pushed since you saw this page. Look at what is there now, then decide.")) (done)) ("deny" (turn-away! pr) (done)) ("revoke" (trust-no-more! (id-of repo) poster) (done))
             (else (words 400 "Trust how?")))))))
 
 (def (empty-answer) (json-answer 200 (make-hash-table)))

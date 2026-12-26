@@ -11,6 +11,14 @@
 (def (id-of r) (hash-ref r 'id))
 (def (pull? i) (on? (hash-ref i 'is_pull)))
 (def (closed? i) (on? (hash-ref i 'is_closed)))
+;; characters in the text of an issue or a comment, four times what GitHub takes; Forgejo has no limit
+(def most-written 262144)
+(def (too-long? s) (and (string? s) (> (string-length s) most-written)))
+;; the first so many different ones of a list
+(def (different l most)
+  (let (seen (make-hash-table))
+    (let loop ((l l) (out []))
+      (cond ((or (null? l) (>= (hash-length seen) most)) (reverse out)) ((hash-get seen (car l)) (loop (cdr l) out)) (else (hash-put! seen (car l) #t) (loop (cdr l) (cons (car l) out)))))))
 
 ;; (insert! "table" 'column value …) => the new row's id
 (def (insert! table . fields)
@@ -49,9 +57,10 @@
 
 ;;; References: #12 in a text puts a line into issue 12 (models/issues/issue_xref.go). Actions: 0 none, 1 closes, 2 reopens, 3 no longer there.
 
-;; texts: the title is plain, the rest Markdown; comment: 0 for the issue itself
+;; texts: the title is plain, the rest Markdown; comment: 0 for the issue itself. In a transaction everybody waits for this, so the texts are read before
+;; it (`reading` in markup), and two thousand issues in one text are enough
 (def (add-references! u repo i comment texts again?)
-  (let* ((found (append-map* references-in texts)) (from (id-of i))
+  (let* ((found (different (append-map* references-in texts) 2000)) (from (id-of i))
          (wanted (foldl (lambda (r out)
                           (let* ((there (if (car r) (let (names (string-split (car r) #\/)) (let (owner (user-by-name (car names))) (and owner (repo-by-name owner (cadr names))))) repo)) (target (and there (issue-row there (cadr r)))))
                             (if (or (not target) (eqv? (id-of target) from)) out
@@ -71,7 +80,7 @@
 
 ;; the users a text names who may read it, but not who wrote it; an organisation's teams aren't ported
 (def (note-mentions! u repo i s)
-  (let (found (filter-map (lambda (name) (let (m (user-by-name name)) (and m (eqv? (hash-ref m 'type) 0) (not (eqv? (id-of m) (id-of u))) (may-read? m repo (pull? i)) m))) (unique (map string-downcase (mentions-in s)))))
+  (let (found (filter-map (lambda (name) (let (m (user-by-name name)) (and m (eqv? (hash-ref m 'type) 0) (not (eqv? (id-of m) (id-of u))) (may-read? m repo (pull? i)) m))) (different (map string-downcase (mentions-in s)) 1000)))
     (for-each (lambda (m)
                 (if (value "SELECT id FROM issue_user WHERE uid = ? AND issue_id = ?" (id-of m) (id-of i)) (run! "UPDATE issue_user SET is_mentioned = 1 WHERE uid = ? AND issue_id = ?" (id-of m) (id-of i))
                   (insert! "issue_user" 'uid (id-of m) 'issue_id (id-of i) 'is_read 0 'is_mentioned 1)))
@@ -171,11 +180,14 @@
       (run! "UPDATE issue SET is_closed = ?, closed_unix = ? WHERE id = ?" (if close? 1 0) (if close? (now) 0) id)
       (count-labels! id) (count-milestone! (hash-ref i 'milestone_id))
       (let (comment (add-comment! u repo i (if close? 2 1)))
-        (when close? (stop-watch! u repo i))
+        (when close? (stop-watch! u repo i) (when (pull? i) (drop-plan! u repo i (value "SELECT id FROM pull_request WHERE issue_id = ?" id)))) ; or it would be merged as soon as it is open again
         (feed! u repo (pull? i) (if (pull? i) (if close? 14 15) (if close? 12 13)) (feed-text i "") comment)
         (notify! u repo i comment))
       (tell! u repo 'issue i (if close? "closed" "reopened") commit: commit) (post! u repo i (if close? 'close 'reopen) commit: commit in: from)
       #t))))
+;; a merge that was planned isn't any more
+(def (drop-plan! u repo i pull-id)
+  (when (value "SELECT id FROM pull_auto_merge WHERE pull_id = ?" pull-id) (run! "DELETE FROM pull_auto_merge WHERE pull_id = ?" pull-id) (add-comment! u repo i 35)))
 (def (count-labels! issue) (for-each (lambda (r) (count-label! (hash-ref r 'label_id))) (rows "SELECT label_id FROM issue_label WHERE issue_id = ?" issue)))
 (def (stop-watch! u repo i)
   (let (w (row "SELECT * FROM stopwatch WHERE user_id = ? AND issue_id = ?" (id-of u) (id-of i)))

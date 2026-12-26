@@ -1,6 +1,6 @@
 ;;; activity.ss: what happened, as the dashboard shows it, one's own or an organisation's (models/activities): the feed and the heatmap.
 (import "../text/lists" :std/string/misc :std/encoding/json "../text/patterns" "../template/value" "settings" "locale" "helpers" "db" "model" (only-in "signatures" check verification-object) "page" "web" "repo")
-(export dashboard feed-by show-heatmap! show-feed! day-start infos pushed kind)
+(export dashboard feed-by show-heatmap! show-feed! day-start infos pushed kind op-unit read-units)
 
 (def kinds
   '#("" "create_repo" "rename_repo" "star_repo" "watch_repo" "commit_repo" "create_issue" "create_pull_request" "transfer_repo" "push_tag" "comment_issue" "merge_pull_request" "close_issue" "reopen_issue" "close_pull_request"
@@ -46,26 +46,42 @@
       'GetBranch (after ref "refs/heads/") 'GetTag (after ref "refs/tags/") 'GetIssueInfos (infos content) 'GetIssueTitle issue-title 'GetCommentLink (lambda _ (string-append link (if (value "SELECT id FROM issue WHERE repo_id = ? AND \"index\" = ? AND is_pull = 1" (of 'repo_id) (or (string->number (car (infos content))) 0)) "/pulls/" "/issues/") (car (infos content)) (if (> (or (of 'comment_id) 0) 0) (string-append "#issuecomment-" (number->string (of 'comment_id))) "")))
       'GetCreate (of 'created_unix) 'Repo (new-object 'Repository 'ComposeMetas (lambda _ (go-map 'names (reference-names repo doer (repo-path repo))))))))
 
+;; which part of a repository an action is about; the others (made, renamed, given away) are for who may see anything of it
+(def op-units '((1 5 9 16 17 18 19 20) (2 6 10 12 13) (3 7 11 14 15 21 22 25 26 27) (3 23) (4 24))) ; 23: a comment on a pull request, by itself since a token needs another scope for it
+(def (op-unit k) (let (p (find (lambda (p) (memv k (cdr p))) op-units)) (and p (car p))))
+;; as a condition on `action` and `repository`, after one that says which repositories me (a row or #f) may see at all: only what is
+;; about a part they may read (a team may give the wiki alone). also: (unit and actions) => a condition besides, or #f. => text and values
+(def (read-units me (also (lambda (p) #f)))
+  (let* ((off ((vector-ref switched-off 0))) (numbers (lambda (l) (string-append "(" (joined (map number->string l) ", ") ")"))) (all? (or (not me) (on? (hash-ref me 'is_admin)) (actions-user? me))) (id (and me (hash-ref me 'id)))
+         (parts (filter (lambda (p) (not (memv (car p) off))) op-units)))
+    (def (part p)
+      (let ((unit (number->string (car p))) (more (also p)))
+        (string-append " OR (action.op_type IN " (numbers (cdr p)) " AND repository.id IN (SELECT repo_id FROM repo_unit WHERE type = " unit ")"
+          (if all? "" (string-append " AND (" (if (on? (hash-ref me 'is_restricted)) "" "repository.is_private = 0 OR ") "repository.owner_id = ? OR repository.id IN (SELECT repo_id FROM collaboration WHERE user_id = ? AND mode > 0)"
+                                     " OR repository.id IN (SELECT team_repo.repo_id FROM team_repo JOIN team_user ON team_user.team_id = team_repo.team_id JOIN team ON team.id = team_repo.team_id WHERE team_user.uid = ? AND (team.authorize >= 3 OR team.id IN (SELECT team_id FROM team_unit WHERE type = " unit " AND access_mode > 0))))"))
+          (if more (string-append " AND (" more ")") "") ")")))
+    (values (string-append " AND (action.op_type NOT IN " (numbers (append-all (map cdr op-units))) (string-concatenate (map part parts)) ")")
+            (if all? [] (append-all (map (lambda (_) [id id id]) parts))))))
 ;; the feed of the signed-in user: what they did or watch, in repositories they may still read; or org's, as they may see it
 (def (feed-of u org condition . values*)
-  (let-values (((readable who) (readable-condition u)))
-    (values (string-append " FROM action JOIN repository ON repository.id = action.repo_id WHERE action.user_id = ? AND " readable
+  (let-values (((readable who) (readable-condition u)) ((units mine) (read-units u)))
+    (values (string-append " FROM action JOIN repository ON repository.id = action.repo_id WHERE action.user_id = ? AND " readable units
                            (if (on? (hash-ref u 'is_admin)) "" (string-append " AND (action.act_user_id = ? OR action.act_user_id IN (SELECT id FROM user WHERE keep_activity_private = 0 AND visibility IN (0, 1)) OR action.act_user_id IN (SELECT id FROM user WHERE type = 1 AND id IN " (if org "(?)" "(SELECT org_id FROM team_user WHERE uid = ?)") "))")) condition)
-            (let (whose (hash-ref (or org u) 'id)) (append [whose] who (if (on? (hash-ref u 'is_admin)) [] [(hash-ref u 'id) whose]) values*)))))
+            (let (whose (hash-ref (or org u) 'id)) (append [whose] who mine (if (on? (hash-ref u 'is_admin)) [] [(hash-ref u 'id) whose]) values*)))))
 
 (def (day-start s) (day-seconds s))
 ;; what somebody did, or what happened in an organisation, as viewer (a row or #f) may see it
 (def (feed-by who viewer condition . values*)
-  (let-values (((readable given) (readable-condition viewer)))
+  (let-values (((readable given) (readable-condition viewer)) ((units mine) (read-units viewer)))
     (let ((id (hash-ref who 'id)) (all? (and viewer (on? (hash-ref viewer 'is_admin)))))
-      (values (string-append " FROM action JOIN repository ON repository.id = action.repo_id WHERE action.user_id = ? AND " readable (if (eqv? (hash-ref who 'type) 1) "" " AND action.act_user_id = action.user_id")
+      (values (string-append " FROM action JOIN repository ON repository.id = action.repo_id WHERE action.user_id = ? AND " readable units (if (eqv? (hash-ref who 'type) 1) "" " AND action.act_user_id = action.user_id")
                              (cond (all? "") (viewer " AND (action.act_user_id IN (?, ?) OR action.act_user_id IN (SELECT id FROM user WHERE keep_activity_private = 0 AND visibility IN (0, 1)))") (else " AND action.act_user_id IN (SELECT id FROM user WHERE keep_activity_private = 0 AND visibility = 0)")) condition)
-              (append [id] given (cond (all? []) (viewer [(hash-ref viewer 'id) (if (eqv? (hash-ref who 'type) 1) id (hash-ref viewer 'id))]) (else [])) values*)))))
+              (append [id] given mine (cond (all? []) (viewer [(hash-ref viewer 'id) (if (eqv? (hash-ref who 'type) 1) id (hash-ref viewer 'id))]) (else [])) values*)))))
 (def (show-heatmap! rq from given)
   (let (l (apply rows (string-append "SELECT action.created_unix / 900 * 900 AS at, count(action.user_id) AS n" from " GROUP BY at ORDER BY at") given))
     (put! rq 'HeatmapData (map (lambda (r) (vector "timestamp" (hash-ref r 'at) "contributions" (hash-ref r 'n))) l) 'HeatmapTotalContributions (sum-of (map (cut hash-ref <> 'n) l)))))
 (def (show-feed! rq viewer from given size number) ; => how many there are
-  (put! rq 'Feeds (map (cut action-object <> viewer) (apply rows (string-append "SELECT action.*" from " ORDER BY action.created_unix DESC LIMIT ? OFFSET ?") (append given [size (* size (- number 1))]))))
+  (put! rq 'Feeds (map (cut action-object <> viewer) (apply rows (string-append "SELECT action.*" from " ORDER BY action.created_unix DESC, action.id DESC LIMIT ? OFFSET ?") (append given [size (* size (- number 1))]))))
   (apply value (string-append "SELECT count(*)" from) given))
 ;; org, team: rows; the page's data about them is there already
 (def (dashboard rq (org #f) (team #f) (team-object #f))
@@ -82,6 +98,6 @@
           (put! rq 'HeatmapData (map (lambda (r) (vector "timestamp" (hash-ref r 'at) "contributions" (hash-ref r 'n))) l) 'HeatmapTotalContributions (sum-of (map (cut hash-ref <> 'n) l))))))
     (let-values (((from given) (if day (feed-of u org (string-append in-team " AND action.created_unix >= ? AND action.created_unix <= ?") day (+ day 86399)) (feed-of u org in-team))))
       (let (count (apply value (string-append "SELECT count(*)" from) given))
-        (put! rq 'Feeds (map (cut action-object <> u) (apply rows (string-append "SELECT action.*" from " ORDER BY action.created_unix DESC LIMIT ? OFFSET ?") (append given [size (* size (- number 1))])))
+        (put! rq 'Feeds (map (cut action-object <> u) (apply rows (string-append "SELECT action.*" from " ORDER BY action.created_unix DESC, action.id DESC LIMIT ? OFFSET ?") (append given [size (* size (- number 1))])))
           'Page (pagination count size number 5 (string-append "date=" (query-escape date))))))
     (page rq 200 "user/dashboard/dashboard")))

@@ -3,7 +3,7 @@
 ;;; git is asked before a transaction begins.
 (import :std/net/http/server :std/string/misc "../text/patterns"
         "../template/value" "settings" "locale" "helpers" "db" "files" "events" "git" "model" "protection" "web" "repo" "markup" "commits" "issues" "issue-view" "issue-write" "issue-forms" "pulls" (only-in "merges" note-form))
-(export code-lines cut-around pending-review last-review submit! keep-pending! known-id stale-for? pointed-at add-remark! tell-of-remark! may-ask? may-be-asked? ask! ask-no-more! may-ask-team? ask-team! ask-team-no-more! asked-team? official?)
+(export code-lines cut-around pending-review waiting-texts last-review submit! keep-pending! known-id stale-for? pointed-at add-remark! tell-of-remark! may-ask? may-be-asked? ask! ask-no-more! may-ask-team? ask-team! ask-team-no-more! asked-team? official?)
 
 (def (pending-review u i) (row "SELECT * FROM review WHERE issue_id = ? AND reviewer_id = ? AND type = 0 ORDER BY id LIMIT 1" (id-of i) (id-of u)))
 (def (last-review i id types) (row (string-append "SELECT * FROM review WHERE issue_id = ? AND reviewer_id = ? AND original_author_id = 0 AND type IN (" types ") ORDER BY id DESC LIMIT 1") (id-of i) id))
@@ -26,7 +26,7 @@
 
 ;; => the comment that shows it, or #f: nothing is said
 (def (submit! u repo i type content commit stale? files: (files []))
-  (let* ((pending (pending-review u i)) (lines (if pending (rows "SELECT id, content FROM comment WHERE type = 21 AND review_id = ? ORDER BY id" (id-of pending)) [])) (counts? (memv type '(1 3))))
+  (let* ((stale? (or stale? (and (memv type '(1 3)) (moved-since? i commit)))) (pending (pending-review u i)) (lines (if pending (rows "SELECT id, content FROM comment WHERE type = 21 AND review_id = ? ORDER BY id" (id-of pending)) [])) (counts? (memv type '(1 3))))
     (if (and (not (eqv? type 1)) (null? lines) (blank-text? content)) #f
       (let (official (and counts? (official? u repo i)))
         (when counts? (unofficial! i (id-of u)))
@@ -48,21 +48,28 @@
 ;; is what someone saw at that commit no longer what the pull request is
 (def (stale-for? directory pr commit)
   (let ((head (commit-id directory (head-ref pr))) (base (branch-commit directory (text (hash-ref pr 'base_branch)))))
-    (and (not (equal? head commit)) (or (not head) (not base) (not (equal? "" (git-text directory "diff" "--name-only" "-z" head commit base "--")))))))
+    (and (not (equal? head commit)) (or (not head) (not base) (eq? 'yes (differs? directory head commit base))))))
+(def (differs? directory head commit base)  ; yes or no; what git can't say is a yes, and isn't kept
+  (with-catch (lambda (_) 'yes)
+    (lambda () (remembered [directory 'differs head commit base] (lambda () (let-values (((code out _) (whole-git directory ["diff" "--name-only" "-z" head commit base "--"] seconds: (if (in-one?) 5 120)))) (if (and (eqv? code 0) (zero? (u8vector-length out))) 'no 'yes)))))))
+;; the same once more, in the transaction that keeps the review: commits may have come since its caller asked, and those nobody approved
+(def (moved-since? i commit) (let* ((pr (row "SELECT * FROM pull_request WHERE issue_id = ?" (id-of i))) (base (and pr (repo-by-id (hash-ref pr 'base_repo_id))))) (and base (stale-for? (repo-path base) pr commit))))
 ;; words for a review that is still being written, which nobody else sees. => its id
 (def (keep-pending! u i content commit)
   (let (pending (pending-review u i))
     (if (not pending) (new-review! u i 0 content commit #f #f)
       (begin (run! "UPDATE review SET content = ?, commit_id = ?, updated_unix = ? WHERE id = ?" content commit (now) (id-of pending)) (id-of pending)))))
+;; what somebody has written in a review that isn't sent yet: read before the transaction that sends it
+(def (waiting-texts u i) (let (p (pending-review u i)) (if p (map (lambda (r) (text (hash-ref r 'content))) (rows "SELECT content FROM comment WHERE type = 21 AND review_id = ?" (id-of p))) [])))
 (def (submit-form rq u repo mode directory i form)
   (let* ((said (form-value form "type")) (type (cond ((assoc said '(("approve" . 1) ("comment" . 2) ("reject" . 3) ("" . 2))) => cdr) (else #f))) (given (form-value form "commit_id")) (commit (known-id directory given)) (files (files-of repo i)) (told (lambda (words) (flash! rq "error" words) (go-to files))))
     (cond
      ((not type) (plain 400 "No such kind of review.\n")) ((not (or commit (and (eqv? type 2) (string=? given "")))) (plain 400 "No such commit.\n"))
      ((and (memv type '(1 3)) (mine? u i)) (told (tr-text (if (eqv? type 1) "repo.issues.review.self.approval" "repo.issues.review.self.rejection"))))
-     ((kept-out u repo mode i) => values)
+     ((kept-out u repo mode i) => values) ((too-long? (form-value form "content")) (told (string-append (tr-text "form.Content") (tr-text "form.max_size_error" (number->string most-written)))))
      (else
       (let* ((stale? (and (memv type '(1 3)) (stale-for? directory (row "SELECT * FROM pull_request WHERE issue_id = ?" (id-of i)) commit)))
-             (id (in-transaction (lambda () (submit! u repo i type (form-value form "content") (or commit "") stale? files: (sent-files form))))))
+             (id (reading (cons (form-value form "content") (waiting-texts u i)) (lambda () (in-transaction (lambda () (submit! u repo i type (form-value form "content") (or commit "") stale? files: (sent-files form))))))))
         (if id (go-to (at-comment repo i id)) (told (tr-text "repo.issues.review.content.empty"))))))))
 
 ;;; A remark on lines
@@ -116,13 +123,14 @@
     (cond
      ((or (not (member origin '("timeline" "diff"))) (not (member side '("previous" "proposed"))) (string=? path "")) (plain 400 "This form is not complete.\n"))
      ((string=? content "") (flash! rq "error" (string-append (tr-text "form.Content") (tr-text "form.require_error"))) (redirect (files-of repo i)))
+     ((too-long? content) (flash! rq "error" (string-append (tr-text "form.Content") (tr-text "form.max_size_error" (number->string most-written)))) (redirect (files-of repo i)))
      ((zero? line) (plain 400 "No such line.\n")) ((not (<= 0 extra (- (code-lines) 1))) (plain 400 (if (< extra 0) "extra_lines_count must be >= 0\n" (string-append "a code comment may span at most " (number->string (code-lines)) " lines\n"))))
      ((and (> reply 0) (not answered)) (not-found rq)) ((kept-out u repo mode i) => values)
      (else
       (let* ((known? (and (> reply 0) (not pending?) (value "SELECT id FROM comment WHERE issue_id = ? AND tree_path = ? AND line = ? AND type = 21 LIMIT 1" (id-of i) path line))) (review (if known? answered (pending-review u i))) (latest (known-id directory (of "latest_commit_id"))))
         (let-values (((commit at patch invalidated?) (pointed-at directory i pr review path line extra (known-id directory (let (before (of "before_commit_id")) (if (string=? before "") (text (hash-ref pr 'merge_base)) before))) latest)))
           (if (not commit) (plain 400 "No such line.\n")
-            (let (id (in-transaction
+            (let (id (reading (cons content (if (or known? pending?) [] (waiting-texts u i))) (lambda () (in-transaction
                       (lambda ()
                         (let* ((review (if known? answered (pending-review u i))) (in (if review (id-of review) (new-review! u i 0 "" (or latest commit) #f #f)))
                                (id (add-remark! u repo i in content path extra commit at patch invalidated?)))
@@ -130,7 +138,7 @@
                           (cond
                            (known? (tell-of-remark! u repo i id content))
                            ((not pending?) (submit! u repo i 2 "" (or latest commit) #f)))
-                          id))))
+                          id))))))
               (conversation-answer rq u repo o mode directory i (row "SELECT * FROM comment WHERE id = ?" id) origin (hash-ref i 'index))))))))))
 
 (def (may-mark? u repo mode i) (or (mine? u i) (can? mode repo 3 2) (official? u repo i)))
@@ -181,7 +189,7 @@
 ;; A team: of the organisation that owns the repository, and one that sees it (Forgejo asks that of private repositories only)
 (def (may-ask-team? u repo i team add?)
   (and team (eqv? (hash-ref team 'org_id) (hash-ref repo 'owner_id)) (may-ask? u repo i)
-       (or (not add?) (value "SELECT id FROM team_repo WHERE team_id = ? AND repo_id = ?" (id-of team) (id-of repo))) #t))
+       (or (not add?) (and (knows-teams? u repo) (value "SELECT id FROM team_repo WHERE team_id = ? AND repo_id = ?" (id-of team) (id-of repo)))) #t))
 (def (asked-team? i team) (row "SELECT * FROM review WHERE issue_id = ? AND reviewer_team_id = ? ORDER BY id DESC LIMIT 1" (id-of i) (id-of team)))
 (def (official-team? team repo i)
   (let (rule (rule-for (id-of repo) (text (value "SELECT base_branch FROM pull_request WHERE issue_id = ?" (id-of i)))))

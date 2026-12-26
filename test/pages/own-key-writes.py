@@ -29,10 +29,10 @@ def said(repo="drew/talk", branch="main", n=6, api=True):   # who made each comm
             out.append(" ".join([signed, *(re.sub(r" \d+ [+-]\d+$", "", l) for l in head.split("\n") if re.match("(author|committer) ", l)), repr(words), str(v.get("verified")), str(v.get("reason")), str(v.get("signer"))]))
         return (0, None, None, "\n".join(out))
     step.__doc__ = f"what is said of {repo} {branch}"; return step
-def page(who, path):                         # all that a page says
+def page(who, path):                         # all that a page says. Ten digits may be a commit that has no letter in its name, so they stay
     def step(base):
         x = w.compare.fetch(f.r.who_asks(base, who), base, f.fill(base, path)); t = w.compare.pieces(x[1], x[2]) if x[0] == 200 else []
-        return (x[0], None, None, "\n".join(re.sub(r"git: \d+ KiB|^\d+$|\d\d:\d\d:\d\d|\b[0-9a-f]{64}\b", "…", re.sub(r'data-test-name="repo-size"[^>]*|^[\d.]+$|^(?:Ki)?B$|(data-(?:previewable|line-wrap)-extensions)="[^"]*"|(datetime|title)="[^"]*\d\d:\d\d[^"]*"|value="[0-9a-f]{64}"', "", l)) for l in t))
+        return (x[0], None, None, "\n".join(re.sub(r"git: \d+ KiB|^(?!\d{10}$)\d+$|\d\d:\d\d:\d\d|\b[0-9a-f]{64}\b", "…", re.sub(r'data-test-name="repo-size"[^>]*|^(?!\d{10}$)[\d.]+$|^(?:Ki)?B$|(data-(?:previewable|line-wrap)-extensions)="[^"]*"|(datetime|title)="[^"]*\d\d:\d\d[^"]*"|value="[0-9a-f]{64}"', "", l)) for l in t))
     step.__doc__ = f"{who} sees {path}"; return step
 def text(who, path):                         # an address that answers with a text
     def step(base):

@@ -178,7 +178,8 @@
 (def (make-primary! u e)
   (keep-for-reports! u)
   (run! "UPDATE user SET email = ?, updated_unix = ? WHERE id = ?" (hash-ref e 'email) (current-seconds) (id-of u))
-  (run! "UPDATE email_address SET is_primary = (id = ?) WHERE uid = ?" (id-of e) (id-of u)))
+  (run! "UPDATE email_address SET is_primary = (id = ?) WHERE uid = ?" (id-of e) (id-of u))
+  (run! "DELETE FROM forgejo_auth_token WHERE uid = ? AND purpose IN ('password_reset', 'user_activation')" (id-of u))) ; links in letters to the old address
 
 ;;; The profile
 

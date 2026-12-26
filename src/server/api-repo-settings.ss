@@ -3,14 +3,15 @@
 ;;; as for the pages. As in Forgejo an archived repository's settings can be changed, or it could never be brought back.
 (import "../text/lists" :std/net/http/server :std/string/misc "../text/patterns"
         "../template/value" "settings" "helpers" "db" "model" "web" "api" "api-objects" (except-in "api-read" words) "api-orgs" (only-in "api-write" admin! nothing) (only-in "api-repos" size! name! may-be!)
-        (only-in "issue-view" unit-config config-on?) (only-in "pulls" text-of-config styles) (only-in "issue-write" blocked?) (only-in "accounts" key-line-of site?) "orgs" "repositories" "repo-changes"
+        (only-in "issue-view" unit-config config-on?) (only-in "pulls" text-of-config styles people-told) (only-in "issue-write" blocked?) (only-in "accounts" key-line-of site?) "orgs" "repositories" "repo-changes"
         (only-in "repo-settings" outside-url? tracker-format?) (only-in "protection-pages" begin-at!))
 (export #t)
 
 ;; an address below repos/:/: for whoever may change the settings; a token for some repositories may not
-(def (define-admin! method pattern handler)
+;; visitors: 401, or 403 where Forgejo asks for the rights first
+(def (define-admin! method pattern handler visitors: (visitors 401))
   (define-api! method (if (string=? pattern "") "repos/:/:" (string-append "repos/:/:/" pattern)) code
-    (lambda (c owner name . rest) (enter-repo! c owner name) (signed! c) (admin! c) (apply handler c (call-repo c) rest))))
+    (lambda (c owner name . rest) (enter-repo! c owner name) (when (= visitors 401) (signed! c)) (admin! c) (signed! c) (apply handler c (call-repo c) rest))))
 (def (reaches! c) (when (< (reach (call-only c) (call-owner c) (call-repo c)) 2) (stop 403 "This token may only read in this repository.")))
 (def (define-signed! method pattern handler) ; for whoever is somebody and sees the repository
   (define-api! method (string-append "repos/:/:/" pattern) code
@@ -132,7 +133,9 @@
 (def (users c l) (map (cut user-for c <>) l))
 (def (listed-users c table order condition . values*) (let-values (((l total) (found-page c table condition values* order))) (paged! c total #f) (ok (users c l))))
 (def (account name) (or (user-by-name name) (stop 422 (string-append "user does not exist [uid: 0, name: " name "]"))))
-(define-signed! "GET" "collaborators" (lambda (c repo) (listed-users c "user JOIN collaboration ON collaboration.user_id = user.id" "collaboration.id" "collaboration.repo_id = ?" (row-id repo))))
+;; members who hide it and hidden accounts aren't told to who doesn't belong there. => text and values
+(def (told-here c repo) (people-told (call-user c) repo (or (admin? c) (member-of? (me c) (row-id (call-owner c))))))
+(define-signed! "GET" "collaborators" (lambda (c repo) (let-values (((told whom) (told-here c repo))) (apply listed-users c "user JOIN collaboration ON collaboration.user_id = user.id" "collaboration.id" (string-append "collaboration.repo_id = ?" told) (row-id repo) whom))))
 (define-signed! "GET" "collaborators/:" (lambda (c repo name) (if (collaborator repo (row-id (account name))) (nothing 204) (missing))))
 (define-admin! "PUT" "collaborators/:"
   (lambda (c repo name)
@@ -149,14 +152,16 @@
       (let* ((mode (access-mode u (call-owner c) repo)) (name (vector-ref modes (if (rights? mode) (rights-level mode) mode)))) (ok (vector "permission" name "role_name" name "user" (user-for c u)))))))
 (define-signed! "GET" "assignees"
   (lambda (c repo)
+    (let*-values (((told whom) (told-here c repo)))
     (let* ((id (row-id repo)) (owner (call-owner c))
-           (l (rows "SELECT * FROM user WHERE is_active = 1 AND (id IN (SELECT user_id FROM access WHERE repo_id = ? AND mode >= 2) OR id IN (SELECT team_user.uid FROM team_user JOIN team_repo ON team_repo.team_id = team_user.team_id JOIN team_unit ON team_unit.team_id = team_user.team_id WHERE team_repo.repo_id = ? AND (team_unit.access_mode >= 2 OR (team_unit.access_mode = 1 AND team_unit.type = 3)))) ORDER BY name" id id)))
-      (ok (users c (if (or (organization? owner) (ormap (lambda (u) (eqv? (row-id u) (row-id owner))) l)) l (append l [owner])))))))
+           (l (apply rows (string-append "SELECT * FROM user WHERE is_active = 1 AND (id IN (SELECT user_id FROM access WHERE repo_id = ? AND mode >= 2) OR id IN (SELECT team_user.uid FROM team_user JOIN team_repo ON team_repo.team_id = team_user.team_id JOIN team_unit ON team_unit.team_id = team_user.team_id WHERE team_repo.repo_id = ? AND (team_unit.access_mode >= 2 OR (team_unit.access_mode = 1 AND team_unit.type = 3))))" told " ORDER BY name") id id whom)))
+      (ok (users c (if (or (organization? owner) (ormap (lambda (u) (eqv? (row-id u) (row-id owner))) l)) l (append l [owner]))))))))
 (define-signed! "GET" "reviewers"
   (lambda (c repo)
+    (let*-values (((told whom) (told-here c repo)))
     (let* ((id (row-id repo)) (owner (call-owner c)) (hidden? (or (on? (hash-ref repo 'is_private)) (eqv? (hash-ref owner 'visibility) 2))) (readers "id IN (SELECT user_id FROM access WHERE repo_id = ? AND mode >= 1)"))
-      (ok (users c (if hidden? (rows (string-append "SELECT * FROM user WHERE (is_active = 1 AND " readers ") OR (id = ? AND type = 0) ORDER BY name") id (row-id owner))
-                     (rows (string-append "SELECT * FROM user WHERE is_active = 1 AND (" readers " OR id IN (SELECT user_id FROM watch WHERE repo_id = ? AND watch_selection_pull_requests = 1) OR id IN (SELECT uid FROM org_user WHERE org_id = ?)) ORDER BY name") id id (row-id owner))))))))
+      (ok (users c (if hidden? (apply rows (string-append "SELECT * FROM user WHERE ((is_active = 1 AND " readers ") OR (id = ? AND type = 0))" told " ORDER BY name") id (row-id owner) whom)
+                     (apply rows (string-append "SELECT * FROM user WHERE is_active = 1 AND (" readers " OR id IN (SELECT user_id FROM watch WHERE repo_id = ? AND watch_selection_pull_requests = 1) OR id IN (SELECT uid FROM org_user WHERE org_id = ?))" told " ORDER BY name") id id (row-id owner) whom))))))))
 
 ;; teams of its organisation: shown to those who belong to it, or who administer the repository
 (def (org! c) (unless (organization? (call-owner c)) (stop 405 "repo is not owned by an organization")))

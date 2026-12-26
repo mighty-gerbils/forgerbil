@@ -32,16 +32,19 @@
 | Projects | boards of repositories, people and organisations |
 | Packages | generic files, container images, npm, PyPI, Go, Helm, Composer, Maven, Cargo, Debian, Alpine, Arch, RPM, ALT, NuGet, RubyGems, Conan, Conda, CRAN, Chef, pub, Swift, Vagrant; rules for cleaning up |
 | Large files | Git LFS over HTTP and SSH, with locks; files come along with repositories and mirrors |
-| Mirrors | bringing a repository here with its wiki, and from GitHub, GitLab, Forgejo, Gitea, Gogs and GitBucket its issues, pull requests, labels, milestones and releases; keeping it up to date, pushing to other servers |
+| Mirrors | bringing a repository here with its wiki, and from GitHub, GitLab, Forgejo, Gitea, Gogs, GitBucket, OneDev, Codebase, Pagure and Bitbucket its issues, pull requests, labels, milestones and releases; keeping it up to date, pushing to other servers |
 | Signatures | GPG and SSH keys, signed commits and tags, rules that want them, commits signed by the server itself (its key stays where Forgejo has it) |
-| Signing in elsewhere | through LDAP, OpenID Connect, GitHub, GitLab, Gitea and others; and an OAuth2 and OpenID Connect provider for other programs |
+| Signing in elsewhere | through LDAP, OpenID Connect, OpenID 2, GitHub, GitLab, Gitea and others; and an OAuth2 and OpenID Connect provider for other programs |
 | Actions | workflows as Forgejo's, run by its own `forgejo-runner`: pushes, pull requests, schedules, by hand; matrices, reusable workflows, secrets, variables, artifacts, logs; by page and API |
+| Search | the code of all repositories, with `[indexer] REPO_INDEXER_ENABLED = true` |
+| Storage | files beside the database in folders, or in S3 and what speaks like it |
+| Commands | Forgejo's own, `dump` for backups among them ([docs/backup.md](docs/backup.md)) |
 | Quota | rules and groups, by the API |
 | Mails | about issues, pull requests, reviews and releases, to who follows them |
 | Administration | accounts, organisations, repositories, webhooks for all, notices, reported content, tasks done by themselves; by page and API |
 | Languages | all of Forgejo's own, for pages and mails |
 
-**Not there yet:** bringing issues from OneDev, Codebase, Pagure and Bitbucket (code comes from anywhere), signing in with OpenID 2, Twitter or PAM, files kept in S3, `[proxy]`, an index for searching all code, federation, and Forgejo's commands `dump`, `doctor`, `manager` and `admin auth`. An address it doesn't know is a 404, though Forgejo's pages link to it. [AGENTS.md](AGENTS.md) has the whole list, and every known difference from Forgejo.
+**Not there yet:** federation, signing in with Twitter or PAM, and the commands `dump-repo`, `restore-repo` and `migrate-storage`. An address it doesn't know is a 404, though Forgejo's pages link to it. [AGENTS.md](AGENTS.md) has the whole list, and every known difference from Forgejo.
 
 ## Try it
 
@@ -61,7 +64,7 @@ tools/image.sh
 
 ```sh
 podman volume create forge
-podman run -d --name forgerbil -p 127.0.0.1:3000:3000 -p 127.0.0.1:2222:2222 -v forge:/var/lib/gitea \
+podman run -d --name forgerbil --stop-timeout 60 -p 127.0.0.1:3000:3000 -p 127.0.0.1:2222:2222 -v forge:/var/lib/gitea \
   --read-only --tmpfs /tmp --cap-drop all --security-opt no-new-privileges localhost/forgerbil:latest
 ```
 
@@ -70,7 +73,7 @@ podman run -d --name forgerbil -p 127.0.0.1:3000:3000 -p 127.0.0.1:2222:2222 -v 
 Without a page, for scripts: settings by the environment (`FORGEJO__section__KEY`, as for Forgejo's own image), and accounts from the shell.
 
 ```sh
-podman run -d --name forgerbil … -e FORGEJO__security__INSTALL_LOCK=true -e FORGEJO__server__ROOT_URL=https://code.example.org/ localhost/forgerbil:latest
+podman run -d --name forgerbil --stop-timeout 60 … -e FORGEJO__security__INSTALL_LOCK=true -e FORGEJO__server__ROOT_URL=https://code.example.org/ localhost/forgerbil:latest
 podman exec forgerbil forgerbil admin user create --admin --username me --password 'change-Me-1' --email me@example.test
 ```
 
@@ -81,8 +84,6 @@ podman exec forgerbil forgerbil admin user create --admin --username me --passwo
 TLS, rate limits and a firewall aren't its work: before it faces the internet, put a reverse proxy in front.
 
 ## Replacing a Forgejo
-
-> **Not with v0.1.0 yet:** a review found faults that let a stranger bring the server down. They are being repaired. Until the next release only try it on a copy, not open to the internet.
 
 There is nothing to convert by hand: Forgerbil opens the database, repositories and `app.ini` that are there. Stop Forgejo, start Forgerbil in its place; to go back, do the reverse. Forgejo carries on with what was written in between.
 
@@ -97,7 +98,7 @@ There is nothing to convert by hand: Forgerbil opens the database, repositories 
    tools/swap-check.sh "host=localhost dbname=NAME user=USER"       # PostgreSQL; the password in PGPASSWORD
    ```
 
-   The settings are looked at the same way: this reads `app.ini`, says what in it Forgerbil can't do, and ends. (Files kept in S3 or MinIO are the one thing that stops it.)
+   The settings are looked at the same way: this reads `app.ini`, says what in it Forgerbil can't do, and ends. (A storage in S3 that can't work is the one thing that stops it.)
 
    ```sh
    podman run --rm -v /path/to/app.ini:/var/lib/gitea/custom/conf/app.ini:ro localhost/forgerbil check
@@ -112,7 +113,7 @@ There is nothing to convert by hand: Forgerbil opens the database, repositories 
 
 ```sh
 podman stop FORGEJO
-podman run -d --name forgerbil --restart unless-stopped -p 127.0.0.1:3000:3000 -p 2222:2222 -v DATA:/var/lib/gitea \
+podman run -d --name forgerbil --stop-timeout 60 --restart unless-stopped -p 127.0.0.1:3000:3000 -p 2222:2222 -v DATA:/var/lib/gitea \
   --read-only --tmpfs /tmp --cap-drop all --security-opt no-new-privileges localhost/forgerbil:latest
 ```
 
@@ -124,7 +125,7 @@ podman run --rm -v DATA:/data docker.io/library/alpine:3.24 sh -c '
   chown 1000:1000 /data/ssh /data/ssh/ssh_host_*_key && cd /data/gitea/conf &&
   sed "/^SSH_LISTEN_PORT\|^START_SSH_SERVER\|^SSH_SERVER_HOST_KEYS/d; s|^\[server\]|&\nSTART_SSH_SERVER = true\nSSH_LISTEN_PORT = 2222\nSSH_SERVER_HOST_KEYS = /data/ssh/ssh_host_ed25519_key,/data/ssh/ssh_host_ecdsa_key,/data/ssh/ssh_host_rsa_key|" app.ini > forgerbil.ini &&
   chown 1000:1000 forgerbil.ini && chmod 600 forgerbil.ini'
-podman run -d --name forgerbil --restart unless-stopped -p 127.0.0.1:3000:3000 -p 22:2222 -v DATA:/data \
+podman run -d --name forgerbil --stop-timeout 60 --restart unless-stopped -p 127.0.0.1:3000:3000 -p 22:2222 -v DATA:/data \
   -e FORGERBIL_CONFIG=/data/gitea/conf/forgerbil.ini \
   --read-only --tmpfs /tmp --cap-drop all --security-opt no-new-privileges localhost/forgerbil:latest
 ```

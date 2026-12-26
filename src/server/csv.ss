@@ -155,8 +155,12 @@
           (next (+ i 1)))))
     (def (alike? i j)
       (let loop ((n 1) (same 0)) (if (> n 9) (> same 7) (let ((x (cell-of (row-at a n) i)) (y (cell-of (row-at b n) j))) (loop (+ n 1) (if (and x y (string=? x y)) (+ same 1) same))))))
-    (pairs! (lambda (i j) (string=? (vector-ref first-a i) (vector-ref first-b j))))
-    (pairs! alike?)
+    ;; those with the same name, the first with the first; then the rest, unless there are too many to hold each against each
+    (let (named (make-hash-table-string))
+      (let loop ((j (- (vector-length b->a) 1))) (when (>= j 0) (hash-put! named (vector-ref first-b j) (cons j (hash-ref named (vector-ref first-b j) []))) (loop (- j 1))))
+      (let loop ((i 0)) (when (< i (vector-length a->b)) (let (l (hash-ref named (vector-ref first-a i) [])) (when (pair? l) (join! i (car l)) (hash-put! named (vector-ref first-a i) (cdr l)))) (loop (+ i 1)))))
+    (let (alone (lambda (v) (let loop ((i 0) (n 0)) (if (= i (vector-length v)) n (loop (+ i 1) (if (= -1 (vector-ref v i)) (+ n 1) n))))))
+      (when (<= (* (alone a->b) (alone b->a)) 1000000) (pairs! alike?)))
     (values a->b b->a)))
 
 (def (merged lines)                         ; (left . right) of each row; what went and what came side by side

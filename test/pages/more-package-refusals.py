@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """more-package-refusals.py [modules | image]: what the later kinds of packages must not do: debian, alpine, arch, rpm, alt, conan, pub, vagrant, cran, conda, chef, swift, rubygems, nuget:
 tell of hidden ones, take from who may not send, keep names that lead elsewhere, give away or lose signing keys, swell, take what is broken, mix up what is sent at once. Starts the port (3018)."""
-import gzip, io, lzma, os, sys, tarfile, zipfile
+import gzip, hashlib, io, lzma, os, sys, tarfile, zipfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); from tries import *
 def module(name): s = importlib.util.spec_from_file_location(name.replace("-", "_"), os.path.join(os.path.dirname(os.path.abspath(__file__)), name + ".py")); m = importlib.util.module_from_spec(s); s.loader.exec_module(m); return m
 g = module("signed-package-writes"); p = g.p
@@ -82,6 +82,40 @@ is_("a header that lies about its size", {400}, {send("drew", "hall", k, g.rpm()
 # entities and depth in what NuGet and others say of themselves
 is_("entities", True, send("drew", "hall", "nuget", p.zipped(**{"x.nuspec": b'<!DOCTYPE p [<!ENTITY a SYSTEM "file:///etc/passwd"><!ENTITY b "' + b"b" * 1000 + b'">]><package><metadata><id>Ent</id><version>1.0</version><authors>&a;</authors><description>' + b"&b;" * 1000 + b"</description></metadata></package>"})) in (201, 400)); is_("tells no file", False, "root:" in db("SELECT metadata_json FROM package_version"))
 is_("deep", True, {send("drew", "hall", k, b) for k, b in (("pub", form("file", p.tgz(**{"pubspec.yaml": b"name: x\nversion: 1.0.0\na: " + b"[" * 100000}))), ("rubygems", p.gem(more="  x: " + "[" * 50000 + "\n")), ("chef", form("tarball", p.tgz(**{"x/metadata.json": b"[" * 100000}))), ("vagrant", p.tgz(**{"info.json": b"[" * 100000})), ("swift", form("source-archive", p.swift(), ("metadata", "[" * 100000))))} <= {400, 201, 422})
+# small ones that would fill the memory, and honest big ones
+def bare_rpm(entries, data): h = lambda e, d: b"\x8e\xad\xe8\x01" + b"\0" * 4 + struct.pack(">II", len(e), len(d)) + b"".join(struct.pack(">IIII", *x) for x in e) + d; return g.rpm()[:96] + h([], b"") + h(entries, data)
+def entries(n, wrap=gz, name="x"):          # an Arch package with so many empty files
+    o = io.BytesIO(); z = wrap(o); z.write(g.tar([(".PKGINFO", b"pkgname = many\npkgbase = many\npkgver = 1-1\narch = any\n"), (".MTREE", b"x")], False)); one = tarfile.TarInfo(name).tobuf(tarfile.USTAR_FORMAT if len(name) < 99 else tarfile.GNU_FORMAT); part = one * 1000; [z.write(part) for _ in range(n // 1000)]; z.write(b"\0" * 1024); z.close(); return o.getvalue()
+import struct
+many_files = lambda n, folders=("/usr/src/",): {1030: (3, [0o100644] * n), 1034: (4, [1] * n), 1037: (4, [0] * n), 1116: (4, [0] * n), 1117: (8, [f"file-{i}" for i in range(n)]), 1118: (8, list(folders))}
+was = all_(); t0 = time.time()
+is_("tags over one another", {400}, {send("drew", "drew", k, bare_rpm([(1000 + i, 7, 0, 1 << 20) for i in range(65000)], b"a" * (1 << 20))) for k in ("rpm", "alt")}); is_("a text many times", 400, send("drew", "drew", "rpm", bare_rpm([(1000 + i, 6, 0, 1) for i in range(60000)], b"a" * 1000 + b"\0")))
+is_("one long folder for all files", 400, send("drew", "drew", "rpm", g.rpm(more=many_files(2000, ["/" + "x" * 65000 + "/"])))); is_("too many texts", 400, send("drew", "drew", "rpm", bare_rpm([(1117, 8, 0, 600000)], b"\0" * 600000)))
+is_("an Arch package with 600,000 files", 400, send("drew", "drew", "arch", entries(600000))); is_("with long names", 400, send("drew", "drew", "arch", entries(60000, name="n" * 900))); is_("one tar with millions of parts", 400, send("drew", "drew", "cran", entries(2100000)))
+is_("within two minutes", True, time.time() - t0 < 120); is_("alive after those", 200, ask(None, "GET", "/api/healthz")); is_("nothing half of those", "", left()); same("by those")
+is_("20,000 files are taken", 201, send("kim", "kim", "rpm", g.rpm("big", more=many_files(20000)), "rpm/big/upload")); is_("and listed", 20000, gzip.decompress(ask("kim", "GET", at("kim", "rpm/big/repodata/filelists.xml.gz"), text=True)[1]).count(b"<file>")); is_("by ALT too", 201, send("kim", "kim", "alt", g.rpm("big", more=many_files(20000)), "alt/big/upload"))
+is_("100,000 files in an Arch package", 201, send("kim", "kim", "arch", entries(100000), "arch/big"))
+# indexes: what is sent or deleted at once is in them, all their files fit, and nobody waits while a long one is made
+load = lambda path, who="kim": ask(who, "GET", at("kim", path), text=True)[1]; versions = range(6)
+def fits(d="trixie"): t = load(f"debian/dists/{d}/InRelease").decode(); return g.gpg(load("debian/repository.key"), load(f"debian/dists/{d}/Release.gpg"), load(f"debian/dists/{d}/Release")), all(hashlib.sha256(load(f"debian/dists/{d}/{n}")).hexdigest() == s for s, n in re.findall(r"(?m)^ ([0-9a-f]{64}) \d+ (\S+)$", t))
+is_("Alpine at once", {201}, set(many(6, lambda i: send("kim", "kim", "alpine", g.apk(version=f"2.{i}-r0"), "alpine/at/once")))); is_("all in it", 6, g.members(load("alpine/at/once/x86_64/APKINDEX.tar.gz"))[1][0].count(b"\nV:2."))
+is_("Arch at once", {201}, set(many(6, lambda i: send("kim", "kim", "arch", g.pkg(f"tool{i}"), "arch/once")))); is_("all in it", 6, gzip.decompress(load("arch/once/x86_64/once.db")).count(b"%FILENAME%")); is_("each with its signature", {200}, {ask("kim", "GET", at("kim", f"arch/once/x86_64/tool{i}-1.0-1-x86_64.pkg.tar.zst.sig")) for i in versions})
+is_("Arch's fits", True, g.gpg(load("arch/repository.key"), load("arch/once/x86_64/once.db.sig"), load("arch/once/x86_64/once.db")))
+for k in ("rpm", "alt"): is_(f"{k} at once", {201}, set(many(6, lambda i: send("kim", "kim", k, g.rpm(version=f"3.{i}"), f"{k}/once/upload"))))
+is_("all in RPM's", 6, len(re.findall(rb'<version epoch="0" ver="3\.', gzip.decompress(load("rpm/once/repodata/primary.xml.gz"))))); is_("all in ALT's", 6, len(set(re.findall(rb"srv-3\.\d-1\.el9\.x86_64\.rpm", load("alt/once.repo/x86_64/base/pkglist.classic")))))
+m = load("rpm/once/repodata/repomd.xml").decode(); is_("RPM's sums are right", True, all(hashlib.sha256(load(f"rpm/once/repodata/{k}.xml.gz")).hexdigest() in m and hashlib.sha256(gzip.decompress(load(f"rpm/once/repodata/{k}.xml.gz"))).hexdigest() in m for k in ("primary", "filelists", "other")))
+is_("Debian: some come, some go", {201, 204}, set(many(12, lambda i: send("kim", "kim", "debian", g.deb(version=f"5.{i}-1", arch=("amd64", "arm64")[i % 2])) if i < 6 else ask("kim", "DELETE", at("kim", f"debian/pool/trixie/main/tool-x/1.{i - 6}-1/amd64")))))
+is_("each where it belongs", ([0, 2, 4], [1, 3, 5]), tuple(sorted(int(x) for x in re.findall(rb"Version: 5\.(\d)-1", load(f"debian/dists/trixie/main/binary-{a}/Packages"))) for a in ("amd64", "arm64"))); is_("none of those that went", 0, load("debian/dists/trixie/main/binary-amd64/Packages").count(b"Version: 1.")); is_("all fits", (True, True), fits())
+is_("no marks stay", "0", db("SELECT count(*) FROM package_property WHERE name = 'forgerbil.index-due'"))
+# what a crash left undone is done with the next change: a mark, and an index that is older than its packages
+db("UPDATE package_property SET value = replace(value, 'A tool', 'Made later') WHERE name = 'debian.control' AND ref_id IN (SELECT package_file.id FROM package_file JOIN package_version ON version_id = package_version.id JOIN package ON package_id = package.id WHERE owner_id = 7); INSERT INTO package_property (ref_type, ref_id, name, value) SELECT 0, package_version.id, 'forgerbil.index-due', 'trixie|main' FROM package_version JOIN package ON package_id = package.id WHERE owner_id = 7 AND package.type = 'debian' AND package_version.is_internal = 1", True)
+is_("not yet", False, b"Made later" in load("debian/dists/trixie/main/binary-amd64/Packages")); is_("another one comes", 201, send("kim", "kim", "debian", g.deb(), "debian/pool/bookworm/main/upload")); is_("now it is", True, b"Made later" in load("debian/dists/trixie/main/binary-amd64/Packages")); is_("and fits", [(True, True)] * 2, [fits(d) for d in ("trixie", "bookworm")])
+slowest = 0; big_rpms = [g.rpm(f"big{i}", more=many_files(20000)) for i in range(10)]
+with concurrent.futures.ThreadPoolExecutor(4) as pool:
+    jobs = [pool.submit(send, "kim", "kim", "rpm", b, "rpm/long/upload") for b in big_rpms]
+    while not all(j.done() for j in jobs): t0 = time.time(); page(None, "/"); slowest = max(slowest, time.time() - t0); time.sleep(.05)
+is_("ten big ones", [201] * 10, [j.result() for j in jobs]); print(f"meanwhile a page took {slowest:.2f} s at most"); is_("nobody waited for them", True, slowest < 2); is_("ten in the index", 10, gzip.decompress(load("rpm/long/repodata/primary.xml.gz")).count(b"<package ")); is_("nothing half of the indexes", "", left())
+is_("a hundred architectures are enough", ([201] * 100 + [400], [201] * 100 + [400]), ([send("kim", "kim", "alpine", g.apk(f"a{i}", arch=f"arch{i}"), "alpine/many/arches") for i in range(101)], [send("kim", "kim", "debian", g.deb(arch=f"arch{i}"), "debian/pool/many/main/upload") for i in range(101)]))
 # shown, never run
 evil = "<script>alert(1)</script>"; is_("hostile words", True, {send("drew", "hall", "debian", g.deb(name="evil", more=f"X: {evil}\n", control=f"Package: evil\nVersion: 1\nArchitecture: amd64\nMaintainer: {evil} <a@b>\nHomepage: javascript:alert(1)\nDescription: {evil}\n")), send("drew", "hall", "alpine", g.apk(info=f"pkgname = evil\npkgver = 1\narch = x86_64\npkgdesc = {evil}\nurl = javascript:alert(1)\nmaintainer = {evil}\nlicense = {evil}\n"))} <= {201, 400})
 for x in ("debian/evil/1", "alpine/evil/1"): t = page("drew", "/hall/-/packages/" + x)[1]; is_(f"{x} is tamed", [], [y for y in (evil, "javascript:alert") if y in t])

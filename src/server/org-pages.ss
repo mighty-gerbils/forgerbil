@@ -2,11 +2,11 @@
 ;;; dashboard and settings. What happens is in orgs.ss. Who may is decided here, in `with-org`: a **security boundary**.
 ;;; Not here yet, so left out of the menu of settings: packages, Actions, storage.
 (import "../text/lists" (only-in "action-settings" settings-of-actions make-actions-place) (only-in "packages" packages-on?) (only-in "package-rules" rules-page) (only-in "repositories" try-making) "invitations" (only-in "accounts" address?) (only-in "mail" mail-on?) :std/net/http/server :std/string/misc "../text/patterns" :std/crypto/digest
-        (only-in "pulls" ref-name?) "pictures" (only-in "funding" put-funding!) (only-in "people-changes" rename-account!) (only-in "oauth" oauth-on? apps-of app-object) (only-in "oauth-pages" apps-page! apps-post!) "../template/value" "settings" "locale" "helpers" "db" (only-in "quota" quota-on?) (only-in "storage-page" storage-overview!) "git" "model" "web" "page" "markup" (only-in "renderers" shown-as) "language" "activity" "orgs" (only-in "repo" text? lines-of) (only-in "accounts" words site? site-schemes)
+        (only-in "pulls" ref-name?) "pictures" (only-in "funding" put-funding!) (only-in "people-changes" rename-account!) (only-in "oauth" oauth-on? apps-of app-object) (only-in "oauth-pages" apps-page! apps-post!) "../template/value" "settings" "locale" "helpers" "db" (only-in "quota" quota-on?) (only-in "storage-page" storage-overview!) "git" "model" "web" "page" "markup" (only-in "renderers" shown-as) "language" (only-in "code-index" index-on?) "activity" "orgs" (only-in "repo" text? lines-of) (only-in "accounts" words site? site-schemes)
         (only-in "issues" set-field! label-object like unique append-map*) (only-in "issue-write" insert! id-of) (only-in "issue-forms" go-to json-answer whole yes? longer? sign-in-first) (only-in "issue-sets" fault colour-of change-label! delete-label! label-sets label-set)
         (only-in "settings-pages" try-to told sent-on wrong!) "hook-pages" (only-in "api" make-call found-page) (only-in "api-orgs" team-json) (only-in "api-objects" null))
 (export filters! list-params repos-found! usual-order orders order-asked show-profile! marked-text page-number size-of following?
-        ctx-row ctx-teams with-org with-team org-object team-object units-shown org-home org-follow org-page create-org-page may-create-orgs? assign-org! the-org ids->map)
+        repo-topic-names ctx-row ctx-teams with-org with-team org-object team-object units-shown org-home org-follow org-page create-org-page may-create-orgs? assign-org! the-org ids->map)
 
 ;;; Which organisation, and who asks
 
@@ -56,7 +56,7 @@
       (let (l (if me (rows "SELECT team.id AS id, team.authorize AS authorize FROM team JOIN team_user ON team_user.team_id = team.id WHERE team.org_id = ? AND team_user.uid = ?" id (id-of me)) []))
         (if (pair? l) (and (or (ormap (lambda (t) (>= (hash-ref t 'authorize) 3)) l) (value "SELECT team_unit.id FROM team_unit JOIN team_user ON team_user.team_id = team_unit.team_id WHERE team_unit.org_id = ? AND team_user.uid = ? AND team_unit.type = ? AND team_unit.access_mode > 0 LIMIT 1" id (id-of me) unit)) #t)
           (or (eqv? seen 0) (and me (eqv? seen 1))))))
-    (put! rq 'Org x 'ContextUser x 'OrgLink (ctx-link o) 'IsOrganizationOwner (and (ctx-owner? o) #t) 'IsOrganizationMember (and all? #t) 'IsPackageEnabled (setting-on? "packages.ENABLED" #t) 'IsRepoIndexerEnabled #f 'IsModerationEnabled (setting-on? "moderation.ENABLED" #f)
+    (put! rq 'Org x 'ContextUser x 'OrgLink (ctx-link o) 'IsOrganizationOwner (and (ctx-owner? o) #t) 'IsOrganizationMember (and all? #t) 'IsPackageEnabled (setting-on? "packages.ENABLED" #t) 'IsRepoIndexerEnabled (index-on?) 'IsModerationEnabled (setting-on? "moderation.ENABLED" #f)
       'IsPublicMember (make-func (lambda (uid) (and (value "SELECT id FROM org_user WHERE org_id = ? AND uid = ? AND is_public = 1" id uid) #t)))
       'CanCreateOrgRepo (and me (or (ctx-owner? o) (value "SELECT team.id FROM team JOIN team_user ON team_user.team_id = team.id WHERE team.org_id = ? AND team_user.uid = ? AND team.can_create_org_repo = 1 LIMIT 1" id (id-of me))) #t)
       'NumMembers (count-members o) 'CanReadProjects (reads? 8) 'CanReadPackages (reads? 9) 'CanReadCode (reads? 1) 'IsFollowing (following? me r) 'EnableFeed #t 'FeedURL (field x 'HomeLink []) 'RepoCount (count-repos o)

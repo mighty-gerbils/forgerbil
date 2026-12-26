@@ -2,8 +2,8 @@
 ;;; an issue (routers/api/v1/repo). The changes themselves are those of the pages: issue-write, issue-sets.
 ;;; What someone may do is always asked of call-mode, which the token has already narrowed.
 (import :std/net/http/server :std/string/misc "../text/patterns"
-        "../template/value" "settings" "locale" "helpers" "db" "events" "model" "web" "issues" "issue-view" "issue-write" "issue-sets" "api" "api-objects"
-        (only-in "issue-forms" mine? reopen-pull after-delete allowed-reactions reaction-blocked? blank-text?)
+        "../template/value" "settings" "locale" "helpers" "db" "events" "model" "web" "issues" "issue-view" "issue-write" (only-in "markup" reading) "issue-sets" "api" "api-objects"
+        (only-in "issue-forms" mine? reopen-pull bring-head after-delete allowed-reactions reaction-blocked? blank-text?)
         (only-in "api-read" ok the-issue milestone-named either-unit! row-id page-or-all listed!))
 (export #t)
 
@@ -21,7 +21,9 @@
       (unless (or (at-least? (call-mode c) 3) (site-admin? c)) (refuse "user needs to have admin or repository owner right to set an update date"))
       (unless (<= (hash-ref i 'created_unix) (car at) (current-seconds)) (refuse "unallowed update date, because given date must be between issue creation date and now")))
     (and at (car at))))
-(def (change-at at thunk) (parameterize ((acting-at at)) (in-transaction thunk)))
+;; texts: those that will be looked through for what they name
+(def (change-at at thunk . texts) (reading texts (lambda () (parameterize ((acting-at at)) (in-transaction thunk)))))
+(def (short-enough s) (if (too-long? s) (stop 422 (string-append "[body]: at most " (number->string most-written) " characters")) s))
 (def (issue-now i) (issue-by-id (row-id i)))
 (def (issue-answer c status i) (json status (issue-json c (issue-now i) (call-repo c))))
 
@@ -67,6 +69,8 @@
       (when (and (pull? i) (not close?)) (let (ready ((reopen-pull) u repo i (repo-path repo))) (when (pair? ready) (stop 409 (apply tr-words ready)))))
       (case (set-closed! u repo i close?)
         ((dependencies) (stop 412 (string-append "cannot close this " (if (pull? i) "pull request" "issue") " because it still has open dependencies"))) ((blocked) (refuse "You are blocked here.")) (else (void))))))
+;; before the transaction, for who may do it: what opening a pull request again needs is fetched. close: as asked for, [#t], [#f] or #f
+(def (before-opening c i close) (when (and close (not (car close)) (pull? i) (closed? i) (not (blocked-here? (call-user c) (call-repo c) i))) ((bring-head) i)))
 (def (tr-words key . args) (rx-replace* "<[^>]*>" (safe-text (apply tr key args)) ""))
 
 (define-repo-change! "POST" "issues" ["issue"] 2
@@ -76,12 +80,13 @@
            (assignees (if writer? (assignees-named c given) [])))
       (when (blocked? u (hash-ref repo 'owner_id)) (refuse "You are blocked by who owns this repository."))
       (issue-answer c 201
-        (in-transaction
+        (change-at #f
          (lambda ()
            (let (i (new-issue! u repo title (or (given "body") "") (mine (given "milestone") 0) (mine (given "labels") []) assignees (or (given "ref") "") #f (if writer? (max 0 (car (or (given "due_date") '(0)))) 0)))
              (announce-issue! u repo i)
              (when (given "closed") (close! c i #t))
-             i)))))))
+             i))
+         (short-enough (or (given "body") "")))))))
 
 (define-repo-change! "PATCH" "issues/:" ["issue"] #f
   (lambda (c index)
@@ -93,10 +98,12 @@
       (let ((at (time-asked c given i)) (due (due-asked c given writer?)) (close (and (given "state") [(closing-asked (given "state"))])) (milestone (and (given "milestone") (milestone-asked c (given "milestone"))))
             ;; who only reads may send these, but they do nothing: as in Forgejo
             (assignees (and writer? (or (given "assignee") (given "assignees")) [(assignees-named c given)])))
+        (before-opening c i close)
         (change-at at
          (lambda ()
            (change-issue! c i title (given "body") due (and assignees (car assignees)) milestone (given "ref"))
-           (when close (close! c i (car close))))))
+           (when close (close! c i (car close))))
+         (or (short-enough (given "body")) "") (if (string=? title "") "" (text (hash-ref i 'content)))))
       (issue-answer c 201 i))))
 ;; the day it is due, as [seconds], 0 for none; #f: that isn't asked
 (def (due-asked c given may?)
@@ -230,14 +237,14 @@
     (let (i (the-issue c index))
       (unlocked! c i)
       (let (given (body c '(("body" text #t) ("updated_at" time))))
-        (let* ((at (time-asked c given i)) (id (begin (unblocked! c i) (change-at at (lambda () (comment! (call-user c) (call-repo c) i (given "body"))))))) (json 201 (comment-json (row "SELECT * FROM comment WHERE id = ?" id) i (call-repo c))))))))
+        (let* ((at (time-asked c given i)) (id (begin (unblocked! c i) (change-at at (lambda () (comment! (call-user c) (call-repo c) i (given "body"))) (short-enough (given "body")))))) (json 201 (comment-json (row "SELECT * FROM comment WHERE id = ?" id) i (call-repo c))))))))
 (def (edit-comment c id (index #f))
   (let (given (body c '(("body" text #t) ("updated_at" time))))
     (let-values (((m i) (their-comment c id)))
       (of-issue! i index)
       (if (not (memv (hash-ref m 'type) '(0 21 22))) (nothing 204)
         (begin
-          (change-at (time-asked c given i) (lambda () (rewrite-comment! (call-user c) (call-repo c) i m (given "body") (hash-ref m 'content_version))))
+          (change-at (time-asked c given i) (lambda () (rewrite-comment! (call-user c) (call-repo c) i m (given "body") (hash-ref m 'content_version))) (short-enough (given "body")))
           (ok (comment-json (row "SELECT * FROM comment WHERE id = ?" (row-id m)) i (call-repo c))))))))
 (def (remove-comment c id kind (index #f))  ; kind: 0 a comment, 21 a remark on lines; any other is left alone, as in Forgejo
   (let-values (((m i) (their-comment c id)))

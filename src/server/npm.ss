@@ -1,6 +1,6 @@
 ;;; npm.ss: npm's registry, /api/packages/<owner>/npm (routers/api/packages/npm, modules/packages/npm).
 (import (only-in "settings" app-url) :std/net/http/server :std/string/misc "../text/patterns" :std/encoding/base64 :std/encoding/hex :std/crypto/digest
-        "../template/value" "helpers" "db" "model" "web" "packages" "registry" (only-in "issue-write" id-of))
+        "../template/value" "helpers" "db" "model" "web" (only-in "storage" forget-aside!) "packages" "registry" "big-json" (only-in "issue-write" id-of))
 (export #t)
 
 (def tag-property "npm.tag")
@@ -10,20 +10,20 @@
 (def (where-from h) (let (r (and (hash-table? h) (hash-get h "repository"))) (cond ((hash-table? r) (vector "type" (get-text r "type") "url" (get-text r "url"))) (else (vector "type" "" "url" "")))))
 (def (decoded s) (with-catch (lambda (_) #f) (lambda () (base64-decode s))))
 
-;; what npm publish sends: a table with one version and its file => (name version tags metadata bytes repository's address)
-(def (read-npm h)
+;; what npm publish sends: a table with one version and its file => (name version tags metadata file repository's address). file-of: a text => its file aside, or #f
+(def (read-npm h file-of)
   (let* ((versions (and (hash-table? h) (hash-get h "versions"))) (m (and (hash-table? versions) (let (l (hash-values versions)) (and (pair? l) (car l))))))
     (def (bad words*) (loses! 400 words*))
     (unless (hash-table? m) (bad "package is invalid"))
     (let* ((name (get-text m "name")) (_ (unless (npm-name? name) (bad "package name is invalid"))) (v (or (read-version (get-text m "version") #t) (bad "package version is invalid"))) (slash (string-index name #\/))
-           (files (hash-get h "_attachments")) (file (and (hash-table? files) (let (l (hash-values files)) (and (pair? l) (car l))))) (data (let (s (get-text file "data")) (and (not (string=? s "")) (decoded s))))
-           (_ (unless data (bad "package attachment is invalid"))) (said (rx-find "^([^-]*)-(.*)$" (get-text (hash-get m "dist") "integrity"))) (sum (and said (decoded (caddr said))))
-           (_ (unless (and sum (equal? sum (cond ((string=? (cadr said) "sha1") (sha1 data)) ((string=? (cadr said) "sha512") (sha512 data)) (else #f)))) (bad "failed to validate integrity"))) (tags (hash-get h "dist-tags")) (from (where-from m)))
+           (files (hash-get h "_attachments")) (file (and (hash-table? files) (let (l (hash-values files)) (and (pair? l) (car l))))) (t (let (s (get-text file "data")) (and (not (string=? s "")) (file-of s))))
+           (_ (unless t (bad "package attachment is invalid"))) (said (rx-find "^([^-]*)-(.*)$" (get-text (hash-get m "dist") "integrity"))) (sum (and said (decoded (caddr said))))
+           (_ (unless (and sum (equal? (hex-encode sum) (cond ((string=? (cadr said) "sha1") (taken-sha1 t)) ((string=? (cadr said) "sha512") (taken-sha512 t)) (else #f)))) (bad "failed to validate integrity"))) (tags (hash-get h "dist-tags")) (from (where-from m)))
       [name (version-text v) (if (hash-table? tags) (hash-keys tags) [])
        (without-empty "scope" (if slash (substring name 0 slash) "") "name" (if slash (substring name (+ slash 1) (string-length name)) name) "description" (get-text m "description") "author" (person m "author") "license" (get-text m "license") "project_url" (web-link (get-text m "homepage"))
          "keywords" (get-texts m "keywords") "dependencies" (get-map m "dependencies") "bundleDependencies" (get-texts m "bundleDependencies") "development_dependencies" (get-map m "devDependencies") "peer_dependencies" (get-map m "peerDependencies") "optional_dependencies" (get-map m "optionalDependencies")
          "bin" (get-map m "bin") "readme" (get-text m "readme") 'always "repository" from)
-       data (vector-ref from 3)])))
+       t (vector-ref from 3)])))
 
 (def (name-and-version-ok? tag) (and (not (string=? tag "")) (not (read-version tag #f)) (<= (string-length tag) 256)))
 (def (set-tag! p-id v tag)                  ; v: whose it is from now on, or #f; within a transaction
@@ -31,15 +31,23 @@
   (when v (property! of-version (id-of v) tag-property tag)))
 (def (publish-npm at)
   (may-write! at)
-  (with ([name version tags about data from] (read-npm (json-body at 268435456)))
+  (let (most (most-of at))                  ; of the package: a third more as base64, and the words around it
+    (using (req (rq-raw (place-rq at)) : Request)
+      (json-with-files req.body (if most (+ 16777216 (quotient (* 4 most) 3)) 268435456)
+        (lambda (status words*) (if (and most (= status 413)) (loses! 403 "maximum allowed package type size exceeded") (loses! status words*)))
+        (lambda (h aside)
+          (let (small [])                   ; those that were short enough to be read with the rest
+            (unwind-protect
+             (keep-npm! at (read-npm h (lambda (s) (or (aside s) (let (b (decoded s)) (and b (let (t (take-bytes! b)) (set! small (cons t small)) t)))))))
+             (for-each (lambda (t) (forget-aside! (taken-path t))) small))))))))
+(def (keep-npm! at read)
+  (with ([name version tags about t from] read)
     (for-each (lambda (t) (unless (name-and-version-ok? t) (loses! 400 "The tag name is invalid"))) tags)
-    (let (repo (repository-of-url from))
+    (let (repo (let (r (repository-of-url from)) (and r (some-unit? (access-mode (place-user at) (user-by-id (hash-ref r 'owner_id)) r) 1) r))) ; one they can't see is as one that isn't there
       (when (and repo (not (may-link? at repo))) (loses! 403 "no permission to upload this package"))
-      (check-size! (place-user at) (place-owner at) "npm" (u8vector-length data))
-      (with-taken (lambda (take) (take data (u8vector-length data))) #f
-        (lambda (t)
-          (let-values (((v _) (keep-package! at name version t (string-append (string-downcase (let (i (string-index name #\/)) (if i (substring name (+ i 1) (string-length name)) name))) "-" (string-downcase version) ".tgz") semver?: #t metadata: (go-json about))))
-            (in-transaction (lambda () (for-each (cut set-tag! (hash-ref v 'package_id) v <>) tags) (when repo (run! "UPDATE package SET repo_id = ? WHERE id = ?" (id-of repo) (hash-ref v 'package_id))))))))
+      (check-size! (place-user at) (place-owner at) "npm" (taken-size t))
+      (let-values (((v _) (keep-package! at name version t (string-append (string-downcase (let (i (string-index name #\/)) (if i (substring name (+ i 1) (string-length name)) name))) "-" (string-downcase version) ".tgz") semver?: #t metadata: (go-json about))))
+        (in-transaction (lambda () (for-each (cut set-tag! (hash-ref v 'package_id) v <>) tags) (when repo (run! "UPDATE package SET repo_id = ? WHERE id = ?" (id-of repo) (hash-ref v 'package_id))))))
       (bare 201))))
 ;; a repository of this server by its address, and whether who asks may give a package to it
 (def (repository-of-url s)

@@ -105,7 +105,7 @@
     (apply run! (string-append "UPDATE external_login_user SET " (joined (names-in l) ", ") " WHERE external_id = ? AND login_source_id = ? AND user_id = ?") (append (values-in l) [(somebody-id p) (id-of s) (id-of u)]))))
 (def (names-in l) (if (null? l) [] (cons (string-append (symbol->string (car l)) " = ?") (names-in (cddr l)))))
 (def (values-in l) (if (null? l) [] (cons (cadr l) (values-in (cddr l)))))
-(def services-brought-from '(("github" . 2) ("gitea" . 3) ("gitlab" . 4) ("gogs" . 5) ("onedev" . 6) ("gitbucket" . 7) ("codebase" . 8) ("forgejo" . 9) ("pagure" . 10)))
+(def services-brought-from '(("github" . 2) ("gitea" . 3) ("gitlab" . 4) ("gogs" . 5) ("gitbucket" . 7) ("forgejo" . 9))) ; nobody signs in by OneDev, Codebase, Pagure or Bitbucket: a source that is only called so says nothing of their numbers
 ;; => #t, or #f: they are somebody else's here
 (def (link! u s p)
   (in-transaction
@@ -117,14 +117,23 @@
          (apply run-insert! (append ['external_id (somebody-id p) 'user_id (id-of u) 'login_source_id (id-of s)] (fields-of p s) ['access_token "" 'access_token_secret "" 'refresh_token ""]))
          ;; what they did there, in repositories brought here from there, is theirs now
          (let (kind (assoc (string-downcase (hash-ref s 'name)) services-brought-from))
-           (when (and kind (rx-find "^[0-9]{1,18}$" (somebody-id p))) (theirs-now! (cdr kind) (string->number (somebody-id p)) (id-of u))))
+           (when (and kind (rx-find "^[0-9]{1,18}$" (somebody-id p))) (theirs-now! s (cdr kind) (string->number (somebody-id p)) (id-of u))))
          #t))))))
 (def (run-insert! . l) (let (names (let loop ((l l)) (if (null? l) [] (cons (symbol->string (car l)) (loop (cddr l)))))) (apply run! (string-append "INSERT INTO external_login_user (" (joined names ", ") ") VALUES (" (joined (map (lambda (_) "?") names) ", ") ")") (values-in l)))) ; no id of its own to give back
-(def (theirs-now! kind id uid)
-  (let (brought "IN (SELECT id FROM repository WHERE original_service_type = ?)")
-    (run! (string-append "UPDATE issue SET poster_id = ?, original_author = '', original_author_id = 0 WHERE original_author_id = ? AND repo_id " brought) uid id kind)
-    (run! (string-append "UPDATE release SET publisher_id = ?, original_author = '', original_author_id = 0 WHERE original_author_id = ? AND repo_id " brought) uid id kind)
-    (for-each (lambda (p) (run! (string-append "UPDATE " (car p) " SET " (cdr p) " = ?, original_author = '', original_author_id = 0 WHERE original_author_id = ? AND issue_id IN (SELECT id FROM issue WHERE repo_id " brought ")") uid id kind)) '(("comment" . "poster_id") ("review" . "reviewer_id") ("reaction" . "user_id")))))
+;; only what came from that very service, not from another of its kind: anybody can have a GitLab in which they are number 1
+(def (theirs-now! s kind id uid)
+  (let* ((cfg (config-of s)) (known (kind-named (at cfg "Provider"))) (auth (cond ((string=? (at cfg "Provider") "openidConnect") (at cfg "OpenIDConnectAutoDiscoveryURL")) (known (let-values (((auth _) ((kind-ends known) cfg))) auth)) (else ""))))
+    (for-each
+     (lambda (r) (let ((base (service-of (text (hash-ref r 'original_url)) kind)) (repo (id-of r))) (when (and base (string? auth) (string-prefix? (string-append base "/") auth)) (theirs-in! repo id uid))))
+     (rows "SELECT id, original_url FROM repository WHERE original_service_type = ? AND original_url <> ''" kind))))
+;; https://host/folder/owner/name => https://host/folder; a GitLab has groups in groups, so there only the host is sure
+(def (service-of url kind)
+  (let* ((m (rx-find "^(https?://)(?:[^/?#@]*@)?([^/?#@]+)(/[^?#]*)$" url)) (folders (if m (filter (lambda (s) (not (string=? s ""))) (string-split (cadddr m) #\/)) [])) (n (- (length folders) 2)))
+    (and (>= n 0) (string-append (cadr m) (caddr m) (if (= kind 4) "" (let loop ((l folders) (n n)) (if (zero? n) "" (string-append "/" (car l) (loop (cdr l) (- n 1))))))))))
+(def (theirs-in! repo id uid)
+  (run! "UPDATE issue SET poster_id = ?, original_author = '', original_author_id = 0 WHERE original_author_id = ? AND repo_id = ?" uid id repo)
+  (run! "UPDATE release SET publisher_id = ?, original_author = '', original_author_id = 0 WHERE original_author_id = ? AND repo_id = ?" uid id repo)
+  (for-each (lambda (p) (run! (string-append "UPDATE " (car p) " SET " (cdr p) " = ?, original_author = '', original_author_id = 0 WHERE original_author_id = ? AND issue_id IN (SELECT id FROM issue WHERE repo_id = ?)") uid id repo)) '(("comment" . "poster_id") ("review" . "reviewer_id") ("reaction" . "user_id"))))
 
 ;;; Somebody new
 
@@ -183,9 +192,8 @@
 (def (their-old-one rq s p f)
   (let ((name (string-trim (form-value f "user_name"))) (password (form-value f "password")))
     (cond
-     ((too-many-tries? name) (too-many))
-     ((checked-user name password #t) => (lambda (u) (link-and-enter rq u s (config-of s) p (yes? (form-value f "remember")))))
-     (else (wrong-try! name) (typed! rq f "user_name") (wrong! rq (tr "form.username_password_incorrect") 'user_exists) (which-page rq 'LinkAccountModeSignIn)))))
+     ((tried name (lambda () (checked-user name password #t))) => (lambda (u) (if (eq? u 'many) (too-many) (link-and-enter rq u s (config-of s) p (yes? (form-value f "remember"))))))
+     (else (typed! rq f "user_name") (wrong! rq (tr "form.username_password_incorrect") 'user_exists) (which-page rq 'LinkAccountModeSignIn)))))
 (def (their-new-one rq s p f)
   (let* ((of (cut form-value f <>)) (name (of "user_name")) (email (string-trim (of "email"))) (password (if (no-password?) "" (of "password"))) (domain (address? email)))
     (def (again words . marks) (typed! rq f "user_name" "email") (apply wrong! rq words marks) (which-page rq 'LinkAccountModeRegister))

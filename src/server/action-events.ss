@@ -13,23 +13,24 @@
 
 ;;; The workflows of a commit
 
-(defstruct workflow (folder name text) final: #t) ; name: below the folder
+(defstruct workflow (folder name text) final: #t) ; name: below the folder; text: #f when the file is too large to be read
+(def (tree-of w) (read-workflow (or (workflow-text w) (fail-yaml "the file is too large, more than " (number->string most-bytes) " bytes aren't read"))))
 (def (workflows-at repo commit)
   (let* ((directory (repo-path repo)) (tree (commit-tree (read-commit directory commit))))
     (let loop ((l workflow-folders))
       (if (null? l) []
           (let (e (entry-at directory tree (string-split (car l) #\/)))
-            (if (and e (equal? (entry-type e) "tree")) (map (lambda (p) (make-workflow (car l) (car p) (text-of (blob directory (cdr p))))) (files-in directory (entry-id e) "" 0)) (loop (cdr l))))))))
+            (if (and e (equal? (entry-type e) "tree")) (map (lambda (p) (make-workflow (car l) (car p) (and (<= (or (entry-size (cdr p)) 0) most-bytes) (text-of (blob directory (cdr p)))))) (files-in directory (entry-id e) "" 0)) (loop (cdr l))))))))
 (def (files-in directory tree under depth)  ; => (path . entry) …
   (append-map* (lambda (e)
                  (let (path (string-append under (entry-name e)))
                    (cond ((equal? (entry-type e) "tree") (if (< depth 8) (files-in directory (entry-id e) (string-append path "/") (+ depth 1)) []))
-                         ((and (equal? (entry-type e) "blob") (or (string-suffix? ".yml" path) (string-suffix? ".yaml" path)) (<= (or (entry-size e) 0) most-bytes)) [(cons path e)]) (else []))))
+                         ((and (equal? (entry-type e) "blob") (or (string-suffix? ".yml" path) (string-suffix? ".yaml" path))) [(cons path e)]) (else []))))
                (list-tree directory tree)))
 (def (append-map* f l) (let loop ((l l) (out [])) (if (null? l) (reverse out) (loop (cdr l) (append (reverse (f (car l))) out)))))
 (def (cron-wrong text) (with-catch (lambda (e) (if (cron-fault? e) (cron-fault-words e) (raise e))) (lambda () (parse-cron text) #f)))
 (def (events-in w)                          ; => what it waits for, or a text: why that can't be read
-  (with-catch (lambda (e) (if (yaml-error? e) (yaml-error-words e) (raise e))) (lambda () (workflow-events (read-workflow (workflow-text w)) cron-wrong))))
+  (with-catch (lambda (e) (if (yaml-error? e) (yaml-error-words e) (raise e))) (lambda () (workflow-events (tree-of w) cron-wrong))))
 (def (names-changed repo)
   (lambda (from to)
     (and (object-id? to) (or (not from) (object-id? from))
@@ -73,7 +74,7 @@
                     (base (and pr (not target?) (branch-commit (repo-path repo) (hash-ref pr 'base_branch)))))
                 (when (and (or (pair? (workflows-at repo commit)) (and base (pair? (workflows-at repo base)))) (or base target? (not pr)))
                   (let* ((told (from-json (payload))) (own (detect repo commit hook told #f)) (off (disabled-workflows repo)) (approval? #f)
-                         (targets (if base (filter (lambda (f) (string=? (found-event f) "pull_request_target")) (detect repo base hook told #t)) []))
+                         (targets (if base (filter (lambda (f) (and (string=? (found-event f) "pull_request_target") (not (member (workflow-name (found-workflow f)) off)))) (detect repo base hook told #t)) []))
                          (own (if (not base) own
                                   (let-values (((which approval) (how-trusted pr repo (user-by-id (hash-ref (car more) 'poster_id)) u hook)))
                                     (set! approval? approval) (if (eq? which 'base) (detect repo base hook told #t) own)))))
@@ -104,13 +105,20 @@
 (def (begin-run! run repo content fault strict? inputs: (inputs #f))
   (let* ((tree (if fault #f (try-yaml strict? (lambda () (read-workflow content))))) (a (around-run run repo inputs: inputs outputs: (make-hash-table-string))))
     (hash-put! run 'notify_email (if (and tree (tells? tree)) 1 0))
-    (hash-put! run 'concurrency_type (if (member (hash-ref run 'event) '("push" "pull_request_sync")) 2 0)) (hash-put! run 'concurrency_group (string-downcase (string-append (hash-ref run 'ref) "_" (hash-ref run 'workflow_id) "_" (hash-ref run 'trigger_event) "__auto")))
-    (when tree (try-yaml strict? (lambda () (set-concurrency! run tree a))))
-    (let* ((pieces (if fault '(#f) (with-catch (lambda (e) (cond ((or strict? (not (wrong-words e))) (raise e)) (else (set! fault [2 (wrong-words e)]) '(#f)))) (lambda () (parse-jobs content a))))) (fault (if (string? fault) [1 fault] fault)))
-      (unless fault (try-yaml strict? (lambda () (set-title! run pieces))))
+    (hash-put! run 'concurrency_type (if (member (hash-ref run 'event) '("push" "pull_request_sync")) 2 0)) (hash-put! run 'concurrency_group (group-of-its-own run))
+    ;; as in Forgejo a run goes on without the group or title that can't be worked out; but not when working it out costs too much
+    (def (or-without what thunk)
+      (with-catch (lambda (e) (cond ((or strict? (not (wrong-words e))) (raise e)) ((too-much? e) (set! fault [2 (wrong-words e)])) (else (log-line "workflow " (hash-ref run 'workflow_id) " of repository " (id-of repo) " runs without its " what ": " (wrong-words e))))) thunk))
+    (when tree (or-without "concurrency group" (lambda () (set-concurrency! run tree a))))
+    (let (pieces (if fault '(#f) (with-catch (lambda (e) (cond ((or strict? (not (wrong-words e))) (raise e)) (else (set! fault [2 (wrong-words e)]) '(#f)))) (lambda () (parse-jobs content a)))))
+      (when (string? fault) (set! fault [1 fault]))
+      (unless fault (or-without "title" (lambda () (set-title! run pieces))))
+      (when (and (not fault) (null? pieces)) (if strict? (fail-yaml "it has no jobs") (set! fault [2 "it has no jobs"])))
+      (def jobs
+        (and (not fault)
+             (with-catch (lambda (e) (if (or strict? (not (wrong-words e))) (raise e) (begin (set! fault [2 (wrong-words e)]) #f))) (lambda () (pieces->jobs pieces run (on? (hash-ref run 'need_approval #f)))))))
       (when (eqv? (hash-ref run 'concurrency_type) 2) (cancel-group! (hash-ref run 'repo_id) (hash-ref run 'concurrency_group)))
-      (insert-run! run pieces fault))))
-(def (wrong-words e) (cond ((yaml-error? e) (yaml-error-words e)) ((expression-error? e) (expression-error-words e)) (else #f)))
+      (if fault (insert-run! run '(#f) (pieces->jobs '(#f) run #f) fault) (insert-run! run pieces jobs)))))
 (def (try-yaml strict? thunk) (with-catch (lambda (e) (if (and (not strict?) (wrong-words e)) #f (raise e))) thunk))
 
 ;;; By the clock
@@ -130,13 +138,18 @@
          (forget-schedules!* (id-of repo))
          (for-each
           (lambda (p)
-            (let* ((w (car p)) (at (now)) (name (node-text (node-at (read-workflow (workflow-text w)) "name")))
+            (let* ((w (car p)) (at (now)) (name (node-text (node-at (tree-of w) "name")))
                    (id (insert! "action_schedule" 'title (if (string=? name "") (string-append (workflow-folder w) "/" (workflow-name w)) name) 'repo_id (id-of repo) 'owner_id (hash-ref repo 'owner_id) 'workflow_id (workflow-name w) 'workflow_directory (workflow-folder w) 'trigger_user_id -2
                                 'ref (string-append "refs/heads/" (hash-ref repo 'default_branch)) 'commit_sha commit 'event event 'event_payload "{\"action\":\"schedule\"}" 'content (string->utf8 (workflow-text w)) 'created at 'updated at)))
               (for-each (lambda (s) (insert! "action_schedule_spec" 'repo_id (id-of repo) 'schedule_id id 'next (or (next-time (car s) (cdr s) at) 0) 'prev 0 'spec (car s) 'time_zone (if (string=? (cdr s) "") #f (cdr s)) 'created at 'updated at)) (cdr p))))
           found))))))
 (def (forget-schedules!* repo-id) (run! "DELETE FROM action_schedule_spec WHERE repo_id = ?" repo-id) (run! "DELETE FROM action_schedule WHERE repo_id = ?" repo-id))
 (def (filter-map* f l) (let loop ((l l) (out [])) (if (null? l) (reverse out) (let (v (f (car l))) (loop (cdr l) (if v (cons v out) out))))))
+(def (run-of-schedule schedule)
+  (let (run (make-hash-table))
+    (for-each (lambda (k) (hash-put! run k (hash-ref schedule k))) '(title repo_id owner_id workflow_id workflow_directory trigger_user_id ref commit_sha event event_payload))
+    (hash-put! run 'trigger_event "schedule") (hash-put! run 'schedule_id (id-of schedule)) (hash-put! run 'workflow_source_commit #f)
+    run))
 (def (start-due!)
   (for-each
    (lambda (s)
@@ -145,15 +158,13 @@
          (with-catch
           (lambda (e)
             (log-line "error: schedule of " (hash-ref schedule 'workflow_id) " in repository " (id-of repo) ": " (or (wrong-words e) (and (cron-fault? e) (cron-fault-words e)) (call-with-output-string (cut display-exception e <>))))
+            (when (wrong-words e) (begin-run! (run-of-schedule schedule) repo "" [2 (wrong-words e)] #f)) ; so that somebody sees why it is off
             (when (or (wrong-words e) (cron-fault? e)) (switch-workflow! repo (hash-ref schedule 'workflow_id) #f))) ; it would go wrong each time
           (lambda ()
-            (let (run (make-hash-table))
-              (for-each (lambda (k) (hash-put! run k (hash-ref schedule k))) '(title repo_id owner_id workflow_id workflow_directory trigger_user_id ref commit_sha event event_payload))
-              (hash-put! run 'trigger_event "schedule") (hash-put! run 'schedule_id (id-of schedule)) (hash-put! run 'workflow_source_commit #f)
-              (begin-run! run repo (utf8->string (hash-ref schedule 'content)) #f #t))
+            (begin-run! (run-of-schedule schedule) repo (utf8->string (hash-ref schedule 'content)) #f #t)
             (run! "UPDATE action_schedule_spec SET prev = next, next = ?, updated = ? WHERE id = ?" (or (next-time (hash-ref s 'spec) (hash-ref s 'time_zone) (+ (now) 60)) 0) (now) (id-of s)))))))
    (rows "SELECT * FROM action_schedule_spec WHERE next <= ? AND next > 0 ORDER BY id" (now))))
-(define-task! "start_schedule_tasks" actions-on? "@every 1m" (lambda () (start-due!)))
+(define-task! "start_schedule_tasks" #t "@every 1m" there?: actions-on? (lambda () (start-due!)))
 
 ;;; By hand
 
@@ -170,7 +181,7 @@
     (with-catch
      (lambda (e) (if (wrong-words e) (cannot-start 'invalid (wrong-words e)) (raise e)))
      (lambda ()
-       (let* ((tree (read-workflow (workflow-text w))) (title (node-text (node-at tree "name"))) (jobs (node-at tree "jobs")))
+       (let* ((tree (tree-of w)) (title (node-text (node-at tree "name"))) (jobs (node-at tree "jobs")))
          (for-each
           (lambda (p)
             (let* ((n (cdr p)) (v (given (car p))) (type (input-field n "type")) (v (cond ((string=? v "") (input-field n "default")) ((and (string=? type "boolean") (string=? v "on")) "true") (else v))))

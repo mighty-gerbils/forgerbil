@@ -1,35 +1,14 @@
 ;;; hook-sender.ss: sends what webhooks.ss has written down (services/webhook/deliver.go, default.go, shared/payloader.go,
 ;;; modules/hostmatcher). A SECURITY BOUNDARY: anybody who has a repository can have this server ask any address. So a name is looked up
 ;;; first, every address it has is held against webhook.ALLOWED_HOST_LIST (only the public internet unless app.ini says otherwise), the
-;;; connection goes to exactly the address that was looked at, and each redirect is looked at in the same way.
+;;; connection goes to exactly the address that was looked at, and each redirect is looked at in the same way. Behind a proxy too: way-out.ss.
 (import "../text/lists" :std/error :std/io :std/string/misc "../text/patterns" :std/net/http/client (only-in :std/net/http/client/request http-connect) :std/net/url :std/net/uri :std/net/address :std/net/ssl
         :std/crypto/hmac (only-in :std/crypto/digest sha256) :std/encoding/hex :std/encoding/base64
-        "../template/value" "settings" "helpers" "db" "git" "model" "glob" (only-in "web" log-line) (only-in "issue-write" id-of now) (only-in "pushes" seconds-of) "webhooks" "hook-formats" (only-in "sourcehut" builds-message))
-(export hooks-waiting why fetch-outside ask-by make-rules header-in read-by-parts further cleanup! start-sending! allowed-address? address-bytes addresses-of request-for web-address? parts-of)
+        "../template/value" "settings" "helpers" "db" "git" "model" "glob" "way-out" (only-in "web" log-line) (only-in "issue-write" id-of now) (only-in "pushes" seconds-of) "webhooks" "hook-formats" (only-in "sourcehut" builds-message))
+(export stop-sending! hooks-waiting why fetch-outside ask-by make-rules header-in read-by-parts further cleanup! start-sending! allowed-address? address-bytes addresses-of request-for web-address? parts-of)
 
 ;;; Which addresses
 
-(def (address-bytes s)                      ; "127.0.0.1" or "::1" => 4 or 16 bytes, #f when it isn't one. ::ffff:a.b.c.d is a.b.c.d
-  (cond ((rx-find "^([0-9]{1,3})\\.([0-9]{1,3})\\.([0-9]{1,3})\\.([0-9]{1,3})$" s) => (lambda (m) (let (l (map string->number (cdr m))) (and (andmap (cut < <> 256) l) (list->u8vector l)))))
-        ((and (string-index s #\:) (rx-find "^[0-9A-Fa-f:.]+$" s)) (let (b (six-bytes s)) (if (and b (within? b '#u8(0 0 0 0 0 0 0 0 0 0 255 255) 96)) (subu8vector b 12 16) b)))
-        (else #f)))
-(def (six-bytes s)
-  (let* ((four (rx-find "^(.*:)([0-9.]+\\.[0-9.]+)$" s)) (tail (and four (address-bytes (caddr four)))) (hex (lambda (a b) (string-append (number->string (+ (* 256 a) b) 16))))
-         (s (if tail (string-append (cadr four) (hex (u8vector-ref tail 0) (u8vector-ref tail 1)) ":" (hex (u8vector-ref tail 2) (u8vector-ref tail 3))) s)) (gap (text-at* s "::"))
-         (groups (lambda (s) (if (string=? s "") [] (map (lambda (g) (and (rx-find "^[0-9A-Fa-f]{1,4}$" g) (string->number g 16))) (string-split s #\:)))))
-         (before (groups (if gap (substring s 0 gap) s))) (after (if gap (groups (substring s (+ gap 2) (string-length s))) [])) (n (+ (length before) (length after))))
-    (and (andmap identity (append before after)) (if gap (< n 8) (= n 8))
-         (list->u8vector (append-all (map (lambda (g) [(quotient g 256) (remainder g 256)]) (append before (make-list (- 8 n) 0) after)))))))
-(def (text-at* s part) (let ((n (string-length s)) (k (string-length part))) (let loop ((i 0)) (cond ((> (+ i k) n) #f) ((string=? (substring s i (+ i k)) part) i) (else (loop (+ i 1)))))))
-(def (within? b net bits)                   ; are the first bits the same
-  (let loop ((i 0) (left bits))
-    (cond ((<= left 0) #t) ((or (>= i (u8vector-length b)) (>= i (u8vector-length net))) #f)
-          ((>= left 8) (and (= (u8vector-ref b i) (u8vector-ref net i)) (loop (+ i 1) (- left 8))))
-          (else (let (d (expt 2 (- 8 left))) (= (quotient (u8vector-ref b i) d) (quotient (u8vector-ref net i) d)))))))
-(def (nets . l) (map (lambda (s) (let (m (string-split s #\/)) (cons (address-bytes* (car m)) (string->number (cadr m))))) l))
-(def (address-bytes* s) (if (string-index s #\:) (six-bytes s) (address-bytes s)))
-(def (in-one-of? b l) (ormap (lambda (n) (and (= (u8vector-length (car n)) (u8vector-length b)) (within? b (car n) (cdr n)))) l))
-(def loopback (nets "127.0.0.0/8" "::1/128"))
 (def private (nets "10.0.0.0/8" "172.16.0.0/12" "192.168.0.0/16" "100.64.0.0/10" "fc00::/7"))
 ;; neither of these nor anybody's on the internet: this machine or network itself, one cable, many at once, kept back
 (def nobodys (nets "0.0.0.0/8" "169.254.0.0/16" "224.0.0.0/4" "240.0.0.0/4" "::/128" "fe80::/10" "fec0::/10" "ff00::/8"))
@@ -50,18 +29,10 @@
                         (else (let (m (glob s)) (and m (or (m host) (m address)))))))
                 l)
          #t)))
-(def (addresses-of host)                    ; in a program of its own: here it would stop the whole server while nobody answers
-  (cond ((address-bytes host) [host])
-        ((rx-find "^[A-Za-z0-9_]([A-Za-z0-9_.-]*[A-Za-z0-9_.])?$" host)
-         (let* ((port (open-process [path: "getent" arguments: ["ahosts" host] stderr-redirection: #f stdin-redirection: #f])) (out (read-line port #f)))
-           (close-port port)
-           (let loop ((l (string-split (if (string? out) out "") #\newline)) (found []))
-             (if (null? l) (reverse found) (let (a (car (string-split (string-append (car l) " ") #\space))) (loop (cdr l) (if (and (address-bytes a) (not (member a found))) (cons a found) found)))))))
-        (else [])))
-
 ;;; Asking
 
-;; other rules than those of webhooks. addresses: url => those to connect to, or raises; take: (lambda (status reader length) …) gives what is made of the answer; tls: a context
+(def asked-for (make-parameter 'hooks))       ; which of way-out's proxies: hooks usual environment
+;; other rules than those of webhooks. addresses: url => those to connect to, and maybe a name for a proxy to look up, or raises; take: (lambda (status reader length) …) gives what is made of the answer; tls: a context
 (defstruct rules (addresses take tls) final: #t)
 (def other-rules (make-parameter #f))
 (def hosts-allowed (make-parameter #f))      ; #f: those of webhooks
@@ -69,12 +40,6 @@
 (def (seconds-to-wait) (let (n (string->number (setting "webhook.DELIVER_TIMEOUT" "5"))) (if (and (real? n) (> n 0)) (min n 300) 5)))
 (def verified (make-parameter #f))        ; what is asked for keys that tell who somebody is is checked whatever webhooks may skip
 (def (tls-context) (if (and (not (verified)) (setting-on? "webhook.SKIP_TLS_VERIFY" #f)) (insecure-client-ssl-context) (default-client-ssl-context)))
-(def (parts-of url)                         ; => host port, or #f
-  (let (m (rx-find "^([Hh][Tt][Tt][Pp][Ss]?)://(?:[^/?#@]*@)?(\\[[0-9A-Fa-f:.]+\\]|[^/?#:@\\[\\]]+)(?::([0-9]{0,5}))?(?:[/?#].*)?$" url))
-    (and m (not (or (rx-find "[\\s[:cntrl:]]" url) (string-index url #\\)))
-         (let* ((host (caddr m)) (host (if (string-prefix? "[" host) (substring host 1 (- (string-length host) 1)) host)) (port (or (and (cadddr m) (string->number (cadddr m))) (if (string-ci=? (cadr m) "https") 443 80))))
-           (and (<= 1 port 65535) (cons host port))))))
-
 (def (web-address? s) (and (parts-of s) #t))
 ;; "http://name:password@host/" => the address without them, and the header that says the same; it wins over none, not over one of the hook
 (def (without-person url)
@@ -83,13 +48,16 @@
 
 ;; one question to one address; keep!: gets the connection, to close it when time is up. => status, headers, bytes
 (def (ask-once keep! url method headers body)
-  (let*-values (((where) (or (parts-of url) (error "this address can't be used" url))) ((host) (car where)) ((others) (other-rules)) ((found) (if others ((rules-addresses others) url) (addresses-of host))) ((url person) (without-person url)) ((headers) (if (header-in headers "authorization") headers (append headers person))))
-    (when (null? found) (error "no such host" host))
+  (let*-values (((where) (or (parts-of url) (error "this address can't be used" url))) ((host) (car where)) ((others) (other-rules)) ((found) (if others ((rules-addresses others) url) (addresses-of host)))
+                ((way) (way-past (asked-for) url found)) ((allowed) (or (hosts-allowed) (listed "webhook.ALLOWED_HOST_LIST" "external")))
+                ((found) (cond ((not way) (filter address-bytes found)) ((and (not others) (named-in? host allowed)) (append found [host])) (else found))) ((url person) (without-person url)) ((headers) (if (header-in headers "authorization") headers (append headers person))))
+    (when (null? found) (if way (error "no such host is known here, and only one that app.ini's list of what is allowed has by its name can be left to the proxy" host) (error "no such host" host)))
     ;; all have to be allowed: one of several would be taken by chance
-    (unless others (for-each (lambda (a) (unless (let (l (hosts-allowed)) (if l (allowed-address? host a l) (allowed-address? host a))) (error (string-append "webhook can only call allowed HTTP servers (check your webhook.ALLOWED_HOST_LIST setting), deny '" host "(" a ":" (number->string (cdr where)) ")'")))) found))
-    (let* ((endpoint (lambda (a) (string->address (string-append (if (string-index a #\:) (string-append "inet6:" a) (string-append "inet4:" a)) ":" (number->string (cdr where))))))
-           (connect (lambda (_) (let loop ((l found)) (let (sock (if (null? (cdr l)) (tcp-connect (endpoint (car l))) (with-catch false (lambda () (tcp-connect (endpoint (car l))))))) (if sock (begin (keep! sock) sock) (loop (cdr l)))))))
-           (u (using (u (as-url url) : URL) (when (DNSAddress? u.address) (using (d u.address : DNSAddress) (set! d.resolved [(endpoint (car found))]))) u)))
+    (unless others (for-each (lambda (a) (unless (or (not (address-bytes a)) (allowed-address? host a allowed)) (error (string-append "webhook can only call allowed HTTP servers (check your webhook.ALLOWED_HOST_LIST setting), deny '" host "(" a ":" (number->string (cdr where)) ")'")))) found))
+    (let*-values (((endpoint) (cut endpoint-of <> (cdr where)))
+           ((directly) (lambda (_) (let loop ((l found)) (let (sock (if (null? (cdr l)) (tcp-connect (endpoint (car l))) (with-catch false (lambda () (tcp-connect (endpoint (car l))))))) (if sock (begin (keep! sock) sock) (loop (cdr l)))))))
+           ((u connect headers) (if way (through way url found headers keep!)
+                                  (values (using (u (as-url url) : URL) (when (DNSAddress? u.address) (using (d u.address : DNSAddress) (set! d.resolved [(endpoint (car found))]))) u) directly headers))))
       (using (r (parameterize ((http-connect connect)) (http-request u method: method headers: headers body: (or body (u8vector)) follow-redirects: #f redirect-history: [] max-redirects: 0 ssl-context: (if others (rules-tls others) (tls-context)))) : Request)
         (keep! r)
         (values r.status r.headers (if others (lambda () (let (n (header-in r.headers "Content-Length")) ((rules-take others) r.status r.reader (and n (string->number n))))) (lambda ()
@@ -113,17 +81,17 @@
               (else
                (let* ((there (further url to)) (same? (equal? (map* string-downcase (car (or (parts-of url) '("")))) (map* string-downcase (car (or (parts-of there) '("" ))))))  (headers (if same? headers (without headers "authorization"))) (again? (memv status '(307 308))))
                  (if again? (loop there method headers body (- left 1)) (loop there (if (string=? method "HEAD") method "GET") (without headers "content-type") #f (- left 1))))))))))
-;; what is at an address of another server that somebody else named: only from these hosts (as ALLOWED_HOST_LIST has them). => status, bytes; raises when it doesn't come in time
-(def (fetch-outside url hosts seconds: (seconds 10) redirects?: (redirects? #t) verify?: (verify? #f)) ; without: what leads on is the answer
+;; what is at an address of another server that somebody else named: only from these hosts (as ALLOWED_HOST_LIST has them). who: which proxy. => status, bytes; raises when it doesn't come in time
+(def (fetch-outside url hosts seconds: (seconds 10) redirects?: (redirects? #t) verify?: (verify? #f) who: (who 'environment)) ; without: what leads on is the answer
   (let* ((open #f) (late? #f) (close (lambda (x) (with-catch void (lambda () (cond ((Request? x) (Request-close x)) (else (using (s x : StreamSocket) (s.close)))))))) (keep! (lambda (x) (set! open x) (when late? (close x) (error "too late"))))
-         (t (spawn (lambda () (with-catch (lambda (e) (cons #f e)) (lambda () (parameterize ((hosts-allowed hosts) (verified verify?)) (let-values (((status _ content) ((if redirects? ask ask-once) keep! url "GET" '(("User-Agent" . "Forgerbil")) #f))) (cons status (content)))))))))
+         (t (spawn (lambda () (with-catch (lambda (e) (cons #f e)) (lambda () (parameterize ((hosts-allowed hosts) (verified verify?) (asked-for who)) (let-values (((status _ content) ((if redirects? ask ask-once) keep! url "GET" '(("User-Agent" . "Forgerbil")) #f))) (cons status (content)))))))))
          (a (thread-join! t seconds #f)))
     (set! late? #t) (when open (close open))
     (cond ((not a) (error "no answer in time" url)) ((not (car a)) (raise (cdr a))) (else (values (car a) (cdr a))))))
 ;; a question by other rules, in a thread of its own. until: (lambda () …), asked every second: stop? => status, headers, what the rules made of the answer
 (def (ask-by rules url headers seconds until (method "GET") (body #f))
   (let* ((open #f) (late? #f) (close (lambda (x) (with-catch void (lambda () (cond ((Request? x) (Request-close x)) (else (using (s x : StreamSocket) (s.close)))))))) (keep! (lambda (x) (set! open x) (when late? (close x) (error "too late"))))
-         (t (spawn (lambda () (with-catch (lambda (e) (cons 'failed e)) (lambda () (parameterize ((other-rules rules)) (let-values (((status answered content) (ask keep! url method headers body))) (list status answered (content)))))))))
+         (t (spawn (lambda () (with-catch (lambda (e) (cons 'failed e)) (lambda () (parameterize ((other-rules rules) (asked-for 'usual)) (let-values (((status answered content) (ask keep! url method headers body))) (list status answered (content)))))))))
          (end (+ (current-seconds) seconds)) (stop (lambda (words) (set! late? #t) (when open (close open)) (error words))))
     (let loop ()
       (let (a (thread-join! t 1 #f))
@@ -212,24 +180,34 @@
     (when open (close open))
     (cond ((not a) (error (string-append "no answer within " (number->string (seconds-to-wait)) " seconds"))) ((eq? (car a) 'failed) (raise (cdr a))) (else (values (car a) (cadr a) (caddr a))))))
 
-;;; The queue: for each hook what waits for it, one after the other; four hooks at a time
+;;; The queue: for each hook what waits for it, one after the other; six hooks at a time, no more than three of them such as were slow the last time
 
 (def queue (make-hash-table))               ; hook => its tasks, the newest first
 (def order [])                              ; hooks that wait for a place, the first first
 (def busy [])
+(def slow [])                               ; hooks whose last answer took more than a second and a half, or never came
 (def queue-lock (make-mutex 'hooks))
 (def (hooks-waiting) (with-lock queue-lock (lambda () (cons (length busy) (hash-fold (lambda (_ l n) (+ n (length l))) 0 queue))))) ; how many are being sent to, how much waits
-(def places 4)
+(def places 6) (def places-for-slow 3)
+(def stopped? #f)
+(def (stop-sending!) (set! stopped? #t))    ; what isn't begun waits for the next start: it is in the database
 (def (send! hook id)
   (with-lock queue-lock (lambda () (hash-put! queue hook (cons id (hash-ref queue hook []))) (unless (or (memv hook busy) (memv hook order)) (set! order (append order [hook])))))
   (next!))
 (def (next!)
-  (let (hook (with-lock queue-lock (lambda () (and (pair? order) (< (length busy) places) (let (h (car order)) (set! order (cdr order)) (set! busy (cons h busy)) h)))))
+  (let (hook (with-lock queue-lock (lambda () (and (not stopped?) (< (length busy) places)
+                                                     (let (h (if (< (length (filter (cut memv <> slow) busy)) places-for-slow) (and (pair? order) (car order)) (find (lambda (h) (not (memv h slow))) order)))
+                                                       (when h (set! order (filter (lambda (o) (not (eqv? o h))) order)) (set! busy (cons h busy))) h)))))
     (when hook (spawn/name 'hook (lambda () (serve! hook))))))
-(def (serve! hook)                          ; ten, then others get a turn
+(def (serve! hook)                          ; ten, then others get a turn; at once when it is slow
   (let loop ((n 10))
-    (let (id (and (> n 0) (with-lock queue-lock (lambda () (let (l (reverse (hash-ref queue hook []))) (and (pair? l) (begin (hash-put! queue hook (reverse (cdr l))) (car l))))))))
-      (when id (with-catch (lambda (e) (log-line "error: what is written down for webhook " hook " couldn't be sent: " (why e))) (lambda () (deliver! id))) (loop (- n 1)))))
+    (let (id (and (> n 0) (not stopped?) (with-lock queue-lock (lambda () (let (l (reverse (hash-ref queue hook []))) (and (pair? l) (begin (hash-put! queue hook (reverse (cdr l))) (car l))))))))
+      (when id
+        (let (began (time->seconds (current-time)))
+          (with-catch (lambda (e) (log-line "error: what is written down for webhook " hook " couldn't be sent: " (why e))) (lambda () (deliver! id)))
+          (let (slow? (> (- (time->seconds (current-time)) began) 1.5))
+            (with-lock queue-lock (lambda () (set! slow (let (others (filter (lambda (h) (not (eqv? h hook))) slow)) (if slow? (cons hook others) others)))))
+            (loop (if slow? 0 (- n 1))))))))
   (with-lock queue-lock (lambda () (set! busy (filter (lambda (h) (not (eqv? h hook))) busy)) (if (null? (hash-ref queue hook [])) (hash-remove! queue hook) (set! order (append order [hook])))))
   (next!))
 

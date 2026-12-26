@@ -4,7 +4,7 @@
 ;;; A job is a row whose workflow_payload is a workflow with this one job in it. Workflows are read outside of transactions; what follows is
 ;;; written in one, only if the job is still as it was.
 (import "../text/lists" :std/string/misc "../text/patterns" :std/encoding/json
-        "../template/value" "settings" "db" "git" "helpers" "model" "web" (only-in "files" new-uuid) "issue-write" (only-in "api-objects" duration) (only-in "protection" statuses-of) (only-in "api-git" say-status!) (only-in "accounts" new-secret) "action-values"
+        "../template/value" "settings" "db" "git" "helpers" "model" "web" (only-in "files" new-uuid) "issue-write" (only-in "api-objects" duration) (only-in "protection" statuses-of) (only-in "api-git" say-status!) (only-in "accounts" new-secret) "action-values" (only-in :std/crypto/digest sha256) (only-in :std/encoding/hex hex-encode)
         (except-in "../actions/yaml-tree" between) (except-in "../actions/expressions" blocked? safe float-text plain) (except-in "../actions/jobs" true?))
 (export #t)
 
@@ -47,6 +47,7 @@
 (def (piece-of job) (let (b (hash-ref job 'workflow_payload)) (and (u8vector? b) (> (u8vector-length b) 0) (text->piece b))))
 (def (cut-bytes s most)                     ; at most so many bytes, no character cut in two
   (if (<= (* 4 (string-length s)) most) s (let loop ((i 0) (n 0)) (if (= i (string-length s)) s (let* ((k (char->integer (string-ref s i))) (n (+ n (cond ((< k 128) 1) ((< k 2048) 2) ((< k 65536) 3) (else 4))))) (if (> n most) (substring s 0 i) (loop (+ i 1) n)))))))
+(def (no-nuls s) (text-subst s "\x0;" ""))
 (def (change! table id . fields)
   (let loop ((l fields) (names []) (given []))
     (if (pair? l) (loop (cddr l) (cons (string-append "\"" (symbol->string (car l)) "\" = ?") names) (cons (cadr l) given))
@@ -75,7 +76,7 @@
 (def (look-at-run! id)                      ; where it stands follows from its jobs
   (within
    (lambda ()
-     (let* ((run (run-by-id id)) (before (and run (hash-ref run 'status))) (status (state-of-all (map (cut hash-ref <> 'status) (if run (jobs-of id) [])))))
+     (let* ((run (run-by-id id)) (before (and run (hash-ref run 'status))) (status (state-of-all (map (cut hash-ref <> 'status) (if run (rows "SELECT DISTINCT status FROM action_run_job WHERE run_id = ?" id) [])))))
        (when (and run (not (eqv? before status)))
          (apply change! "action_run" id 'status status 'version (+ 1 (or (hash-ref run 'version) 0)) 'updated (now) (if (over? status) ['stopped (now)] []))
          (when (and (over? status) (not (over? before)) (setting-on? "actions.CONCURRENCY_GROUP_QUEUE_ENABLED" #t)) (new-work! (hash-ref run 'owner_id) (hash-ref run 'repo_id)))
@@ -101,7 +102,7 @@
             (unless (and old (string=? (hash-ref old 'state) state) (string=? (text (hash-ref old 'description)) words))
               (say-status! actions-user repo sha state (string-append (run-link repo run) "/jobs/" (number->string (place-of-job job))) words context))))))))
 (def (last-part s) (let (l (string-split s #\/)) (if (null? l) s (last-of l)))) (def (last-of l) (if (null? (cdr l)) (car l) (last-of (cdr l))))
-(def (place-of-job job) (let loop ((l (jobs-of (hash-ref job 'run_id))) (i 0)) (cond ((null? l) 0) ((eqv? (id-of (car l)) (id-of job)) i) (else (loop (cdr l) (+ i 1))))))
+(def (place-of-job job) (value "SELECT count(*) FROM action_run_job WHERE run_id = ? AND id < ?" (hash-ref job 'run_id) (id-of job)))
 (def (run-link repo run) (string-append (repo-link repo) "/actions/runs/" (number->string (hash-ref run 'index))))
 (def (token-parts) (let-values (((token salt hash) (new-secret))) [token hash salt (substring token 32 40)])) ; as access tokens are kept
 (def (doer-of run) (let (id (hash-ref run 'trigger_user_id)) (or (and id (user-by-id id)) (hash (id -1) (name "Ghost") (lower_name "ghost") (full_name "")))))
@@ -149,12 +150,15 @@
 (def (set-concurrency! run tree a)          ; may raise what is wrong with it
   (let-values (((group cancel) (concurrency-of tree a)))
     (hash-put! run 'concurrency_type (cond ((eq? cancel 'unsaid) (if (member (hash-ref run 'event) '("push" "pull_request_sync")) 2 0)) (cancel 2) ((string=? group "") 0) (else 1)))
-    (hash-put! run 'concurrency_group (string-downcase (if (string=? group "") (string-append (hash-ref run 'ref) "_" (hash-ref run 'workflow_id) "_" (hash-ref run 'trigger_event) "__auto") group)))))
-(def (set-title! run pieces) (when (and (pair? pieces) (car pieces)) (let (s (piece-run-name (car pieces))) (unless (string=? s "") (hash-put! run 'title s)))))
+    (hash-put! run 'concurrency_group (if (string=? group "") (group-of-its-own run) (group-named (if (strangers-code? run) (string-append (hash-ref run 'ref) ":" group) group))))))
+;; what runs a stranger's code has its groups for itself: it could name one of the repository's, and stop or hold up what is in it
+(def (group-named s) (let (s (string-downcase (no-nuls s))) (if (> (string-length s) 255) (string-append "sha256:" (hex-encode (sha256 (string->utf8 s)))) s)))
+(def (group-of-its-own run) (group-named (string-append (hash-ref run 'ref) "_" (hash-ref run 'workflow_id) "_" (hash-ref run 'trigger_event) "__auto")))
+(def (set-title! run pieces) (when (and (pair? pieces) (car pieces)) (let (s (no-nuls (piece-run-name (car pieces)))) (unless (string=? s "") (hash-put! run 'title s)))))
 (def permissions-page "https://forgejo.org/docs/v17.0/user/api/authorized-integrations/")
 ;; pieces: as jobs.ss gives them, or (#f): the workflow couldn't be read, but has to be seen. fault: (code detail …) or #f
-(def (insert-run! run pieces (fault #f))    ; => its row
-  (let* ((warned (filter (lambda (p) (and p (piece-permissions? p))) pieces)) (approval? (on? (hash-ref run 'need_approval #f))) (at (now)) (jobs (map (cut piece->job <> run approval?) pieces))
+(def (insert-run! run pieces jobs (fault #f)) ; jobs: of pieces->jobs. => its row
+  (let* ((warned (filter (lambda (p) (and p (piece-permissions? p))) pieces)) (approval? (on? (hash-ref run 'need_approval #f))) (at (now))
          (id (within
               (lambda ()
                 (run! "INSERT INTO action_run_index (group_id, max_index) VALUES (?, 1) ON CONFLICT (group_id) DO UPDATE SET max_index = action_run_index.max_index + 1" (hash-ref run 'repo_id))
@@ -174,16 +178,27 @@
     (look-at-run! id)
     (unless fault (look-over! id))
     (run-by-id id)))
-(def (piece->job p run approval?)           ; => (piece needs status name labels)
-  (if (not p) (list #f [] 2 (hash-ref run 'title) [])
+;; what a run may come to, with all that is added to it later: each job carries the environment of the whole workflow with it
+(def most-in-run (* 16 1024 1024)) (def most-jobs-in-run 2000)
+(def (pieces->jobs pieces run approval? (count 0) (size 0)) ; count, size: of the jobs that are there. An error when it is too much
+  (with-one-purse
+   (lambda ()
+     (let loop ((l pieces) (count count) (size size) (out []))
+       (if (null? l) (reverse out)
+           (let* ((j (piece->job (car l) run approval?)) (count (+ count 1)) (size (+ size (u8vector-length (list-ref j 5)))))
+             (when (> count most-jobs-in-run) (fail-yaml "a run can't have more than " (number->string most-jobs-in-run) " jobs"))
+             (when (> size most-in-run) (fail-yaml "the jobs of this run, each with the environment of its workflow, are too big: more than " (number->string (quotient most-in-run 1048576)) " MB altogether"))
+             (loop (cdr l) count size (cons j out))))))))
+(def (piece->job p run approval?)           ; => (piece needs status name labels bytes)
+  (if (not p) (list #f [] 2 (hash-ref run 'title) [] (u8vector))
       (let* ((job (piece-job p)) (needs (job-needs job)) (p (piece-without-needs p)))
-        (list p needs (cond ((or (pair? needs) approval? (piece-incomplete? p)) 7) ((eq? (piece-goes? p) #f) 4) (else 5)) (node-text (node-at job "name")) (job-labels job)))))
+        (list p needs (cond ((or (pair? needs) approval? (piece-incomplete? p)) 7) ((eq? (piece-goes? p) #f) 4) (else 5)) (node-text (node-at job "name")) (job-labels job) (string->utf8 (piece-text p))))))
 (def (insert-jobs! run-id run jobs)
   (let ((of (cut hash-ref run <>)) (at (now)))
     (for-each
      (lambda (j)
-       (apply (lambda (p needs status name labels)
-                (insert! "action_run_job" 'run_id run-id 'repo_id (of 'repo_id) 'owner_id (of 'owner_id) 'commit_sha (of 'commit_sha) 'is_fork_pull_request (of 'is_fork_pull_request) 'name (cut-bytes name 255) 'attempt 1 'handle (new-uuid) 'workflow_payload (if p (string->utf8 (piece-text p)) (u8vector))
+       (apply (lambda (p needs status name labels bytes)
+                (insert! "action_run_job" 'run_id run-id 'repo_id (of 'repo_id) 'owner_id (of 'owner_id) 'commit_sha (of 'commit_sha) 'is_fork_pull_request (of 'is_fork_pull_request) 'name (cut-bytes (no-nuls name) 255) 'attempt 1 'handle (new-uuid) 'workflow_payload bytes
                          'job_id (if p (piece-job-id p) "") 'job_namespace (if p (piece-namespace p) "") 'needs (if (and p (null? needs)) "null" (go-json needs)) 'runs_on (go-json labels) 'task_id 0 'status status 'started 0 'stopped 0 'created at 'updated at))
               j))
      jobs)
@@ -198,10 +213,11 @@
          (change! "action_run" id 'pre_execution_error_code code 'pre_execution_error_details (go-json details) 'version (+ 1 (or (hash-ref run 'version) 0)) 'updated (now))
          (end-run! id 2))))))
 (def (look-over! id)                        ; needs of jobs that aren't there, or a matrix that nothing can fill
-  (let* ((jobs (jobs-of id)) (names (map full-job-name jobs)))
+  (let ((jobs (jobs-of id)) (names (make-hash-table-string)))
+    (for-each (lambda (j) (hash-put! names (full-job-name j) #t)) jobs)
     (let loop ((l jobs))
       (when (pair? l)
-        (let* ((job (car l)) (unknown (filter (lambda (n) (not (member (full-name (space-of job) n) names))) (needs-of job))) (p (piece-of job)) (matrix (and p (piece-lacks p "matrix"))) (labels (and p (piece-lacks p "runs_on"))))
+        (let* ((job (car l)) (unknown (filter (lambda (n) (not (hash-get names (full-name (space-of job) n)))) (needs-of job))) (p (piece-of job)) (matrix (and p (piece-lacks p "matrix"))) (labels (and p (piece-lacks p "runs_on"))))
           (cond ((pair? unknown) (fail-run! id 15 (hash-ref job 'job_id) (joined unknown ", ")))
                 ((and matrix (eq? (car matrix) 'needs) (not (member (cadr matrix) (needs-of job)))) (fail-run! id 4 (hash-ref job 'job_id) (cadr matrix) (joined (needs-of job) ", ")))
                 ((and labels (eq? (car labels) 'matrix) (not matrix)) (fail-run! id 9 (hash-ref job 'job_id) (cadr labels)))
@@ -210,11 +226,13 @@
 ;;; Jobs that waited for others
 
 (def (outputs-of-task id) (let (t (make-hash-table-string)) (for-each (lambda (r) (hash-put! t (hash-ref r 'output_key) (text (hash-ref r 'output_value)))) (if (and id (> id 0)) (rows "SELECT * FROM action_task_output WHERE task_id = ?" id) [])) t))
+;; by the full names of jobs what is asked of them, for a matrix makes several of one name
+(def (by-name jobs what) (let (t (make-hash-table-string)) (for-each (lambda (j) (let (name (full-job-name j)) (hash-put! t name (cons (what j) (hash-ref t name []))))) (reverse jobs)) t))
 (def (needed job jobs)                      ; what the jobs it needs came to: tables by their names seen from it, results and outputs
-  (let ((wanted (full-needs job)) (results (make-hash-table-string)) (outputs (make-hash-table-string)))
+  (let ((wanted (full-needs job)) (named (by-name jobs identity)) (results (make-hash-table-string)) (outputs (make-hash-table-string)))
     (for-each
      (lambda (name)
-       (let (same (filter (lambda (j) (string=? (full-job-name j) name)) jobs))
+       (let (same (hash-ref named name []))
          (when (pair? same)
            (let (local (name-from (space-of job) name))
              (hash-put! results local (status-name (state-of-all (map (cut hash-ref <> 'status) same))))
@@ -225,24 +243,28 @@
                                 (hash-for-each (lambda (k v) (when (or (not (string=? v "")) (not (hash-key? all k))) (hash-put! all k v))) own) (loop (cdr l) all)))))))))
      (unique* wanted))
     (values results outputs)))
-(def (unique* l) (let loop ((l l) (out [])) (if (null? l) (reverse out) (loop (cdr l) (if (member (car l) out) out (cons (car l) out))))))
+(def (unique* l) (let (seen (make-hash-table-string)) (filter (lambda (x) (and (not (hash-get seen x)) (begin (hash-put! seen x #t) #t))) l)))
 (def looking (make-mutex 'action-jobs))     ; one at a time
 (def (look-at-jobs! run-id) (with-lock looking (lambda () (let loop ((n 0)) (when (and (< n 50) (released? run-id)) (loop (+ n 1)))))))
 (def (released? run-id)                     ; did something change?
-  (let* ((run (run-by-id run-id)) (jobs (if run (jobs-of run-id) [])) (changed? #f))
-    (def (standing name) (let (l (filter (lambda (j) (string=? (full-job-name j) name)) jobs)) (if (null? l) '(#f) (map (cut hash-ref <> 'status) l))))
+  (let* ((run (run-by-id run-id)) (jobs (if run (jobs-of run-id) [])) (states (by-name jobs (cut hash-ref <> 'status))) (changed? #f))
+    (def (standing name) (hash-ref states name '(#f)))
     (when (and run (not (on? (hash-ref run 'need_approval))))
       (for-each
        (lambda (job)
          (when (eqv? (hash-ref job 'status) 7)
-           (let (states (append-all (map standing (full-needs job))))
+           (let (states (append-all (map standing (unique* (full-needs job)))))
              (when (andmap over? states)
                (when (eqv? (hash-ref (or (job-by-id (id-of job)) (hash (status 0))) 'status) 7) ; a run that failed meanwhile has none left
                  (set! changed? (or (release! run job jobs states) changed?)))))))
        jobs))
     changed?))
 (def (still-blocked id thunk) (in-transaction (lambda () (and (eqv? (value "SELECT status FROM action_run_job WHERE id = ?" id) 7) (begin (thunk) #t)))))
+;; what is wrong with the workflow, or too much, is said in the run
 (def (release! run job jobs states)
+  (with-catch (lambda (e) (let (words (wrong-words e)) (if words (begin (fail-run! (id-of run) 2 words) #f) (raise e)))) (lambda () (released! run job jobs states))))
+(def (wrong-words e) (cond ((yaml-error? e) (yaml-error-words e)) ((expression-error? e) (expression-error-words e)) (else #f)))
+(def (released! run job jobs states)
   (let* ((p (piece-of job)) (lacks? (and p (piece-incomplete? p))) (id (id-of job)))
     (cond ((not p) (still-blocked id (lambda () (move-job! job 2 'stopped (now)))))
           ((and (piece-outer? p) (not (andmap (lambda (s) (memv s '(1 4))) states))) (let (outputs (outputs-for-caller run job p jobs)) (still-blocked id (lambda () (caller-done! job 2 outputs)))))
@@ -250,9 +272,8 @@
           (else
            (let-values (((results outputs) (needed job jobs)))
              (let* ((repo (repo-by-id (hash-ref run 'repo_id))) (a (around-run run repo results: results outputs: outputs needs: (hash-keys results) inputs: (inputs-of-run run)))
-                    (new (with-catch (lambda (e) (cond ((yaml-error? e) (yaml-error-words e)) ((expression-error? e) (expression-error-words e)) (else (raise e)))) (lambda () (parse-jobs (utf8->string (hash-ref job 'workflow_payload)) a)))))
-               (cond ((string? new) (fail-run! (id-of run) 2 new) #f)
-                     ((not lacks?) (still-blocked id (lambda () (move-job! job (if (and (= (length new) 1) (eq? (piece-goes? (car new)) #f)) 4 5)))))
+                    (new (parse-jobs (utf8->string (hash-ref job 'workflow_payload)) a ours?: #t)))
+               (cond ((not lacks?) (still-blocked id (lambda () (move-job! job (if (and (= (length new) 1) (eq? (piece-goes? (car new)) #f)) 4 5)))))
                      (else (put-in-its-place! run job new results)))))))))
 (def (put-in-its-place! run job new results) ; a job that couldn't be read whole before, now what it came to
   (let* ((own (hash-ref job 'job_id)) (lacking (ormap (lambda (p) (and (string=? (piece-job-id p) own) (string=? (piece-namespace p) (space-of job)) (ormap (lambda (x) (let (l (piece-lacks p (car x))) (and l (cons (cdr x) l)))) '(("matrix" . 4) ("runs_on" . 7) ("with" . 11))))) new)))
@@ -262,13 +283,15 @@
               (begin (cond ((and (eq? kind 'needs) (string=? (cadr rest) "")) (fail-run! (id-of run) code own (car rest) names)) ((eq? kind 'needs) (fail-run! (id-of run) (+ code 1) own (car rest) (cadr rest)))
                            ((and (eq? kind 'matrix) (not (= code 4))) (fail-run! (id-of run) (+ code 2) own (car rest))) (else (fail-run! (id-of run) (if (= code 4) 6 (+ code 3)) own)))
                      #f)))
-        (still-blocked
-         (id-of job)
-         (lambda ()
-           (let* ((before (map id-of (jobs-of (id-of run)))) (jobs (map (lambda (p) (let* ((needs (append (job-needs (piece-job p)) (map (cut name-from (piece-namespace p) <>) (full-needs job)))) (j (piece->job p run #f))) (list (car j) needs (if (pair? needs) 7 (caddr j)) (list-ref j 3) (list-ref j 4)))) new)))
-             (insert-jobs! (id-of run) run jobs)
-             (for-each (lambda (j) (unless (memv (id-of j) before) (job-begun! (id-of j)) (status-due! (id-of j)))) (jobs-of (id-of run)))
-             (run! "DELETE FROM action_run_job WHERE id = ?" (id-of job)) (look-at-run! (id-of run))))))))
+        (let* ((there (row "SELECT count(*) AS jobs, sum(length(workflow_payload)) AS bytes FROM action_run_job WHERE run_id = ? AND id <> ?" (id-of run) (id-of job)))
+               (jobs (map (lambda (p j) (let (needs (append (job-needs (piece-job p)) (map (cut name-from (piece-namespace p) <>) (full-needs job)))) (cons* (car j) needs (if (pair? needs) 7 (caddr j)) (cdddr j)))) new (pieces->jobs new run #f (hash-ref there 'jobs) (or (hash-ref there 'bytes) 0)))))
+          (still-blocked
+           (id-of job)
+           (lambda ()
+             (let (last-one (value "SELECT max(id) FROM action_run_job WHERE run_id = ?" (id-of run)))
+               (insert-jobs! (id-of run) run jobs)
+               (for-each (lambda (j) (unless (<= (id-of j) last-one) (job-begun! (id-of j)) (status-due! (id-of j)))) (jobs-of (id-of run)))
+               (run! "DELETE FROM action_run_job WHERE id = ?" (id-of job)) (look-at-run! (id-of run)))))))))
 ;; a job that called a workflow runs nowhere itself; its outputs are those of the jobs called
 (def (outputs-for-caller run job p jobs)
   (let-values (((results outputs) (needed job jobs))) (call-outputs p (around-run run (repo-by-id (hash-ref run 'repo_id)) results: results outputs: outputs needs: (hash-keys results)))))
@@ -330,18 +353,20 @@
   (when (eqv? status 5) (new-work! (hash-ref job 'owner_id) (hash-ref job 'repo_id)))
   (job-begun! (id-of job)) (status-due! (id-of job)))
 (def (run-again! run repo)                  ; => its jobs
-  (try-again? run repo) (unless (over? (hash-ref run 'status)) (raise (make-cannot 'running)))
-  (in-transaction
+  (try-again? run repo)
+  (in-transaction                           ; how it stands counts now, not when somebody looked: two at once would start it twice
    (lambda ()
+     (set! run (or (run-by-id (id-of run)) (raise (make-cannot 'gone)))) (unless (over? (hash-ref run 'status)) (raise (make-cannot 'running)))
      (forget-artifacts! (id-of run)) (run-begins-again! run)
      (for-each (lambda (j) (job-begins-again! j (if (pair? (needs-of j)) 7 5))) (jobs-of (id-of run))) (jobs-of (id-of run)))))
 (def (with-those-after job all)             ; and all that need it, one after the other
   (let loop ((l all) (names [(full-job-name job)]) (out [job]))
     (cond ((null? l) (reverse out)) ((member (full-job-name (car l)) names) (loop (cdr l) names out)) ((ormap (cut member <> names) (full-needs (car l))) (loop (cdr l) (cons (full-job-name (car l)) names) (cons (car l) out))) (else (loop (cdr l) names out)))))
 (def (job-again! job run repo)
-  (try-again? run repo) (unless (over? (hash-ref job 'status)) (raise (make-cannot 'job-running)))
+  (try-again? run repo)
   (in-transaction
    (lambda ()
+     (set! run (or (run-by-id (id-of run)) (raise (make-cannot 'gone)))) (set! job (or (job-by-id (id-of job)) (raise (make-cannot 'gone)))) (unless (over? (hash-ref job 'status)) (raise (make-cannot 'job-running)))
      (when (over? (hash-ref run 'status)) (run-begins-again! run))
      (forget-artifacts! (id-of run))
      (let (l (with-those-after job (jobs-of (id-of run))))
@@ -366,19 +391,25 @@
   (unless (value "SELECT id FROM action_user WHERE user_id = ? AND repo_id = ?" poster-id repo-id) (in-transaction (lambda () (insert! "action_user" 'user_id poster-id 'repo_id repo-id 'trusted_with_pull_requests 1 'last_access (now)))))
   (for-each (cut approve-run! <> doer-id) (runs-of-poster repo-id poster-id)))
 (def (trust-no-more! repo-id poster-id) (run! "DELETE FROM action_user WHERE user_id = ? AND repo_id = ?" poster-id repo-id) (for-each cancel-run! (runs-of-poster repo-id poster-id)))
-(def (trust-once! doer-id pr) (for-each (cut approve-run! <> doer-id) (waiting-runs pr)))
+;; newest: the number of the last run somebody was shown: what was pushed since waits on. => is there nothing newer
+(def (trust-once! doer-id pr newest) (let (l (waiting-runs pr)) (and (andmap (lambda (r) (<= (id-of r) newest)) l) (begin (for-each (cut approve-run! <> doer-id) l) #t))))
 (def (turn-away! pr) (for-each cancel-run! (rows "SELECT * FROM action_run WHERE repo_id = ? AND pull_request_id = ? AND status IN (0, 5, 6, 7)" (hash-ref pr 'base_repo_id) (id-of pr))))
 
-;;; Secrets for a job: none when a fork's own workflow runs (pull_request); a called workflow gets what its caller hands on
+;;; Secrets for a job: none when it runs what is in a fork, whoever's doing started it and whosever the workflow is: somebody who puts a label on a
+;;; pull request hasn't read it. Only `pull_request_target`, which has the target's code, gets them. A called workflow gets what its caller hands on
 
-(def (secrets-of run job repo jobs)
+(def (strangers-code? run) (and (on? (hash-ref run 'is_fork_pull_request #f)) ; a new run without a pull request doesn't say yet
+                                (not (string=? (text (hash-ref run 'trigger_event)) "pull_request_target")) (string-prefix? "refs/pull/" (text (hash-ref run 'ref)))))
+(def (withheld? run) (or (strangers-code? run) (and (on? (hash-ref run 'is_fork_pull_request)) (string=? (text (hash-ref run 'workflow_source_commit)) ""))))
+(def (secrets-of run job repo jobs (deep 0))
+  (when (> deep 10) (fail-yaml "workflows that call each other in a circle"))
   (let (p (piece-of job))
     (cond ((and p (piece-inner? p))
            (let* ((parent (piece-meta p "workflow_call_parent")) (caller (find (lambda (j) (and (not (eqv? (id-of j) (id-of job))) (let (q (piece-of j)) (and q (string=? (piece-meta q "workflow_call_id") parent))))) jobs)))
              (unless caller (error "a called workflow without the job that called it" (id-of job)))
-             (let ((given (secrets-of run caller repo jobs)) (q (piece-of caller)))
+             (let ((given (secrets-of run caller repo jobs (+ deep 1))) (q (piece-of caller)))
                (if (inherits-secrets? (piece-job q)) given
                    (let-values (((results outputs) (needed caller jobs)))
                      (call-secrets q (around-run run repo results: results outputs: outputs needs: (hash-keys results) inputs: (and (string=? (hash-ref run 'trigger_event) "workflow_dispatch") (inputs-of-run run))) given))))))
-          ((and (on? (hash-ref run 'is_fork_pull_request)) (not (let (s (hash-ref run 'workflow_source_commit)) (and (string? s) (not (string=? s "")))))) (make-hash-table-string))
+          ((withheld? run) (make-hash-table-string))
           (else (secrets-for repo)))))

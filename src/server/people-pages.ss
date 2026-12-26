@@ -2,9 +2,9 @@
 ;;; what everybody may look through: /explore/repos, users, organizations and topics (routers/web/user/profile.go, routers/web/explore,
 ;;; routers/web/feed/profile.go). Whom somebody may see is asked of sees-owner?, a hidden one is a 404 like one that isn't there.
 (import :std/net/http/server :std/string/misc "../text/patterns"
-        (only-in "issues" data) "../template/value" "settings" "locale" "helpers" "db" "model" (only-in "gpg-keys" exported-keys) "web" "page" "sanitize" "markup" "repo" "activity" "org-pages" "orgs"
+        (only-in "issues" data) "../template/value" "settings" "locale" "helpers" "db" "model" (only-in "gpg-keys" exported-keys) "web" "page" "sanitize" "markup" "repo" "activity" "org-pages" "orgs" (only-in "code-index" index-on?) "code-search"
         (only-in "issues" set-field! like ghost-row actions-row) (only-in "issue-write" id-of) (only-in "issue-forms" sign-in-first json-answer yes?) (only-in "accounts" keys-of) (only-in "release-pages" feed-answer))
-(export name-page name-form explore-page avatar-by-name avatar-by-hash whole-sitemap person-object feed-item feeds? from-follow with-person counts! assign-card!)
+(export name-page name-form explore-page avatar-by-name avatar-by-hash whole-sitemap person-object feed-item feeds? from-follow with-person counts! assign-card! owner-code)
 
 (def (admin? u) (and u (on? (hash-ref u 'is_admin))))
 (def (same? a b) (and a b (eqv? (id-of a) (id-of b))))
@@ -69,7 +69,7 @@
 (def (assign-card! rq u)
   (let* ((me (rq-user rq)) (all? (and me (or (admin? me) (same? me u)))) (x (person-object u))
          (orgs (rows (string-append "SELECT * FROM user WHERE type = 1 AND id IN (SELECT org_id FROM org_user WHERE uid = ?" (if all? "" " AND is_public = 1") ")" (cond (all? "") (me " AND visibility IN (0, 1)") (else " AND visibility = 0")) " ORDER BY lower_name") (id-of u))) (about (text (hash-ref u 'description))) (map-url (setting "service.USER_LOCATION_MAP_URL" "https://www.openstreetmap.org/search?query=")))
-    (put! rq 'ContextUser x 'IsPackageEnabled (setting-on? "packages.ENABLED" #t) 'IsRepoIndexerEnabled #f 'EnableFeed (feeds?) 'FeedURL (field x 'HomeLink []) 'IsModerationEnabled (setting-on? "moderation.ENABLED" #f)
+    (put! rq 'ContextUser x 'IsPackageEnabled (setting-on? "packages.ENABLED" #t) 'IsRepoIndexerEnabled (index-on?) 'EnableFeed (feeds?) 'FeedURL (field x 'HomeLink []) 'IsModerationEnabled (setting-on? "moderation.ENABLED" #f)
       'IsBlocked (blocked-by? me u) 'IsFollowing (following? me u) 'ShowUserEmail (and me (setting-on? "ui.SHOW_USER_EMAIL" #t) (not (string=? (text (hash-ref u 'email)) "")) (not (on? (hash-ref u 'keep_email_private))))
       'OpenIDs (map (lambda (r) (new-object 'UserOpenID 'URI (hash-ref r 'uri) 'Show (on? (hash-ref r 'show)))) (rows "SELECT uri, \"show\" FROM user_open_id WHERE uid = ? ORDER BY id" (id-of u)))
       'Orgs (map person-object orgs) 'HasOrgsVisible (and (ormap (cut sees-owner? me <>) orgs) #t)
@@ -141,7 +141,7 @@
   (let* ((me (rq-user rq)) (all? (and me (or (admin? me) (same? me u)))) (date (query rq "date")) (day (and (rx-find "^\\d{4}-\\d{2}-\\d{2}$" date) (day-start date))) (about (text (hash-ref u 'description))))
     (let-values (((from given) (apply feed-by u me (string-append (if all? "" " AND action.is_private = 0") (if day " AND action.created_unix >= ? AND action.created_unix <= ?" "")) (if day [day (+ day 86399)] []))))
       (feed-answer note?: #t (tr-text "home.feed_of" (let (full (string-trim (text (hash-ref u 'full_name)))) (if (string=? full "") (hash-ref u 'name) full))) (string-append (app-url) (path-escape (hash-ref u 'name))) (if (string=? about "") "" (go-text (marked-text about)))
-        (filter-map (cut feed-item <> me) (apply rows (string-append "SELECT action.*" from " ORDER BY action.created_unix DESC LIMIT ?") (append given [30]))) atom?))))
+        (filter-map (cut feed-item <> me) (apply rows (string-append "SELECT action.*" from " ORDER BY action.created_unix DESC, action.id DESC LIMIT ?") (append given [30]))) atom?))))
 (def (after s p) (if (string-prefix? p s) (substring s (string-length p) (string-length s)) s))
 (def (feed-item a me)
   (let* ((of (cut hash-ref a <>)) (u (or (user-by-id (of 'act_user_id)) (if (eqv? (of 'act_user_id) -2) actions-row ghost-row))) (repo (repo-by-id (of 'repo_id))) (base (string-append (app-url) (after (repo-link repo) "/"))) (short (string-append (ellipsis (hash-ref repo 'owner_name) 20) "/" (ellipsis (hash-ref repo 'name) 33)))
@@ -156,10 +156,10 @@
     (def (said) (let (s (let (s (nth 1)) (if (and (string-suffix? "…" s) comment) (text (hash-ref comment 'content)) s))) (if (string=? s "") (name-of) (string-append (name-of) "\n\n" (rendered s)))))
     (case (string->symbol k)
       ((create_repo) (item base (words "action.create_repo" base short) "")) ((rename_repo) (item base (words "action.rename_repo" content base short) "")) ((transfer_repo) (item base (words "action.transfer_repo" content base short) ""))
-      ((commit_repo)
-       (let* ((link (string-append base "/src/branch/" (path-escape-segments branch))) (p (pushed content)) (l (field p 'Commits [])) (n (field p 'Len []))
+      ((commit_repo mirror_sync_push)
+       (let* ((mirror? (string=? k "mirror_sync_push")) (link (string-append base (if mirror? "/src/" "/src/branch/") (path-escape-segments branch))) (p (pushed content)) (l (field p 'Commits [])) (n (field p 'Len []))
               (to (cond ((and (number? n) (> n 1)) (string-append (app-url) (field p 'CompareURL []))) ((and (pair? l) (eqv? n 1)) (string-append base "/commit/" (field (car l) 'Sha1 []))) (else link))))
-         (item to (if (string=? content "") (words "action.create_branch" base link branch short) (words "action.commit_repo" base link branch short))
+         (item to (cond (mirror? (words "action.mirror_sync_push" base link branch short)) ((string=? content "") (words "action.create_branch" base link branch short)) (else (words "action.commit_repo" base link branch short)))
                (joined (map (lambda (c) (string-append "<a href=\"" (html-text (string-append base "/commit/" (field c 'Sha1 []))) "\">" (field c 'Sha1 []) "</a>\n" (html-text (first-line (field c 'Message []))))) l) "\n\n"))))
       ((create_issue) (item issue (words "action.create_issue" issue (nth 0) short) (joined (append info (make-list (max 0 (- 3 (length info))) "")) "#") (rendered (text (value "SELECT content FROM issue WHERE repo_id = ? AND \"index\" = ?" (id-of repo) (or (string->number (nth 0)) 0))))))
       ((create_pull_request) (item pull (words "action.create_pull_request" pull (nth 0) short) (joined (append info (make-list (max 0 (- 3 (length info))) "")) "#") (rendered (text (value "SELECT content FROM issue WHERE repo_id = ? AND \"index\" = ?" (id-of repo) (or (string->number (nth 0)) 0))))))
@@ -168,7 +168,7 @@
       ((merge_pull_request auto_merge_pull_request) (item (or at-comment pull) (words (string-append "action." k) pull (nth 0) short) (nth 1)))
       ((close_issue reopen_issue) (about-issue (string-append "action." k) issue (name-of))) ((close_pull_request reopen_pull_request) (about-issue (string-append "action." k) pull (name-of)))
       ((delete_tag) (item base (words "action.delete_tag" base tag short) "")) ((delete_branch) (item base (words "action.delete_branch" base branch short) ""))
-      ((mirror_sync_push mirror_sync_create) (let (link (string-append base "/src/" (path-escape-segments branch))) (item link (words (string-append "action." k) base link branch short) ""))) ((mirror_sync_delete) (item base (words "action.mirror_sync_delete" base branch short) ""))
+      ((mirror_sync_create) (let (link (string-append base "/src/" (path-escape-segments branch))) (item link (words "action.mirror_sync_create" base link branch short) ""))) ((mirror_sync_delete) (item base (words "action.mirror_sync_delete" base branch short) ""))
       ((approve_pull_request) (about-issue "action.approve_pull_request" pull (said))) ((reject_pull_request) (about-issue "action.reject_pull_request" pull (said)))
       ((publish_release) (let (link (string-append base "/releases/tag/" (path-escape-segments branch))) (item link (words "action.publish_release" base link short content) "")))
       ((pull_review_dismissed) (item (or at-comment pull) (words "action.review_dismissed" pull (nth 0) short (nth 1)) (string-append (tr-text "action.review_dismissed_reason") "\n\n" (nth 2))))
@@ -183,12 +183,23 @@
    ((and (not (rq-user rq)) (off? "REQUIRE_SIGNIN_VIEW")) (sign-in-first rq))
    ((null? rest) (redirect "/explore/repos"))
    (else
-    (put! rq 'Title (tr-text "explore") 'PageIsExplore #t 'UsersPageIsDisabled (off? "DISABLE_USERS_PAGE") 'OrganizationsPageIsDisabled (off? "DISABLE_ORGANIZATIONS_PAGE") 'CodePageIsDisabled #t 'IsRepoIndexerEnabled #f)
+    (put! rq 'Title (tr-text "explore") 'PageIsExplore #t 'UsersPageIsDisabled (off? "DISABLE_USERS_PAGE") 'OrganizationsPageIsDisabled (off? "DISABLE_ORGANIZATIONS_PAGE") 'CodePageIsDisabled (or (code-search-off?) (off? "DISABLE_CODE_PAGE")) 'IsRepoIndexerEnabled (index-on?))
     (match rest
       (["repos"] (explore-repos rq)) (["users"] (if (off? "DISABLE_USERS_PAGE") (redirect "/explore") (explore-people rq #f))) (["organizations"] (if (off? "DISABLE_ORGANIZATIONS_PAGE") (redirect "/explore") (explore-people rq #t)))
-      (["code"] (redirect "/explore")) (["topics" "search"] (topics-found rq))
+      (["code"] (if (or (code-search-off?) (off? "DISABLE_CODE_PAGE")) (redirect "/explore") (explore-code rq))) (["topics" "search"] (topics-found rq))
       (["repos" (? (cut string-prefix? "sitemap-" <>) s)] (sitemap rq s #f)) (["users" (? (cut string-prefix? "sitemap-" <>) s)] (if (off? "DISABLE_USERS_PAGE") (not-found rq) (sitemap rq s #t)))
       (else (not-found rq))))))
+(def (explore-code rq) (put! rq 'PageIsExploreCode #t 'PageIsViewCode #t) (code-found! rq "1 = 1") (page rq 200 "explore/code"))
+;; /<name>/-/code: in the repositories of one person or organisation
+(def (owner-code rq name)
+  (with-person rq name "/-/code"
+    (lambda (u)
+      (let (me (rq-user rq))
+        (if (code-search-off?) (redirect (string-append "/" (path-escape (hash-ref u 'name))))
+          (begin
+            (if (organization? u) (assign-org! rq (the-org rq name)) (begin (assign-card! rq u) (show-profile! rq u me) (counts! rq u me)))
+            (if (not (or (not (organization? u)) (admin? me) (hash-get (rq-data rq) 'CanReadCode))) (not-found rq)
+              (begin (put! rq 'IsCodePage #t 'Title (tr-text "explore.code")) (code-found! rq "owner_id = ?" (id-of u)) (page rq 200 "user/code")))))))))
 (def (explore-repos rq)
   (let* ((s (query rq "sort")) (sort (cond ((string=? s "") (usual-order)) ((assoc s orders) s) (else "recentupdate"))) (relevant? (if (assoc "only_show_relevant" (rq-query rq)) (yes? (query rq "only_show_relevant")) (setting-on? "ui.ONLY_SHOW_RELEVANT_REPOS" #f))) (topic? (yes? (query rq "topic"))) (size (size-of "ui.EXPLORE_PAGING_NUM" "20")) (at (page-number rq)))
     (let*-values (((q language set) (filters! rq sort))

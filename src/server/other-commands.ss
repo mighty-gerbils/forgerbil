@@ -1,0 +1,102 @@
+;;; other-commands.ss: the small ones of Forgejo's cmd/: `embedded` (the pages' templates and files, to be changed in custom), `admin
+;;; repo-sync-releases`, `admin sendmail`, `admin user create-authorized-integration`.
+(import :std/string/misc "../template/value" "settings" "glob" "db" "git" "model" "integrations" "manage" "command-line" (only-in "issue-write" id-of) (only-in "code-write" tag-commit) (only-in "mirrors" tag-kept!) (only-in "settings-pages" repo-scopes) (only-in "storage" make-folders! path-directory*))
+(export embedded sync-releases send-to-all create-integration)
+
+;;; embedded
+
+(def (folder? path) (let (i (with-catch false (lambda () (file-info path)))) (and i (eq? (file-info-type i) 'directory))))
+(def (files-below name)                     ; names below the assets' folder
+  (let loop ((name name) (rest []))
+    (let (path (string-append (assets) "/" name))
+      (cond ((folder? path) (foldr loop rest (map (cut string-append name "/" <>) (list-sort string<? (directory-files [path: path ignore-hidden: 'dot-and-dot-dot]))))) ((file-exists? path) (cons name rest)) (else rest)))))
+(def (matching patterns vendored?)
+  (let (globs (map (lambda (p) (or (glob p "/") (fail! "'" p "': Invalid glob pattern"))) (if (null? patterns) ["**"] patterns)))
+    (filter (lambda (n) (and (or vendored? (not (string-prefix? "public/vendor/" n))) (ormap (lambda (g) (g n)) globs))) (append (files-below "options") (files-below "public") (files-below "templates")))))
+(def (embedded args settings!)
+  (let ((what (if (pair? args) (car args) "")) (vendored '("include-vendored" flag "vendor")))
+    (cond
+     ((string=? what "list") (let-values (((t patterns) (options (cdr args) [vendored]))) (for-each say (matching patterns (hash-ref t "include-vendored" #f)))))
+     ((string=? what "view")
+      (let*-values (((t patterns) (options (cdr args) [vendored])) ((l) (matching patterns (hash-ref t "include-vendored" #f))))
+        (cond ((null? l) (fail! "no files matched the given pattern")) ((pair? (cdr l)) (fail! "too many files matched the given pattern, try to be more specific")))
+        (let (b (read-file-bytes (string-append (assets) "/" (car l)))) (write-subu8vector b 0 (u8vector-length b) ##stdout-port) (force-output ##stdout-port))))
+     ((string=? what "extract")
+      (let-values (((t patterns) (options (cdr args) [vendored '("overwrite" flag) '("rename" flag) '("custom" flag) '("destination" text "dest-dir")])))
+        (when (null? patterns) (fail! "a list of pattern of files to extract is mandatory (e.g. '**' for all)"))
+        (let* ((l (matching patterns (hash-ref t "include-vendored" #f))) (to (cond ((hash-get t "destination") => values) ((hash-ref t "custom" #f) (settings!) (custom-path)) (else "."))))
+          (cond ((not (file-exists? to)) (fail! to ": no such file or directory")) ((not (folder? to)) (fail! "destination " (object->string to) " is not a directory")))
+          (say "Extracting to " to ":")
+          (for-each (lambda (n) (with-catch (lambda (e) (note n ": " (if (Error? e) (Error-message e) (call-with-output-string (cut display-exception e <>))))) (lambda () (extract! n to (hash-ref t "overwrite" #f) (hash-ref t "rename" #f))))) l))))
+     (else (fail! "there is no such `embedded` command: list, view, extract")))))
+(def (extract! name to overwrite? rename?)
+  (let* ((path (string-append to "/" name)) (i (with-catch false (lambda () (file-info path #f)))) (b (read-file-bytes (string-append (assets) "/" name))))
+    (make-folders! (path-directory* path))
+    (cond ((and i (not overwrite?) (not rename?)) (say path " already exists; skipped."))
+          ((and i (not (eq? (file-info-type i) 'regular))) (fail! path " already exists, but it's not a regular file"))
+          (else (when (and i rename?) (rename-file path (string-append path ".bak")))
+                (let (port (open-output-file [path: path create: 'maybe truncate: #t])) (write-subu8vector b 0 (u8vector-length b) port) (close-port port)) (say path)))))
+
+;;; Releases and git's tags, where they don't agree: the same as when a mirror is looked at
+
+(def (sync-releases args)
+  (let-values (((t rest) (options args [])))
+    (nothing-more rest)
+    (for-each
+     (lambda (repo)
+       (let (directory (repo-path repo))
+         (if (not (folder? directory)) (note "warning: " (hash-ref repo 'owner_name) "/" (hash-ref repo 'name) " has no folder")
+           (let* ((names (ref-names (all-refs directory) "refs/tags/")) (known (make-hash-table-string)) (changed 0) (keep! (lambda (name new) (set! changed (+ changed 1)) (in-transaction (lambda () (tag-kept! repo directory (string-append "refs/tags/" name) new))))))
+             (for-each (lambda (r) (hash-put! known (hash-ref r 'tag_name) (or (hash-ref r 'sha1) "")) (unless (member (hash-ref r 'tag_name) names) (keep! (hash-ref r 'tag_name) #f))) (rows "SELECT tag_name, sha1 FROM release WHERE repo_id = ? AND is_draft = 0" (id-of repo)))
+             (for-each (lambda (name) (let (id (tag-commit directory name)) (when (and id (not (equal? id (hash-get known name)))) (keep! name id)))) names)
+             (when (> changed 0) (say (hash-ref repo 'owner_name) "/" (hash-ref repo 'name) ": " changed " tags or releases put right"))))))
+     (rows "SELECT * FROM repository WHERE is_empty = 0 ORDER BY id"))))
+
+;;; A mail to everybody: the running server sends it
+
+(def (send-to-all args settings!)
+  (let-values (((t rest) (options args '(("title" text) ("content" text) ("force" flag "f")))))
+    (nothing-more rest) (required t "title")
+    (when (or (hash-ref t "force" #f) (sure? (hash-ref t "content" "")))
+      (settings!)
+      (let-values (((n _) (ask "mail/send" body: (go-json (vector "subject" (hash-ref t "title") "message" (hash-ref t "content" "") "to" [])))))
+        (say "Sent " (string-trim n) " email(s) to all users")))))
+(def (sure? content)
+  (when (string=? content "") (display "warning: Content is empty"))
+  (display "Proceed with sending email? [Y/n] ") (force-output)
+  (let* ((l (read-line)) (s (if (string? l) (string-downcase (string-trim l)) "")))
+    (cond ((member s '("y" "yes")) #t) ((member s '("n" "no")) (say "The mail was not sent") #f) (else (fail! s " isn't a correct confirmation string")))))
+
+;;; Tokens of another server that are taken for somebody
+
+(def (create-integration args)
+  (let-values (((t rest) (options args '(("username" text "u") ("name" text) ("description" text) ("issuer" text) ("claim-eq" each) ("claim-in" each) ("claim-glob" each) ("claim-glob-in" each) ("scope" each) ("repo" each)))))
+    (nothing-more rest)
+    (let (missing (filter (lambda (n) (not (hash-key? t n))) '("username" "name" "issuer"))) (when (pair? missing) (fail! "Required flag" (if (null? (cdr missing)) "" "s") " \"" (string-join missing ", ") "\" not set")))
+    (let* ((u (person (hash-ref t "username"))) (name (string-trim (hash-ref t "name"))) (about (string-trim (hash-ref t "description" ""))) (issuer (hash-ref t "issuer")) (scopes (scopes-of (string-join (hash-ref t "scope" ["all"]) ",")))
+           (rule (lambda (kind compare many?)
+                   (map (lambda (s) (let (at (or (string-index s #\=) (fail! "invalid value \"" s "\" for flag -" kind ": it has to be claim=value"))) (let (v (substring s (+ at 1) (string-length s))) (vector "claim" (substring s 0 at) "compare" compare (if many? "values" "value") (if many? (map string-trim (string-split v #\,)) v))))) (hash-ref t kind []))))
+           (rules (with-catch (lambda (e) (if (and (pair? e) (eq? (car e) 'rules)) (fail! "invalid claim rules: " (cdr e)) (raise e)))
+                    (lambda () (read-rules (go-json (vector "rules" (append (rule "claim-eq" "eq" #f) (rule "claim-in" "in" #t) (rule "claim-glob" "glob" #f) (rule "claim-glob-in" "glob-in" #t))))))))
+           (asked (hash-ref t "repo" ["all"])) (all? (member "all" asked))
+           (repos (map (lambda (s) (let (l (string-split s #\/)) (unless (= (length l) 2) (fail! "invalid repo name: " s)) (let (owner (person (car l))) (id-of (or (repo-by-name owner (cadr l)) (fail! "repository does not exist [id: 0, uid: 0, owner_name: " (car l) ", name: " (cadr l) "]")))))) (filter (lambda (s) (not (string=? s "all"))) asked))))
+      ;; what the page asks too
+      (when (or (string=? name "") (> (string-length name) 255)) (fail! "name is required, and can be 255 letters long"))
+      (unless (string=? issuer local-issuer) (with-catch (lambda (e) (if (and (pair? e) (eq? (car e) 'issuer)) (fail! "invalid issuer: " (cdr e)) (raise e))) (lambda () (issuer-keys issuer))))
+      (unless all? (when (member "public-only" scopes) (fail! "specific repositories and the scope public-only don't go together")) (unless (andmap (cut member <> repo-scopes) scopes) (fail! "for specific repositories a scope can be " (string-join repo-scopes ", ") " only")))
+      (let* ((id (in-transaction (lambda () (new-integration! u "generic" name about issuer rules scopes (if all? #f repos))))) (audience (value "SELECT audience FROM authorized_integration WHERE id = ?" id)))
+        (say (indented (go-json (list->vector (append ["message" "Authorized integration was successfully created." "name" name] (if (string=? about "") [] ["description" about]) ["issuer" issuer "audience" audience "claim_rules" (map described rules)])))))))))
+(def (described r)
+  (let* ((claim (claim-rule-claim r)) (compare (claim-rule-compare r)) (many? (member compare '("in" "glob-in"))) (l (claim-rule-values* r)) (v (claim-rule-value r)))
+    (list->vector (append ["description" (string-append (object->string claim) (cond ((assoc compare '(("eq" . " = ") ("in" . " in ") ("glob" . " matches ") ("glob-in" . " matches in "))) => cdr) (else " ")) (if many? (string-append "[" (string-join (map object->string l) " ") "]") (object->string v))) "claim" claim "compare" compare] (if many? ["values" l] ["value" v])))))
+(def (indented s)                           ; as Go's json.Indent with two blanks
+  (let ((out (open-output-string)) (n (string-length s)))
+    (def (line depth) (newline out) (display (make-string (* 2 depth) #\space) out))
+    (let loop ((i 0) (depth 0) (in? #f))
+      (if (= i n) (get-output-string out)
+        (let (c (string-ref s i))
+          (cond (in? (write-char c out) (if (char=? c #\\) (begin (write-char (string-ref s (+ i 1)) out) (loop (+ i 2) depth #t)) (loop (+ i 1) depth (not (char=? c #\")))))
+                ((char=? c #\") (write-char c out) (loop (+ i 1) depth #t))
+                ((memv c '(#\{ #\[)) (write-char c out) (if (memv (string-ref s (+ i 1)) '(#\} #\])) (begin (write-char (string-ref s (+ i 1)) out) (loop (+ i 2) depth #f)) (begin (line (+ depth 1)) (loop (+ i 1) (+ depth 1) #f))))
+                ((memv c '(#\} #\])) (line (- depth 1)) (write-char c out) (loop (+ i 1) (- depth 1) #f))
+                ((char=? c #\,) (write-char c out) (line depth) (loop (+ i 1) depth #f)) ((char=? c #\:) (display ": " out) (loop (+ i 1) depth #f)) (else (write-char c out) (loop (+ i 1) depth #f))))))))

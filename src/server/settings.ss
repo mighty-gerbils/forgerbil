@@ -120,6 +120,15 @@
 
 (def (settings-under prefix) (filter-map (lambda (p) (and (string-prefix? prefix (car p)) (cons (substring (car p) (string-length prefix) (string-length (car p))) (cdr p)))) (hash->list ini))) ; => ((name . text) …)
 
+;; where this server listens, FORGERBIL_LISTEN: "inet4:0.0.0.0:3000", also without its kind ("0.0.0.0:3000", ":3000", "[::1]:3000")
+(def (listening-at)                         ; as Gerbil wants it, without brackets
+  (let (s (getenv "FORGERBIL_LISTEN" "inet4:127.0.0.1:3018"))
+    (cond ((rx-find "^(?:inet6:)?\\[([^\\]]*)\\]:([0-9]+)$" s) => (lambda (m) (string-append "inet6:" (cadr m) ":" (caddr m)))) ((rx-find "^[a-z][a-z0-9]*:.*:" s) s)
+          ((rx-find "^\\*?:?([0-9]+)$" s) => (lambda (m) (string-append "inet4:0.0.0.0:" (cadr m)))) ((rx-find "^localhost:([0-9]+)$" s) => (lambda (m) (string-append "inet4:127.0.0.1:" (cadr m)))) (else (string-append "inet4:" s)))))
+(def (reached-at)                           ; by who asks from this machine: "127.0.0.1:3000", "[::1]:3000"
+  (let (s (listening-at))
+    (cond ((rx-find "^inet6:(.*):([0-9]+)$" s) => (lambda (m) (string-append "[" (if (string=? (cadr m) "::") "::1" (cadr m)) "]:" (caddr m)))) (else (rx-replace "^(\\*|0\\.0\\.0\\.0):" (rx-replace "^inet4:" s "") "127.0.0.1:")))))
+
 (def version "17.0.4+gitea-1.22.0")
 (def asset-version "17.0.4~gitea-1.22.0")
 (def (work-path) (setting "WORK_PATH" "/var/lib/gitea"))

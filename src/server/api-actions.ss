@@ -19,13 +19,13 @@
   (cond ((member s '("issue_assign" "issue_label" "issue_milestone")) "issues") ((member s '("pull_request_assign" "pull_request_label" "pull_request_milestone" "pull_request_sync" "pull_request_review_request")) "pull_request")
         ((string=? s "pull_request_comment") "issue_comment") ((string=? s "pull_request_review_approved") "pull_request_approved") ((string=? s "pull_request_review_rejected") "pull_request_rejected") ((string=? s "pull_request_review_comment") "pull_request_comment")
         ((member s '("create" "delete" "fork" "push" "issues" "pull_request" "issue_comment" "wiki" "repository" "release")) s) ((string-prefix? "action_run_" s) s) ((string-prefix? "workflow_run_" s) s) (else "")))
-(def (run-json c run repo)
-  (let ((taken (+ (* 1000000000 (seconds-taken run)) (n-of run 'previous_duration))) (ref (text (hash-ref run 'ref))))
+(def (run-json c run repo)                 ; of `actions/run` too, whose address names no repository
+  (let ((mode (if (call-repo c) (call-mode c) (mode-by c (user-by-id (hash-ref repo 'owner_id)) repo))) (taken (+ (* 1000000000 (seconds-taken run)) (n-of run 'previous_duration))) (ref (text (hash-ref run 'ref))))
     (list->vector
      (append
       ["id" (row-id run) "title" (text (hash-ref run 'title)) "repository" (repo-json c repo (mode-by c (user-by-id (hash-ref repo 'owner_id)) repo)) "workflow_id" (hash-ref run 'workflow_id) "index_in_repo" (hash-ref run 'index) "trigger_user" (user-for c (whole-user (doer-of run))) "ScheduleID" (n-of run 'schedule_id)
        "prettyref" (pretty-ref ref) "is_ref_deleted" (branch-gone? repo ref) "commit_sha" (hash-ref run 'commit_sha) "is_fork_pull_request" (and (on? (hash-ref run 'is_fork_pull_request)) #t) "need_approval" (and (on? (hash-ref run 'need_approval)) #t) "approved_by" (n-of run 'approved_by)
-       "event" (outer-event (hash-ref run 'event)) "event_payload" (text (hash-ref run 'event_payload)) "trigger_event" (text (hash-ref run 'trigger_event)) "status" (status-name (hash-ref run 'status)) "started" (time-or-none (hash-ref run 'started)) "stopped" (time-or-none (hash-ref run 'stopped))
+       "event" (outer-event (hash-ref run 'event)) "event_payload" (if (andmap (lambda (unit) (or (not (memv unit (repo-units repo))) (can? mode repo unit 1))) '(1 2 3)) (text (hash-ref run 'event_payload)) "") "trigger_event" (text (hash-ref run 'trigger_event)) "status" (status-name (hash-ref run 'status)) "started" (time-or-none (hash-ref run 'started)) "stopped" (time-or-none (hash-ref run 'stopped))
        "created" (time-of (hash-ref run 'created)) "updated" (time-of (hash-ref run 'updated))]
       (if (zero? taken) [] ["duration" taken])
       ["html_url" (full-link (run-link repo run))]))))
@@ -112,7 +112,7 @@
 (def (the-variable whose name) (or (value-by-name "action_variable" whose name) (missing "variable does not exist")))
 
 (def (enabled!) (unless (actions-on?) (missing)))
-(def (repo-owner! c) (signed! c) (unless (or (site-admin? c) (and (eq? (call-only c) 'all) (at-least? (call-mode c) 4))) (stop 403 "user should be the owner of the repo")))
+(def (repo-owner! c) (signed! c) (unless (has-unit? c actions-unit) (missing)) (unless (or (site-admin? c) (and (eq? (call-only c) 'all) (at-least? (call-mode c) 4))) (stop 403 "user should be the owner of the repo")))
 (def (define-owned! method pattern handler)
   (define-api! method (string-append "repos/:/:/actions/" pattern) code (lambda (c owner name . rest) (enabled!) (enter-repo! c owner name) (repo-owner! c) (apply handler c rest))))
 (def (repo-whose c) (cons 0 (row-id (call-repo c))))

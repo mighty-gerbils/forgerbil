@@ -23,7 +23,7 @@ def put(base, raw):                          # a mail into the box => "gone", "r
             if "IDLE" in log(base): break
             time.sleep(.1)
     open(f"{boxes[base]}/{name}.part", "wb").write(raw); os.rename(f"{boxes[base]}/{name}.part", f"{boxes[base]}/{name}")
-    for _ in range(80):
+    for _ in range(250):                      # finding what somebody wrote may take ten seconds (src/text/bounded.ss), more isn't allowed
         l = log(base)
         if "FETCH " + name in l and "IDLE" in l[l.index("FETCH " + name):]: return "gone" if "GONE " + name in l else "read"
         time.sleep(.1)

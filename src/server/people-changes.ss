@@ -1,7 +1,7 @@
 ;;; people-changes.ss: what changes an account as a whole: its name, what an administrator sets, and deleting it (services/user/user.go,
 ;;; delete.go, models/user/redirect.go). Callers have checked who may; what can't be done is raised as a `refusal` (orgs.ss) or a
 ;;; `fault-of-repo`. Rows and folders change together or not at all.
-(import (only-in "packages" rename-images! remove-packages-of!) (only-in "projects" delete-projects-of!) :std/string/misc "../text/patterns" (only-in :std/encoding/json string->json)
+(import (only-in "../text/lists" append-all) (only-in "packages" rename-images! remove-packages-of!) (only-in "projects" delete-projects-of!) :std/string/misc "../text/patterns" (only-in :std/encoding/json string->json)
         (only-in "git" forget-folder!) "../template/value" "settings" "helpers" "db" "model" "web" "orgs" "accounts" "factors" "mail" "locale" "repositories" "repo-changes" (only-in "issue-view" issue-by-id) (only-in "issue-write" insert! id-of delete-comment! delete-issue!) (only-in "issue-forms" after-delete))
 (export #t)
 
@@ -16,7 +16,7 @@
       (when (value "SELECT id FROM user WHERE lower_name = ?" low) (refuse! (words "form.username_been_taken")))
       (usable-name! name)
       (unless admin? (claimable! name id))
-      (with-moves
+      (with-moves (lambda () (append-all (map folders-of (rows "SELECT * FROM repository WHERE owner_id = ? ORDER BY id" id))))
        (lambda (move!)
          (when (value "SELECT id FROM user WHERE lower_name = ?" low) (refuse! (words "form.username_been_taken")))
          (let ((folders (map repo-path (rows "SELECT * FROM repository WHERE owner_id = ?" id))) (from (string-append (repositories) "/" was)) (to (string-append (repositories) "/" low)))
@@ -59,7 +59,8 @@
 
 ;;; Deleting. purge: with their repositories, packages, comments and issues, and the organisations only they own
 
-(def (delete-account! doer u purge?)
+(def (delete-account! doer u purge?) (patiently 300 (lambda () (delete-account-now! doer u purge?))))
+(def (delete-account-now! doer u purge?)
   (when (organization? u) (refuse! (string-append (hash-ref u 'name) " is an organization, not a user")))
   (when (last-admin? u) (refuse! (words "auth.last_admin")))
   (when purge? (purge! doer u))

@@ -2,7 +2,7 @@
 ;;; Who may ask for a change is looked at by the callers, who also hold the transaction. What can't be done is raised as `refusal`.
 ;;; Rights follow at once: `access` is counted anew for each repository, and who can't read one any more stops watching it.
 (import (only-in "projects" delete-projects-of!) (only-in :std/crypto/random random-bytes) :std/encoding/hex :std/encoding/json :std/string/misc "../text/patterns"
-        (only-in :std/crypto/digest md5) "identicon" "../template/value" "settings" "helpers" "db" "model" "reports" (only-in "issues" unique append-map*) (only-in "issue-write" insert! id-of assignable?) (only-in "pushes" on-watch-pushed!))
+        (only-in :std/crypto/digest md5) "identicon" "../template/value" "settings" "helpers" "db" "storage" (only-in "web" log-line) "model" "reports" (only-in "issues" unique append-map*) (only-in "issue-write" insert! id-of assignable?) (only-in "pushes" on-watch-pushed!))
 (export #t)
 
 (defstruct refusal (words) final: #t)
@@ -158,10 +158,10 @@
 (def (salt) (hex-encode (random-bytes 16)))
 ;; the picture of a new account, drawn from its address or name, where Forgejo looks for it => its name
 (def (draw-picture! text)
-  (let* ((name (hex-encode (md5 (string->utf8 (string-downcase (string-trim text)))))) (folder (string-append (data-path) "/avatars")) (path (string-append folder "/" name)))
-    (unless (file-exists? path)
-      (create-directory* folder)
-      (let (aside (string-append path "." (salt))) (call-with-output-file aside (lambda (o) (write-u8vector (identicon text (* 256 (max 1 (min 4 (or (string->number (setting "picture.AVATAR_RENDERED_SIZE_FACTOR" "2")) 2))))) o))) (rename-file aside path)))
+  (let* ((name (hex-encode (md5 (string->utf8 (string-downcase (string-trim text))))))
+         (keep! (lambda () (unless (kept-size "avatars" name) (keep-whole! "avatars" name (identicon text (* 256 (max 1 (min 4 (or (string->number (setting "picture.AVATAR_RENDERED_SIZE_FACTOR" "2")) 2))))))))))
+    ;; S3 can wait until the transaction is over; when it fails then, one is drawn when it is next asked for
+    (if (and (in-one?) (away? "avatars")) (after-commit! (lambda () (with-catch (lambda (e) (log-line "error: a picture couldn't be kept: " (trouble-words e)) (run! "UPDATE user SET avatar = '' WHERE avatar = ?" name)) keep!))) (keep!))
     name))
 (def (new-org! u name full-name email description website location visibility admins?)
   (usable-name! name)
@@ -202,7 +202,7 @@
 (def (forget-files! org)                    ; after the rows are gone: its folder, only if there is nothing in it, and its picture, if nobody else has it
   (let ((folder (string-append (repositories) "/" (hash-ref org 'lower_name))) (picture (text (hash-ref org 'avatar))))
     (with-catch void (lambda () (when (and (file-exists? folder) (null? (directory-files folder))) (delete-directory folder))))
-    (with-catch void (lambda () (when (and (rx-find "^[0-9a-f]{32,64}$" picture) (not (value "SELECT id FROM user WHERE avatar = ? LIMIT 1" picture))) (delete-file (string-append (data-path) "/avatars/" picture)))))))
+    (when (and (rx-find "^[0-9a-f]{32,64}$" picture) (not (value "SELECT id FROM user WHERE avatar = ? LIMIT 1" picture))) (forget-kept! "avatars" picture))))
 
 ;;; Following and blocking
 

@@ -58,7 +58,7 @@ STEPS = [
   sent(D, S + "/pre-receive", {"content": "#!/bin/sh\necho own not today\nexit 1\n"}), push("all refused", ("push", "yes:never")), sh("printf '#!/bin/sh\\necho own second\\n' > drew/talk.git/hooks/pre-receive.d/another; chmod 755 drew/talk.git/hooks/pre-receive.d/another; printf 'echo own never\\n' > drew/talk.git/hooks/pre-receive.d/not", "two more in the folder"),
   api(D, "DELETE", G + "/pre-receive"), push("the second runs", ("push", "yes:late")), api(D, "DELETE", G + "/pre-receive"), sent(D, S + "/update", {"content": "  \n"}), api(D, "GET", G), push("for a pull request", ("on", "topic", "o/main"), ("write", "t.txt", "t\n", "Topic"), ("push", "HEAD:refs/for/main/topic")),
   # a template's
-  sql("UPDATE repository SET is_template = TRUE WHERE id = 5", "a template"), api(R, "POST", "/repos/drew/talk/generate", {"owner": "robin", "name": "hooked", "git_hooks": True}), sh("cd robin/hooked.git/hooks && ls -d *.d/* && cat */*", "its hooks"),
+  sql("UPDATE repository SET is_template = TRUE WHERE id = 5", "a template"), api(D, "POST", "/repos/drew/talk/generate", {"owner": "robin", "name": "hooked", "git_hooks": True}), sh("cd robin/hooked.git/hooks && ls -d *.d/* && cat */*", "its hooks"),
   # trusted with it
   api(D, "PATCH", "/admin/users/robin", {"login_name": "robin", "source_id": 0, "allow_git_hook": True}), get(D, "/admin/users/2/edit"), api(R, "GET", "/repos/robin/hooked/hooks/git"), get(R, "/robin/hooked/settings/hooks/git"), api(R, "GET", G), api(R, "DELETE", "/repos/robin/hooked/hooks/git/post-receive"),
   # passwords

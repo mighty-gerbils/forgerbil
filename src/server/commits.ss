@@ -13,27 +13,26 @@
 (def (commit-ids directory . args) (filter object-id? (string-split (or (apply git-text directory args) "") #\newline)))
 (def (user-with-email email) (owner-of-address email))
 
-(def (listed directory repo-id ids)          ; repo-id: whose statuses they are shown with
-  (load-commits! directory ids)
-  (let ((known (make-hash-table-string)) (said (statuses-said repo-id ids)) (repo (repo-by-id repo-id)))
-    (map (lambda (id v)
-           (let* ((c (read-commit directory id)) (o (known-commit id c)) (email (commit-author-email c)) (u (hash-ref known email none)))
+(def (listed directory repo-id ids)          ; repo-id: whose statuses they are shown with. One that isn't there any more is left out
+  (let* ((commits (filter identity (read-commits directory ids))) (ids (map commit-hash commits)) (known (make-hash-table-string)) (said (statuses-said repo-id ids)) (repo (repo-by-id repo-id)))
+    (map (lambda (id c v)
+           (let* ((o (known-commit id c)) (email (commit-author-email c)) (u (hash-ref known email none)))
              (when (eq? u none) (set! u (or (author c) (void))) (hash-put! known email u))
              (let-values (((worst all) (said id))) (for-each (lambda (k v) (hash-put! (object-fields o) k v)) '(User Verification Signature Status Statuses) [u (verification-object v repo) (if (string=? (verdict-reason v) "gpg.error.not_signed_commit") (void) #t) worst all]))
              o))
-         ids (check-commits directory (map (cut read-commit directory <>) ids)))))
+         ids commits (check-commits directory commits))))
 (def (tags-of repo ids)                     ; a commit's id => its tags and releases
   (let (table (make-hash-table))
     (when (pair? ids)
       (for-each (lambda (r) (hash-update! table (string->symbol (hash-ref r 'sha1)) (cut append <> [(new-object 'Release 'TagName (hash-ref r 'tag_name) 'IsTag (on? (hash-ref r 'is_tag)))]) []))
-                (apply rows (string-append "SELECT tag_name, sha1, is_tag FROM release WHERE repo_id = ? AND sha1 IN (" (joined (map (lambda (_) "?") ids) ", ") ")") (hash-ref repo 'id) ids)))
+                (rows-of-many ids (lambda (ids marks) (apply rows (string-append "SELECT tag_name, sha1, is_tag FROM release WHERE repo_id = ? AND sha1 IN (" marks ")") (hash-ref repo 'id) ids)))))
     table))
 (def (show-commits rq repo directory ids count)
   (unless (hash-get (rq-data rq) 'FileName) (put! rq 'PageIsCommits #t 'PageIsViewCode #t))
   (put! rq 'Commits (listed directory (hash-ref repo 'id) ids) 'CommitCount count 'Username (field (hash-ref (rq-data rq) 'Owner) 'Name []) 'Reponame (hash-ref repo 'name))
   (page rq 200 "repo/commits"))
 
-(def page-size 50)
+(def (page-size) (let (n (string->number (setting "git.COMMITS_RANGE_SIZE" "50"))) (if (and (exact-integer? n) (> n 0)) (min n 200) 50)))
 (def commits-pages (make-hash-table-string)) ; /commits/name => (rq repo o mode directory refs home)
 (def (define-commits-page! name handler) (hash-put! commits-pages name handler))
 (define-repo-page! "commits"
@@ -51,20 +50,20 @@
           (if (null? names) (history rq repo directory id) (file-history rq repo o directory id names)))))))))
 
 (def (history rq repo directory id)
-  (let* ((at (max 1 (number-of rq "page"))) (size (let (n (number-of rq "limit")) (if (<= 1 n 200) n page-size))) (count (commit-count directory id))
-         (ids (remembered [directory 'history id at size] (lambda () (commit-ids directory "log" (string-append "--skip=" (number->string (* size (- at 1)))) (string-append "--max-count=" (number->string size)) "--format=%H" id)))))
+  (let* ((at (max 1 (number-of rq "page"))) (size (let (n (number-of rq "limit")) (if (<= 1 n 200) n (page-size)))) (count (commit-count directory id))
+         (ids (or (remembered [directory 'history id at size] (lambda () (let (l (commit-ids directory "log" (string-append "--skip=" (number->string (* size (- at 1)))) (string-append "--max-count=" (number->string size)) "--format=%H" id)) (and (pair? l) l)))) [])))
     (put! rq 'CommitTagsMap (tags-of repo ids) 'Page (pagination count size at 5))
     (show-commits rq repo directory ids count)))
 
 (def (file-history rq repo o directory id names)
   (let* ((path (joined names "/")) (at (max 1 (number-of rq "page")))
-         (count (remembered [directory 'count id path] (lambda () (string->number (string-trim (or (git-text directory "--literal-pathspecs" "rev-list" "--count" id "--" path) "0"))))))
-         (ids (commit-ids directory "--literal-pathspecs" "rev-list" (string-append "--max-count=" (number->string page-size)) (string-append "--skip=" (number->string (* page-size (- at 1)))) id "--" path)))
+         (count (or (remembered [directory 'count id path] (lambda () (let (s (git-text directory "--literal-pathspecs" "rev-list" "--count" id "--" path)) (and s (string->number (string-trim s)))))) 0))
+         (ids (commit-ids directory "--literal-pathspecs" "rev-list" (string-append "--max-count=" (number->string (page-size))) (string-append "--skip=" (number->string (* (page-size) (- at 1)))) id "--" path)))
     (if (or (zero? count) (null? ids)) (not-found rq)
       (let* ((oldest (last ids)) (old (let loop ((l (pieces (or (git-text directory "show" "--no-ext-diff" "--name-status" "--pretty=format:" "-z" "--diff-filter=R" oldest) ""))))
                                         (and (pair? l) (pair? (cdr l)) (pair? (cddr l)) (if (equal? (caddr l) path) (cadr l) (loop (cdddr l)))))))
         (when old (put! rq 'OldFilename old 'OldFilenameHistory (string-append (hash-ref (rq-data rq) 'RepoLink) "/commits/commit/" oldest "/" (path-escape old))))
-        (put! rq 'FileName path 'Page (pagination count page-size at 5))
+        (put! rq 'FileName path 'Page (pagination count (page-size) at 5))
         (show-commits rq repo directory ids count)))))
 
 ;; words, author:, committer:, after: and before:; a word that is a commit's id finds that commit too
@@ -140,7 +139,7 @@
          (metadata (changed-files directory (append [before id "--"] wanted) files-shown)) (total (length metadata)) (here (first-of (from-place metadata (* files-shown (- at 1))) files-shown))
          (names (append-map* (lambda (m) (let ((n (field m 'Name [])) (old (field m 'OldName []))) (if (string? old) [n old] [n]))) here))
          (space (assoc (hash-ref (rq-data rq) 'WhitespaceBehavior) '(("ignore-all" . "-w") ("ignore-change" . "-b") ("ignore-eol" . "--ignore-space-at-eol")))) (flags (if space [(cdr space)] []))
-         (files (if (null? names) [] (read-diff directory (append flags [before id "--"] names) (if (and only? (<= 1 total 2)) #f (most-lines))))) (marks (file-marks directory id (map dfile-name files))) (budget (make-budget 2))
+         (files (if (null? names) [] (read-diff directory (append flags [before id "--"] names) (if (and only? (<= 1 total 2)) #f (most-lines)) repo-id: (hash-ref repo 'id)))) (marks (file-marks directory id (map dfile-name files))) (budget (make-budget 2))
          (objects (map (lambda (f mark) (let (lines (lambda (commit) (delay (let (e (and commit (blob-at directory commit (dfile-name f)))) (if e (blob-lines directory e) 0))))) (file-object f (car mark) (cdr mark) (lines parent) (lines id) budget))) files marks))
          (sums (if only? (cons (sum-of (map (cut field <> 'Addition []) objects)) (sum-of (map (cut field <> 'Deletion []) objects))) (totals directory (append flags [before id]))))
          (link (hash-ref (rq-data rq) 'RepoLink)) (source (lambda (kind commit) (string-append link "/" kind "/commit/" commit))) (pictures (picture-functions directory files)))
@@ -190,9 +189,7 @@
                   (let (e (and (object? commit) (hash-get looked-at path) (blob-at directory (field commit 'id []) path))) (if e (new-object 'Blob 'entry (lambda () e) 'Size (or (entry-size e) 0)) (void)))))
      (make-func (lambda (b)
                   (if (void? b) nothing
-                    (let* ((e (field b 'entry [])) (type (remembered ['picture (entry-id e)] (lambda () (or (sniff-image (first-bytes directory e)) 'none))))) (new-object 'SniffedType 'GetMimeType (if (string? type) type "application/octet-stream"))))))]))
-(def (first-bytes directory e)
-  (let/cc return (run-git directory ["cat-file" "blob" (entry-id e)] #f (lambda ((out : Reader)) (let (b (make-u8vector 1024)) (let loop ((at 0)) (let (n (if (= at 1024) 0 (out.read b at 1024 0))) (if (zero? n) (return (subu8vector b 0 at)) (loop (+ at n)))))))) (u8vector)))
+                    (let* ((e (field b 'entry [])) (type (remembered ['picture (entry-id e)] (lambda () (or (sniff-image (blob-start directory e 1024)) 'none))))) (new-object 'SniffedType 'GetMimeType (if (string? type) type "application/octet-stream"))))))]))
 
 ;; what git notes says of a commit. Its tree may be split by the first letters of the ids.
 (def (note! rq directory id)
@@ -200,7 +197,7 @@
                                                                                (and (> (string-length left) 2)
                                                                                     (let (path (reverse (cons left names))) (cond ((entry-at directory notes path) => (cut cons path <>)) (else (loop (substring left 2 (string-length left)) (cons (substring left 0 2) names))))))))))
     (when found
-      (let* ((text (text-of (blob directory (cdr found)))) (by (last-change directory notes (joined (car found) "/"))) (c (read-commit directory by)))
+      (let* ((text (text-of (blob-start directory (cdr found) 1048576))) (by (last-change directory notes (joined (car found) "/"))) (c (read-commit directory by)))
         (put! rq 'NoteCommit (known-commit by c) 'NoteAuthor (or (author c) (void)) 'NoteRaw text 'NoteRendered (html (html-text text)))))))
 
 ;;; More lines around a change: rows for the table of a diff

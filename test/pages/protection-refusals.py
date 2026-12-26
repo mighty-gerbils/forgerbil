@@ -99,6 +99,55 @@ db("UPDATE protected_branch SET required_approvals = 0", True); is_("merged, its
 rules(rule_name="kept"); push("robin", "HEAD:kept", "HEAD:loose"); time.sleep(1); was = state(); is_("not by a writer", 403, api("robin-all", "PATCH", A + "branches/kept", {"name": "loose2"})); is_("nor the first branch", 403, api("robin-all", "PATCH", A + "branches/main", {"name": "loose2"}))
 db("INSERT INTO protected_branch (repo_id, branch_name, can_push, created_unix) SELECT 5, 'shut/*', FALSE, 1", True); is_("nor into a closed name", 403, api("all", "PATCH", A + "branches/loose", {"name": "shut/x"})); is_("nor made there", 403, api("all", "POST", A + "branches", {"new_branch_name": "shut/x"})); db("DELETE FROM protected_branch WHERE branch_name = 'shut/*'", True); unchanged("renaming", was)
 is_("an administrator can", 204, api("all", "PATCH", A + "branches/kept", {"name": "kept-2"})); is_("and the rule comes along", "kept-2", db("SELECT branch_name FROM protected_branch")); refused("so it still holds", "force push", "drew", "-f", "HEAD~1:kept-2")
+# one commit in the place of another: refs/replace/ would have git show a harmless one to every question about the other
+db("DELETE FROM protected_branch", True); git("fetch", "-q"); git("reset", "-q", "--hard", "origin/main"); commit("docs/harmless.md", "1\n"); Y = git("rev-parse", "HEAD").stdout.strip()
+git("reset", "-q", "--hard", "origin/main"); commit("evil/in.txt", "1\n"); X = git("rev-parse", "HEAD").stdout.strip(); Z = git("commit-tree", X + "^{tree}", "-p", "origin/main~1", "-m", "another history").stdout.strip()
+refused("a commit in another's place", "refs/replace/", "robin", f"{Y}:refs/replace/{X}"); refused("nor in a wiki", "", "robin", f"{Y}:refs/replace/{X}", repo="drew/talk.wiki")
+is_("their objects are there", 0, push("drew", f"{Y}:refs/heads/harmless", f"{X}:refs/heads/evil", f"{Z}:refs/heads/elsewhere").returncode); time.sleep(1); bare = f"{ROOT}/git/repositories/drew/talk.git"
+for x in (X, Z): subprocess.run(["podman", "unshare", "git", "-c", "safe.directory=*", "-C", bare, "update-ref", "refs/replace/" + x, Y], check=True)   # as an older server let them in, or a mirror brought them
+rules(rule_name="main"); refused("replaced: another history", "force push", "drew", "-f", Z + ":main"); rules(rule_name="main", protected_file_patterns="evil/**"); refused("replaced: a kept file", "", "drew", X + ":main")
+rules(rule_name="main", enable_push=False, unprotected_file_patterns="docs/**"); refused("replaced: a file that isn't free", no, "robin", X + ":main"); rules(rule_name="main", require_signed_commits=True); refused("replaced: unsigned", "unverified commit", "drew", X + ":main")
+is_("its page shows what it is", (True, False), (lambda x: ("evil/in.txt" in x, "harmless.md" in x))(page("drew", f"{T}/commit/{X}")[1])); is_("they can be taken away", 0, push("drew", ":refs/replace/" + X, ":refs/replace/" + Z).returncode)
+
+# an approval is for what was seen, and for the branch it was given for. A pull request by robin, who writes here but merges nothing; drew's word counts
+pull = lambda n, c="*": db(f'SELECT {c} FROM pull_request WHERE base_repo_id = 5 AND "index" = {n}'); issue = lambda n: db(f'SELECT id FROM issue WHERE repo_id = 5 AND "index" = {n}')
+def later(name, want, look):                # what follows a push comes after the answer
+    for _ in range(60):
+        if (got := look()) == want: break
+        time.sleep(.2)
+    is_(name, want, got)
+def opened(branch, base="main", start="origin/main"):
+    git("fetch", "-q"); git("reset", "-q", "--hard", start); commit(f"{branch}.txt", "1\n"); push("robin", f"HEAD:refs/heads/{branch}"); st, b = api("robin-all", "POST", A + "pulls", {"head": branch, "base": base, "title": branch}, False); is_("opened: " + branch, 201, st)
+    return json.loads(b)["number"], git("rev-parse", "HEAD").stdout.strip()
+def more(branch, name="more"): commit(f"{branch}-{name}.txt", "2\n"); is_("pushed: " + branch, 0, push("robin", f"HEAD:refs/heads/{branch}").returncode); return git("rev-parse", "HEAD").stdout.strip()
+into = lambda n, who="all", **k: api(who, "POST", f"{A}pulls/{n}/merge", {"do": "merge", **k}); head = lambda n: re.search(rf"^(\w+) commit\trefs/pull/{n}/head$", refs(), re.M)[1]
+only_drew = dict(rule_name="main", enable_merge_whitelist=True, merge_whitelist_usernames=["drew"])
+for how in ("dismiss_stale_approvals", "ignore_stale_approvals"):
+    rules(**only_drew, required_approvals=1, apply_to_admins=True, **{how: True}); b = "shut-" + how[:7]; n, _ = opened(b); is_("approved", 200, approve("all", n)); is_("closed", 201, api("robin-all", "PATCH", f"{A}pulls/{n}", {"state": "closed"}))
+    c = more(b); time.sleep(1); is_("open again", 201, api("robin-all", "PATCH", f"{A}pulls/{n}", {"state": "open"})); later("its head is the new one", c, lambda: head(n)); later("looked at", "2", lambda: pull(n, "status")); is_(how + ": not on the old approval", 405, into(n)); is_("a line says that commits came", "1", db(f"SELECT count(*) FROM comment WHERE type = 29 AND issue_id = {issue(n)} AND content LIKE '%{c}%'"))
+# opened again after a reopening that was undone: its rows went back, git's ref didn't, so the head is the new one already. The old approval must not count
+for how in ("dismiss_stale_approvals", "ignore_stale_approvals"):
+    rules(**only_drew, required_approvals=1, apply_to_admins=True, **{how: True}); b = "undone-" + how[:7]; n, _ = opened(b); is_("approved", 200, approve("all", n)); approval = lambda: db(f"SELECT stale, dismissed FROM review WHERE type = 1 AND issue_id = {issue(n)}")
+    for s in ("closed", "open"): is_(s, 201, api("robin-all", "PATCH", f"{A}pulls/{n}", {"state": s}))
+    is_("nothing new: the approval stays", "0|0", approval()); is_("closed", 201, api("robin-all", "PATCH", f"{A}pulls/{n}", {"state": "closed"})); c = more(b); time.sleep(1)
+    subprocess.run(["podman", "unshare", "git", "-c", "safe.directory=*", "-C", bare, "update-ref", f"refs/pull/{n}/head", c], check=True); is_("open again", 201, api("robin-all", "PATCH", f"{A}pulls/{n}", {"state": "open"}))
+    is_(how + ": it is of old commits", "1|1" if how[0] == "d" else "1|0", approval()); later("looked at", "2", lambda: pull(n, "status")); is_(how + ": not on the old approval", 405, into(n))
+# planned: only what was there then
+plan = lambda n: db(f"SELECT count(*) FROM pull_auto_merge WHERE pull_id = {pull(n, 'id')}"); green = lambda c: api("all", "POST", f"{A}statuses/{c}", {"state": "success", "context": "ci"})
+rules(**only_drew, enable_status_check=True, status_check_contexts=["ci"], apply_to_admins=True); time.sleep(1)
+n, _ = opened("planned"); later("looked at", "2", lambda: pull(n, "status")); is_("planned", 201, into(n, merge_when_checks_succeed=True)); is_("it is", "1", plan(n)); c = more("planned"); later("the poster's push ends it", "0", lambda: plan(n)); is_("a check says yes", 201, green(c)); time.sleep(2); is_("not merged", "0", pull(n, "has_merged")); is_("and it says so", "1", db(f"SELECT count(*) FROM comment WHERE type = 35 AND issue_id = {issue(n)}"))
+n, c = opened("kept-plan"); later("looked at", "2", lambda: pull(n, "status")); is_("planned", 201, into(n, merge_when_checks_succeed=True)); commit("kept-plan-2.txt", "2\n"); push("drew", "HEAD:refs/heads/kept-plan"); c = git("rev-parse", "HEAD").stdout.strip(); later("who may merge pushes", c, lambda: head(n)); time.sleep(1); is_("so the plan stays", "1", plan(n)); green(c); later("and is done", "1", lambda: pull(n, "has_merged"))
+n, c = opened("shut-plan"); later("looked at", "2", lambda: pull(n, "status")); is_("planned", 201, into(n, merge_when_checks_succeed=True)); api("robin-all", "PATCH", f"{A}pulls/{n}", {"state": "closed"}); is_("closing ends it", "0", plan(n)); api("robin-all", "PATCH", f"{A}pulls/{n}", {"state": "open"}); green(c); time.sleep(2); is_("open again: not merged", "0", pull(n, "has_merged"))
+# another branch: who counts there
+rules(rule_name="main", required_approvals=1, enable_approvals_whitelist=True, approvals_whitelist_username=["drew"], apply_to_admins=True); db("UPDATE protected_branch SET enable_approvals_whitelist = 1, approvals_whitelist_user_i_ds = '[1]'", True); git("fetch", "-q"); push("drew", "origin/main:refs/heads/free")
+git("reset", "-q", "--hard", "origin/main"); commit("aimed.txt", "1\n"); push("drew", "HEAD:refs/heads/aimed"); st, b = api("all", "POST", A + "pulls", {"head": "aimed", "base": "free", "title": "aimed"}, False); n = json.loads(b)["number"]; is_("robin's word counts there", 200, approve("robin-all", n)); official = lambda: db(f"SELECT official FROM review WHERE type = 1 AND issue_id = {issue(n)}"); is_("it does", "1", official())
+is_("now for main", 201, api("all", "PATCH", f"{A}pulls/{n}", {"base": "main"})); is_("where it doesn't", "0", official()); later("looked at", "2", lambda: pull(n, "status")); is_("so it lacks one", 405, into(n)); is_("back", 201, api("all", "PATCH", f"{A}pulls/{n}", {"base": "free"})); is_("there it does", "1", official())
+rules(rule_name="kept-2")
+# a branch is renamed while it becomes the default one: whoever is first, the default branch is one that is there, for the database and for git
+home = lambda: [db("SELECT default_branch FROM repository WHERE id = 5"), subprocess.run(["podman", "unshare", "git", "-c", "safe.directory=*", "-C", bare, "symbolic-ref", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()]; push("drew", "origin/main:refs/heads/turn-0"); time.sleep(1)
+for k in range(10):
+    a = f"turn-{k}"; l = [threading.Thread(target=api, args=("all", "PATCH", A + "branches/" + a, {"name": f"turn-{k + 1}"})), threading.Thread(target=api, args=("all", "PATCH", A[:-1], {"default_branch": a}))]; l = l[::-1] if k % 2 else l
+    [x.start() for x in l]; [x.join() for x in l]; h = home(); is_("renamed", True, f"refs/heads/turn-{k + 1}\n" in refs()); is_("the default branch is there", (True, h[0]), (f"refs/heads/{h[0]}\n" in refs(), h[1])); is_("main again", 200, api("all", "PATCH", A[:-1], {"default_branch": "main"}))
 # tags
 db("DELETE FROM protected_tag", True); is_("for robin", 201, api("all", "POST", A + "tag_protections", {"name_pattern": "/^v\\d/", "whitelist_usernames": ["robin"]})); is_("robin's", 0, push("robin", "HEAD:refs/tags/v1").returncode); time.sleep(1); was = state()
 refused("moved", "is protected", "drew", "-f", "HEAD~1:refs/tags/v1"); refused("gone", "is protected", "drew", ":refs/tags/v1"); refused("new", "is protected", "drew", "HEAD:refs/tags/v2"); is_("API: new", 422, api("all", "POST", A + "tags", {"tag_name": "v2"})); is_("API: gone", 422, api("all", "DELETE", A + "tags/v1")); is_("API: a release", 422, api("all", "POST", A + "releases", {"tag_name": "v2"}))

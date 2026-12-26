@@ -1,9 +1,10 @@
 ;;; html-text.ss: a page of HTML as plain text, for mails that come without one (after github.com/inbucket/html2text 1.0.0, MIT, without its
 ;;; tables drawn with lines).
-(import (only-in "patterns" text-subst) :std/text/markup/xml :std/text/markup/html :std/string/misc)
+(import (only-in "patterns" text-subst) (only-in "bounded" check-html!) :std/text/markup/xml :std/text/markup/html :std/string/misc)
 (export html->plain-text)
 
 (def (html->plain-text s)
+  (check-html! s)
   (let (o (make-out (open-output-string) "" #f #f 0 0 #f))
     (for-each (cut walk <> o 0) (read-html-fragment s scripting?: #t))
     (string-trim (many-ends (text-subst (get-output-string (out-port o)) "\n " "\n")))))

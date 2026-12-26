@@ -2,7 +2,7 @@
 ;;; (routers/web/repo/setting/lfs.go). A SECURITY BOUNDARY: who may is asked here, by name and password, by a token, or by one that SSH gave;
 ;;; by the pages' cookie files can only be read. Files of any size go through without being held in memory.
 (import :std/error :std/io :std/net/http/server :std/string/misc "../text/patterns" :std/encoding/json
-        "../template/value" "settings" "locale" "helpers" "db" (only-in "quota" room-for?) "git" "model" "web" "page" "odd" "files" "api" "lfs" "repo" (only-in "webauthn" url-bytes) (only-in "issues" append-map*) (only-in "issue-write" id-of) (only-in "accounts" words)
+        "../template/value" "settings" "locale" "helpers" "db" (only-in "quota" room-for?) "git" "model" "web" "page" "odd" (only-in "storage" kept-link kept-answer) "files" "api" "lfs" "repo" (only-in "webauthn" url-bytes) (only-in "issues" append-map*) (only-in "issue-write" id-of) (only-in "accounts" words)
         (only-in "settings-pages" told sent-on))
 (export lfs-call lfs-page lfs-form)
 
@@ -66,10 +66,10 @@
         (def (link address . more) (let (h (append (if asked ['Authorization asked] []) more)) (if (null? h) (vector "href" address) (vector "href" address "header" (apply go-map h)))))
         (def (answer actions) (vector "oid" oid "size" size "actions" actions))
         (if (not (and (oid? oid) (size? size))) (wrong 422 "Oid or size are invalid")
-          (let ((there? (lfs-there? oid size)) (r (lfs-row (id-of repo) oid)))
+          (let* ((r (lfs-row (id-of repo) oid)) (there? (if (and r (not send?) (= size (hash-ref r 'size))) (row-is-enough? oid size) (lfs-there? oid size))))
             (cond
              ((and r (not (= size (hash-ref r 'size)))) (wrong 422 (string-append "Object " oid " is not " (number->string size) " bytes")))
-             ((not send?) (if (and there? r) (answer (go-map 'download (link (string-append at "objects/" oid)))) (wrong 404 "Not Found")))
+             ((not send?) (cond ((not (and there? r)) (wrong 404 "Not Found")) ((kept-link "lfs" (lfs-place oid) oid) => (lambda (to) (answer (go-map 'download (vector "href" to))))) (else (answer (go-map 'download (link (string-append at "objects/" oid)))))))
              ((and (not there?) (> (largest-lfs) 0) (> size (largest-lfs))) (wrong 422 (string-append "Size must be less than or equal to " (number->string (largest-lfs)))))
              ((and there? (or r (and (reachable? oid (readable-by c)) (not (take-lfs! (id-of repo) oid size void #f))))) (vector "oid" oid "size" size))
              (else (answer (go-map 'upload (link (string-append at "objects/" oid "/" (number->string size))) 'verify (link (string-append at "verify") 'Accept "application/vnd.git-lfs+json;q=0.9, */*;q=0.8")))))))))
@@ -102,9 +102,9 @@
         (let* ((r (lfs-row (id-of repo) oid)) (size (if r (hash-ref r 'size) 0)) (asked (rx-find "^bytes=([0-9]{1,18})-([0-9]{0,18})" (or (header rq "Range") ""))) (from (if asked (string->number (cadr asked)) 0))
                (to (let (n (and asked (string->number (caddr asked)))) (if (and n (>= n from)) (min n (- size 1)) (- size 1)))) (named (and shown-name (with-catch (lambda (_) #f) (lambda () (utf8->string (url-bytes shown-name)))))))
           (cond
-           ((not (and r (lfs-there? oid size))) (said 404)) ((and asked (>= from size)) (said 416 "Requested Range Not Satisfiable" (cons "Content-Range" (string-append "bytes */" (number->string size)))))
+           ((not (and r (row-is-enough? oid size))) (said 404)) ((and asked (>= from size)) (said 416 "Requested Range Not Satisfiable" (cons "Content-Range" (string-append "bytes */" (number->string size)))))
            (else
-            (file-answer rq (if asked 206 200) (lfs-path oid) from (+ 1 (- to from))
+            (kept-answer rq (if asked 206 200) "lfs" (lfs-place oid) from (+ 1 (- to from))
               (append '(("Content-Type" . "application/octet-stream") ("X-Content-Type-Options" . "nosniff") ("Content-Security-Policy" . "default-src 'none'; style-src 'unsafe-inline'; sandbox") ("Access-Control-Expose-Headers" . "Content-Disposition, Content-Range"))
                       (if named [(cons "Content-Disposition" (rx-replace "^inline" (named-inline named) "attachment"))] [])
                       (if asked [(cons "Content-Range" (string-append "bytes " (number->string from) "-" (number->string to) "/" (number->string size)))] []))))))))))
@@ -152,7 +152,7 @@
       (["show" oid]
        (let (r (and (oid? oid) (lfs-row id oid)))
          (if (not (and r (lfs-there? oid (hash-ref r 'size)))) (not-found rq)
-           (let* ((size (hash-ref r 'size)) (large? (>= size 8388608)) (bytes (first-of-file (lfs-path oid) (if large? 1024 size))) (kind (detected-type bytes)) (text? (text? bytes)) (of? (lambda (what) (string-prefix? what kind))))
+           (let* ((size (hash-ref r 'size)) (large? (>= size 8388608)) (bytes (first-of-lfs oid (if large? 1024 size))) (kind (detected-type bytes)) (text? (text? bytes)) (of? (lambda (what) (string-prefix? what kind))))
              (start! oid)
              (put! rq 'LFSFile (new-object 'LFSMetaObject 'Oid oid 'Size size) 'IsTextFile text? 'FileSize size 'EscapeStatus plain-status 'RawFileLink (string-append (app-url) (path-escape (hash-ref repo 'owner_name)) "/" (path-escape (hash-ref repo 'name)) ".git/info/lfs/objects/" oid "/direct"))
              (cond

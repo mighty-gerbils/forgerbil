@@ -1,6 +1,6 @@
 ;;; org.ss: Org texts as HTML, the way go-org does it (github.com/niklasfasching/go-org 1.9.1, MIT, by Niklas Fasching),
 ;;; piece for piece. What is raw HTML in the text (#+HTML:, export blocks) passes as it is: the result has to be sanitized.
-(import "../text/lists" :std/string/misc :std/text/markup/html :std/text/markup/xml "org-entities")
+(import "../text/lists" :std/string/misc :std/text/markup/html :std/text/markup/xml "org-entities" (only-in "../text/bounded" check-html! still-time!))
 (export org->html escape-html)
 
 ;;; Characters
@@ -18,7 +18,8 @@
 (def (words s) (let loop ((i 0) (out [])) (let* ((i (run s blank? i)) (end (run s (lambda (c) (not (blank? c))) i))) (if (= i end) (reverse out) (loop end (cons (substring s i end) out))))))
 (def (fields s separator?) (let loop ((i 0) (out [])) (let* ((i (run s separator? i)) (end (run s (lambda (c) (not (separator? c))) i))) (if (= i end) (reverse out) (loop end (cons (substring s i end) out))))))
 (def (cut-first s c) (let (i (string-index s c)) (if i (values (substring s 0 i) (tail s (+ i 1))) (values s #f))))
-(def (joined l between) (string-join l between))
+(def (joined l between)                     ; what it will be long is spent before it is made
+  (spend! (foldl (lambda (s n) (fx+ n (string-length s) (string-length between))) 0 l)) (string-join l between))
 (def (escape-html s)
   (if (not (let (n (string-length s)) (let loop ((i 0)) (and (fx< i n) (or (memv (string-ref s i) '(#\& #\< #\> #\" #\')) (loop (fx+ i 1))))))) s
     (call-with-output-string (lambda (out) (string-for-each (lambda (c) (case c ((#\&) (display "&amp;" out)) ((#\<) (display "&lt;" out)) ((#\>) (display "&gt;" out)) ((#\") (display "&#34;" out)) ((#\') (display "&#39;" out)) (else (write-char c out)))) s)))))
@@ -26,7 +27,7 @@
 ;;; No text may cost more than so much work: brackets that never close are looked for again and again
 
 (def left (make-parameter #f))              ; a box
-(def (spend! n) (let (b (left)) (when b (let (rest (fx- (unbox b) n)) (when (fx< rest 0) (error "This Org text is too deep")) (set-box! b rest)))))
+(def (spend! n) (let (b (left)) (when b (when (fx> n 1000) (still-time!)) (let (rest (fx- (unbox b) n)) (when (fx< rest 0) (error "This Org text is too deep")) (set-box! b rest)))))
 
 ;;; Lines
 
@@ -76,10 +77,12 @@
 (def current (make-parameter #f))           ; the document that is read or written
 
 (def defaults '(("TODO" . "TODO | DONE") ("EXCLUDE_TAGS" . "noexport") ("OPTIONS" . "toc:t <:t e:t f:t pri:t todo:t tags:t title:t ealb:nil")))
-(def (setting key) (or (hash-get (document-settings (current)) key) (let (p (assoc key defaults)) (if p (cdr p) ""))))
+(def (setting key) (or (given key) (let (p (assoc key defaults)) (if p (cdr p) ""))))
+;; a long one is read again and again: that counts
+(def (given key) (let (s (hash-get (document-settings (current)) key)) (when (and s (> (string-length s) 1000)) (spend! (string-length s))) s))
 (def (option key)
   (let* ((prefix (string-append key ":")) (find-in (lambda (s) (ormap (lambda (w) (and (at? w prefix 0) (> (string-length w) (string-length prefix)) (tail w (string-length prefix)))) (words s)))))
-    (or (find-in (or (hash-get (document-settings (current)) "OPTIONS") "")) (find-in (cdr (assoc "OPTIONS" defaults))) "nil")))
+    (or (find-in (or (given "OPTIONS") "")) (find-in (cdr (assoc "OPTIONS" defaults))) "nil")))
 (def (on? key) (not (string=? (option key) "nil")))
 
 (def (lines-of text)                        ; as Go's scanner gives them
@@ -262,7 +265,7 @@
 (def (a-keyword i above)
   (let* ((d (current)) (t (token-at i)) (key (token-content t)) (value (token-more t)) (self ['keyword key value]))
     (def (named! table) (let-values (((name rest) (cut-first value #\space))) (when rest (hash-put! table name rest))) (values 1 self))
-    (def (set-it!) (let (old (hash-get (document-settings d) key)) (hash-put! (document-settings d) key (if old (string-append old "\n" value) value)) (values 1 self)))
+    (def (set-it!) (let (old (hash-get (document-settings d) key)) (hash-put! (document-settings d) key (if old (begin (spend! (+ (string-length old) (string-length value))) (string-append old "\n" value)) value)) (values 1 self)))
     (cond
      ((string=? key "NAME") (if (above (+ i 1)) (values 0 #f) (let-values (((n node) (one (+ i 1) above))) (values (+ n 1) node))))
      ((string=? key "LINK") (named! (document-links d)))
@@ -384,7 +387,7 @@
 (defstruct notebook (numbers texts unused count) final: #t) ; texts: number => nodes
 (def (as-string thunk) (let (s (call-with-output-string (lambda (out) (parameterize ((current-output-port out)) (thunk))))) (spend! (string-length s)) s))
 (def (nodes->string l) (as-string (lambda () (write-nodes l))))
-(def (put . l) (for-each display l))
+(def (put . l) (for-each (lambda (s) (when (string? s) (spend! (string-length s))) (display s)) l))
 (def (write-nodes l) (for-each write-node l))
 
 (def (write-node n)
@@ -484,6 +487,7 @@
   (def (shown? s) (or (zero? most) (<= (headline-lvl (section-headline s)) most)))
   (def (write-section s)
     (let (h (section-headline s))
+      (spend! 20)
       (unless (or (not (shown? s)) (excluded? h))
         (put "<li><a href=\"#" (escape-html (headline-id h)) "\">" (without-links (nodes->string (headline-title h))) "</a>\n")
         (when (ormap shown? (section-below s)) (put "<ul>\n") (for-each write-section (reverse (section-below s))) (put "</ul>\n"))
@@ -527,6 +531,7 @@
   (let* ((alone (and (pair? node) (eq? (car node) 'paragraph) (= (length (cadr node)) 1) (picture? (car (cadr node))) (cadr node))) (s (foldl (lambda (l s) (string-append (with-attributes s l) "\n")) (nodes->string (or alone [node])) attributes)))
     (if (null? captions) (put s) (put "<figure>\n" s "<figcaption>\n" (joined (map nodes->string captions) " ") "\n</figcaption>\n</figure>\n"))))
 (def (with-attributes s l)                  ; given to the element that the text is, if it is one
+  (spend! (+ (string-length s) (* (length l) (length l)))) (check-html! s)
   (let (nodes (if (null? l) [] (read-html-fragment (string-trim s))))
     (if (not (and (= (length nodes) 1) (XMLElement? (car nodes)))) s
       (let* ((e (car nodes)) (a (map (lambda (x) (cons (XMLName-local (XMLAttribute-name x)) (XMLAttribute-value x))) (XMLElement-attributes e)))

@@ -3,7 +3,7 @@
 (import "../text/lists" :std/string/misc "../text/patterns" :std/encoding/base64 :std/encoding/hex (only-in :std/crypto/digest sha1)
         "../template/value" "settings" "locale" "helpers" "db" "git" "model" (only-in "signatures" check-tag) "own-key" "protection" "web" "markup" (only-in "renderers" shown-as file->html) "issues" "issue-write" "pulls" "commits" "merges" "code-write" "templates" (only-in "repo" previewer fork-state editorconfig-in reference-names anywhere) (only-in "editorconfig" editorconfig-for)
         "api" "api-objects" (only-in "issue-sets" label-sets label-set) (only-in "repositories" option-names option-text licenses)
-        (only-in "api-read" code ok listed! directory-of empty? home-of row-id) (rename-in (only-in "api-read" named-commit) (named-commit commit-named))
+        (only-in "api-read" open! code ok listed! directory-of empty? home-of row-id) (rename-in (only-in "api-read" named-commit) (named-commit commit-named))
         (only-in "api-write" nothing refuse) (only-in "api-code" code-writer! person file-options branch-asked named-times written-json text-or-none file-statuses))
 (export #t)
 
@@ -26,7 +26,7 @@
   (lambda (c sha)
     (let* ((directory (directory-of c)) (repo (call-repo c)) (id (or (and (object-id? sha) (member (type-of directory sha) '("tree" "commit")) sha) (let (found (commit-named directory sha)) (and found (car found))) (stop 400 (string-append "sha not found [" sha "]"))))
            (most (or (string->number (setting "api.DEFAULT_GIT_TREES_PER_PAGE" "1000")) 1000)) (size (let (n (asked-number c "per_page")) (if (< 0 n most) n most))) (page (max 1 (asked-number c "page")))
-           (entries (filter-map (lambda (s) (let (m (rx-positions "^([0-9]{6}) ([a-z]+) ([0-9a-f]+) +([0-9-]+)\t" s)) (and m (append (map (lambda (p) (substring s (car p) (cdr p))) (cdr m)) [(substring s (cdar m) (string-length s))])))) (pieces (or (apply git-text directory (append ["ls-tree" "-l" "-z"] (if (asked? c "recursive" #f) ["-r" "-t"] []) [id])) ""))))
+           (entries (filter-map (lambda (s) (let (m (rx-positions "^([0-9]{6}) ([a-z]+) ([0-9a-f]+) +([0-9-]+)\t" s)) (and m (append (map (lambda (p) (substring s (car p) (cdr p))) (cdr m)) [(substring s (cdar m) (string-length s))])))) (pieces (or (with-catch (lambda (_) (stop 422 "This tree is too large to be listed as a whole.")) (lambda () (parameterize ((most-of-git 33554432)) (apply git-text directory (append ["ls-tree" "-l" "-z"] (if (asked? c "recursive" #f) ["-r" "-t"] []) [id]))))) ""))))
            (total (length entries)) (part (let loop ((l entries) (i 0) (out [])) (cond ((or (null? l) (= i (* page size))) (reverse out)) ((< i (* (- page 1) size)) (loop (cdr l) (+ i 1) out)) (else (loop (cdr l) (+ i 1) (cons (car l) out)))))))
       (header! c "X-Total-Count" (number->string total)) (header! c "Access-Control-Expose-Headers" "X-Total-Count")
       (ok (vector "sha" id "url" (git-url repo "trees" id)
@@ -57,7 +57,7 @@
              (message (if (< (+ end 2) (string-length s)) (substring s (+ end 2) (string-length s)) "")) (at (or (text-at message "-----BEGIN PGP SIGNATURE-----") (text-at message "-----BEGIN SSH SIGNATURE-----"))) (signature (and at (substring message at (string-length message)))) (message (if at (substring message 0 at) message))
              (commit (or (commit-id directory (string-append id "^{commit}")) (stop 400 "This tag is not about a commit."))) (person (person-of (of "tagger"))) (name (of "tag")) (release (value "SELECT id FROM release WHERE repo_id = ? AND lower_tag_name = ?" (row-id repo) (string-downcase name)))
              (taken (lambda (type) (or (and release (value "SELECT count FROM repo_archive_download_count WHERE repo_id = ? AND release_id = ? AND type = ?" (row-id repo) release type)) 0))))
-        (ok (vector "tag" name "sha" id "url" (git-url repo "tags" id) "message" message "tagger" (vector "name" (car person) "email" (cadr person) "date" (rfc3339 (make-moment (caddr person) (cadddr person))))
+        (ok (vector "tag" name "sha" id "url" (git-url repo "tags" id) "message" message "tagger" (vector "name" (car person) "email" (cadr person) "date" (rfc3339 (make-moment (caddr person) "+0000"))) ; in UTC, unlike a commit's
                     "object" (vector "type" "commit" "url" (git-url repo "commits" commit) "sha" commit)
                     "verification" (if signature (verdict-json (check-tag directory id (car person) (cadr person)) (string-trim signature) (string-append (substring s 0 end) "\n\n" message)) (verification-json (raw-commit directory commit) directory))
                     "archive_download_count" (vector "zip" (taken 1) "tar_gz" (taken 2))))))))
@@ -156,7 +156,7 @@
 (def (pinned-rows c pull?) (rows "SELECT * FROM issue WHERE repo_id = ? AND is_pull = ? AND pin_order > 0 ORDER BY pin_order" (row-id (call-repo c)) (if pull? 1 0)))
 (def (may-read! c unit) (unless (and (has-unit? c unit) (reads? c unit)) (missing)))
 (define-api-before! "GET" "repos/:/:/issues/pinned" ["issue"] (lambda (c owner name) (enter-repo! c owner name) (may-read! c 2) (ok (map (cut issue-json c <> (call-repo c)) (pinned-rows c #f)))))
-(define-api-before! "GET" "repos/:/:/pulls/pinned" ["repository"] (lambda (c owner name) (enter-repo! c owner name) (may-read! c 3) (ok (map (lambda (i) (pull-json c (row "SELECT * FROM pull_request WHERE issue_id = ?" (row-id i)) i (call-repo c))) (pinned-rows c #t)))))
+(define-api-before! "GET" "repos/:/:/pulls/pinned" ["repository"] (lambda (c owner name) (enter-repo! c owner name) (may-read! c 3) (open! c) (ok (map (lambda (i) (pull-json c (row "SELECT * FROM pull_request WHERE issue_id = ?" (row-id i)) i (call-repo c))) (pinned-rows c #t)))))
 (define-repo-api! "new_pin_allowed" code #f
   (lambda (c) (let (room? (lambda (pull?) (< (length (pinned-rows c pull?)) (or (string->number (setting "repository.issue.MAX_PINNED" "3")) 3)))) (ok (vector "issues" (room? #f) "pull_requests" (room? #t))))))
 

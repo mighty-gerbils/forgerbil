@@ -1,7 +1,7 @@
 ;;; source-pages.ss: /admin/auths: where accounts come from besides this database (routers/web/admin/auths.go). `admin-page` has let only administrators in.
 ;;; Not here: PAM, which this server can't ask. Unlike Forgejo a source keeps its type, whatever a form says.
 (import "../text/lists" :std/string/misc "../text/patterns" "../template/value" "locale" "helpers" "db" (only-in "model" text on?) "web" "page" (only-in "issue-forms" yes? whole longer?) (only-in "issue-write" id-of) (only-in "settings-pages" told sent-on) (only-in "accounts" words) (only-in "signing" wrong!) (only-in "ldap" ldap-filter) "sources" "providers")
-(export source-objects source-pages source-forms chosen-source)
+(export source-objects source-pages source-forms chosen-source form-fault silent-service)
 
 ;;; For the pages
 

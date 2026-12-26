@@ -1,6 +1,6 @@
 ;;; yaml-tree.ss: YAML as a tree that forgets nothing that matters: maps in their order, a scalar with its text and whether it was quoted. For workflows,
 ;;; which are read, changed in places, and written again for a runner. Read as go.yaml.in/yaml/v3 does; one document, no "? " keys.
-;;; It comes from repositories: a tree is at most so deep and, with what its aliases stand for, so big.
+;;; It comes from repositories: a tree is at most so deep and, with what its aliases stand for, so big; reading takes as long as the text is.
 (import "../text/lists" :std/string/misc "../text/patterns")
 (export #t)
 
@@ -9,7 +9,7 @@
 (def (bad words) (raise (make-yaml-error words)))
 (def most-nodes 200000) (def most-deep 150)
 
-(def (scalar text (plain? #f)) (make-node 'scalar text plain? 1))
+(def (scalar text (plain? #f)) (make-node 'scalar text plain? (+ 1 (quotient (string-length text) 100)))) ; a long text weighs more: an alias may stand for it
 (def null-node (scalar "null" #t))
 (def (heavier l) (let (n (+ 1 (sum-of l))) (when (> n most-nodes) (bad "document contains excessive aliasing")) n))
 (def (seq l) (make-node 'seq l #f (heavier (map node-weight l))))
@@ -92,8 +92,19 @@
   (def (go! k) (set! i (+ i k)))
   (def (blank? ch) (or (char=? ch #\space) (char=? ch #\tab)))
   (def (gap? at) (or (>= at n) (memv (string-ref s at) '(#\space #\tab #\newline)))) ; what has to follow - ? and :
-  (def (column (at i)) (let loop ((j at)) (if (or (= j 0) (char=? (string-ref s (- j 1)) #\newline)) (- at j) (loop (- j 1)))))
-  (def (line-number) (let loop ((j 0) (k 1)) (if (>= j (min i n)) k (loop (+ j 1) (if (char=? (string-ref s j) #\newline) (+ k 1) k)))))
+  ;; both are asked for all the time, so each goes on from where it was asked for last
+  (def (newline-at? j) (char=? (string-ref s j) #\newline))
+  (def asked 0) (def begins 0)              ; the line that has the place `asked` begins at `begins`
+  (def (column (at i))
+    (if (< at begins) (set! begins (let back ((j at)) (if (or (= j 0) (newline-at? (- j 1))) j (back (- j 1)))))
+        (let on ((j (max asked begins))) (when (< j at) (when (newline-at? j) (set! begins (+ j 1))) (on (+ j 1)))))
+    (set! asked at) (- at begins))
+  (def counted 0) (def lines 1)             ; so many lines begin up to there
+  (def (line-number)
+    (let (to (min i n))
+      (let on () (when (< counted to) (when (newline-at? counted) (set! lines (+ lines 1))) (set! counted (+ counted 1)) (on)))
+      (let back () (when (> counted to) (set! counted (- counted 1)) (when (newline-at? counted) (set! lines (- lines 1))) (back)))
+      lines))
   (def (fail words) (bad (string-append "yaml: line " (number->string (line-number)) ": " words)))
   ;; go-yaml counts the lines from 0 where lists and mappings go wrong, and names the one these began in; 0 it doesn't say
   (def (fail-in began words) (let (line (if (> began 1) began (line-number))) (bad (string-append "yaml: " (if (> line 1) (string-append "line " (number->string (- line 1)) ": ") "") words))))
@@ -207,9 +218,9 @@
             (and (char=? ch #\:) (or (gap? (+ at 1)) (and flow? (memv (c (+ at 1)) '(#\, #\[ #\] #\{ #\})))))
             (and flow? (memv ch '(#\, #\? #\[ #\] #\{ #\})) #t)))) ; a ? too, as go-yaml has it
     (def (line!) (let (from i) (let loop () (unless (stops? i) (go! 1) (loop))) (trim-end (substring s from i))))
-    (let loop ((out (line!)) (first? #t))
+    (let loop ((out (list (line!))) (first? #t)) ; the last line first
       (let (here i)
-        (def (finish) (set! i here) (scalar out #t))
+        (def (finish) (set! i here) (scalar (string-concatenate (reverse out)) #t))
         (cond
          ((and (not first?) (not flow?) (char=? (c) #\:)) (fail "mapping values are not allowed in this context"))
          ((and first? (not flow?) (char=? (c) #\:) (gap? (+ i 1))) (fail "mapping values are not allowed in this context"))
@@ -219,15 +230,16 @@
             (let blanks () (when (and (not (end?)) (blank? (c))) (go! 1) (blanks)))
             (cond ((end?) (finish)) ((char=? (c) #\newline) (go! 1) (gap (+ breaks 1)))
                   ((or (char=? (c) #\#) (mark? i) (and (not flow?) (<= (column) deep)) (stops? i)) (finish))
-                  (else (loop (let (more (line!)) (string-append out (if (= breaks 1) " " (make-string (- breaks 1) #\newline)) more)) #f)))))))))
-  (def (trim-end t) (let loop ((k (string-length t))) (if (and (> k 0) (blank? (string-ref t (- k 1)))) (loop (- k 1)) (substring t 0 k))))
+                  (else (loop (cons* (line!) (if (= breaks 1) " " (make-string (- breaks 1) #\newline)) out) #f)))))))))
+  (def (trim-end t) (let loop ((k (string-length t))) (cond ((and (> k 0) (blank? (string-ref t (- k 1)))) (loop (- k 1))) ((= k (string-length t)) t) (else (substring t 0 k)))))
+  (def (trimmed out) (if (null? out) [] (let (t (trim-end (car out))) (if (string=? t "") (trimmed (cdr out)) (cons t (cdr out)))))) ; the same for pieces, the last one first
 
   ;; a line's end within quotes: one is a space, more are one less
   (def (folded! out)                        ; at the newline; out: what is there already => with the end folded
     (let loop ((breaks 0))
       (let blanks () (when (and (not (end?)) (blank? (c))) (go! 1) (blanks)))
       (cond ((end?) (fail "found unexpected end of stream")) ((char=? (c) #\newline) (go! 1) (loop (+ breaks 1))) ((mark? i) (fail "found unexpected document indicator"))
-            (else (cons (if (= breaks 1) " " (make-string (- breaks 1) #\newline)) (let (t (trim-end (string-concatenate (reverse out)))) (list t)))))))
+            (else (cons (if (= breaks 1) " " (make-string (- breaks 1) #\newline)) (trimmed out))))))
   (def (single!)
     (go! 1)
     (let loop ((from i) (out []))

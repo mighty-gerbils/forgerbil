@@ -97,6 +97,16 @@
                  (for-each (lambda (h) (add-task! (id-of h) event payload)) hooks)))))))
      (lambda (e) (log-line "error: webhooks weren't told of " kind " in repository " (hash-ref repo 'id) ": " (call-with-output-string (cut display-exception e <>)))))))
 (listen! hear!)
+;; what git has to say for it, before the transaction in which it is told
+(on-foretell! (lambda (repo what)
+  (unless (webhooks-off?)
+    (with-catch
+     (lambda (e) (log-line "error: webhooks can't be made ready: " (call-with-output-string (cut display-exception e <>))))
+     (lambda ()
+       (when (pair? (listening repo))
+         (let (directory (repo-path repo))
+           (for-each (lambda (x) (if (pair? x) (short-stat directory (car x) (cdr x)) (commit-told repo x)))
+                     (let ((commits (filter string? what)) (pairs (filter pair? what))) (append pairs (at-most commits (+ 1 (most-commits)))))))))))))
 
 (def (option more name default) (let (l (memq name more)) (if l (cadr l) default)))
 (def (event-of kind more)
@@ -154,7 +164,7 @@
     "head_commit" (if head (commit-told repo head) null) "repository" repo* "pusher" sender "sender" sender))
 ;; a commit with the names of the files it changed; signatures aren't spoken of
 (def (commit-told repo id)
-  (let* ((v (payload-commit repo id)) (files (affected (repo-path repo) id)) (of (lambda (how) (filter-map (lambda (p) (and (string=? (cdr p) how) (car p))) files))))
+  (let* ((v (payload-commit repo id)) (files (at-most (affected (repo-path repo) id) 10000)) (of (lambda (how) (filter-map (lambda (p) (and (string=? (cdr p) how) (car p))) files))))
     (replaced-fields v [["verification" null] ["added" (of "added")] ["removed" (of "removed")] ["modified" (of "modified")]])))
 (def (replaced-fields v new)
   (list->vector (let loop ((l (vector->list v))) (if (null? l) [] (let (p (assoc (car l) new)) (cons (car l) (cons (if p (cadr p) (cadr l)) (loop (cddr l)))))))))

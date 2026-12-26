@@ -1,9 +1,9 @@
 ;;; signing.ss: signing in and out, a new account, the mail that confirms it, and a forgotten password (routers/web/auth/auth.go, password.go).
-;;; and the second factor (2fa.go, webauthn.go). Coming by another service is in provider-pages.ss. Not here: OpenID 2.
+;;; and the second factor (2fa.go, webauthn.go). Coming by another service is in provider-pages.ss. With an OpenID 2 address: openid-pages.ss.
 ;;; Stricter than Forgejo: wrong codes are counted; who has only a security key is asked for it after a new password by mail as well; a forgotten password's form doesn't tell which addresses have an account, wrong passwords are counted at the confirmation
 ;;; too, a link stays good until the new password is a right one, and a new password ends every session.
 (import :std/error :std/net/uri :std/string/misc
-        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "accounts" "mail" "captcha" "factors" "webauthn" (only-in "security-pages" log-refused) (only-in "issue-forms" go-to json-answer yes?) (only-in "issue-write" id-of) (only-in "issue-sets" fault) (only-in "orgs" refusal? refusal-words) (only-in "settings-pages" settings-page mail-password-changed!) (only-in "sources" skips-factor?) (only-in "providers" services-offered))
+        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "accounts" "mail" "captcha" (only-in "openid" openid-on?) "factors" "webauthn" (only-in "security-pages" log-refused) (only-in "issue-forms" go-to json-answer yes?) (only-in "issue-write" id-of) (only-in "issue-sets" fault) (only-in "orgs" refusal? refusal-words) (only-in "settings-pages" settings-page mail-password-changed!) (only-in "sources" skips-factor?) (only-in "providers" services-offered))
 (export signing-names signing-page waiting-page fault wrong! typed! wanted! sign-in! shut-out too-many welcome sign-up-form-fault)
 
 (def pages (hash ("login" (cons (lambda (rq) (login rq)) (lambda (rq) (login! rq)))) ("logout" (cons #f (lambda (rq) (logout! rq)))) ("sign_up" (cons (lambda (rq) (sign-up rq)) (lambda (rq) (sign-up! rq))))
@@ -51,13 +51,15 @@
 (def (code! rq)
   (for-owing rq
     (lambda (u)
-      (cond ((too-many-tries? (code-tries u)) (too-many-codes)) ((use-code! u (form-value (form rq) "passcode")) (signed-in! rq u) (on-way! rq))
-            (else (wrong-try! (code-tries u)) (wrong! rq (tr "auth.twofa_passcode_incorrect")) (show-code rq))))))
+      (let (said (form-value (form rq) "passcode"))
+        (case (tried (code-tries u) (lambda () (use-code! u said)))
+          ((many) (too-many-codes)) ((#f) (wrong! rq (tr "auth.twofa_passcode_incorrect")) (show-code rq)) (else (signed-in! rq u) (on-way! rq)))))))
 (def (scratch! rq)
   (for-owing rq
     (lambda (u)
-      (cond ((too-many-tries? (code-tries u)) (too-many-codes)) ((use-scratch! u (form-value (form rq) "token")) (after-scratch rq u))
-            (else (wrong-try! (code-tries u)) (wrong! rq (tr "auth.twofa_scratch_token_incorrect")) (show-scratch rq))))))
+      (let (said (form-value (form rq) "token"))
+        (case (tried (code-tries u) (lambda () (use-scratch! u said)))
+          ((many) (too-many-codes)) ((#f) (wrong! rq (tr "auth.twofa_scratch_token_incorrect")) (show-scratch rq)) (else (after-scratch rq u)))))))
 (def (after-scratch rq u) (signed-in! rq u) (log-line "a scratch code was used: " (hash-ref u 'name)) (flash! rq "info" (words "auth.twofa_scratch_used")) (redirect "/user/settings/security"))
 
 (def (key-page rq) (for-owing rq (lambda (u) (if (has-security-key? u) (begin (put! rq 'Title (tr "twofa") 'HasTwoFactor (has-codes? u)) (page rq 200 "user/auth/webauthn")) (redirect "/user/two_factor")))))
@@ -76,7 +78,7 @@
 (def (inside?) (setting-on? "service.ENABLE_INTERNAL_SIGNIN" #t))
 (def (asks-at-login?) (setting-on? "service.REQUIRE_CAPTCHA_FOR_LOGIN" #f))
 (def (login-page rq status)
-  (put! rq 'Title (tr "sign_in") 'OAuth2Providers (services-offered) 'SignInLink "/user/login" 'PageIsSignIn #t 'PageIsLogin #t 'EnableInternalSignIn (inside?) 'DisablePassword (not (inside?)))
+  (put! rq 'Title (tr "sign_in") 'OAuth2Providers (services-offered) 'EnableOpenIDSignIn (openid-on?) 'SignInLink "/user/login" 'PageIsSignIn #t 'PageIsLogin #t 'EnableInternalSignIn (inside?) 'DisablePassword (not (inside?)))
   (when (asks-at-login?) (captcha-data! rq)) (page rq status "user/auth/signin"))
 (def (login rq)
   (wanted! rq)
@@ -90,11 +92,11 @@
   (let* ((f (form rq)) (name (string-trim (form-value f "user_name"))) (password (form-value f "password")))
     (def (again words . marks) (typed! rq f "user_name") (apply wrong! rq words marks) (login-page rq 200))
     (cond
-     ((not (inside?)) (plain 403 "Signing in with a password is switched off here.\n")) ((too-many-tries? name) (too-many))
+     ((not (inside?)) (plain 403 "Signing in with a password is switched off here.\n"))
      ((login-form-fault f) => (cut apply again <>))
      ((and (captcha-on?) (asks-at-login?) (not (captcha-right? f))) (again (tr "form.captcha_incorrect") 'Err_Captcha))
-     ((checked-user name password #t) => (lambda (u) (if (on? (hash-ref u 'prohibit_login)) (begin (end-session! (rq-session rq)) (shut-out rq)) (sign-in! rq u (yes? (form-value f "remember"))))))
-     (else (wrong-try! name) (again (tr "form.username_password_incorrect"))))))
+     ((tried name (lambda () (checked-user name password #t))) => (lambda (u) (if (eq? u 'many) (too-many) (if (on? (hash-ref u 'prohibit_login)) (begin (end-session! (rq-session rq)) (shut-out rq)) (sign-in! rq u (yes? (form-value f "remember")))))))
+     (else (again (tr "form.username_password_incorrect"))))))
 (def (logout! rq) (forget-me! rq) (end-session! (rq-session rq)) (set-cookie! rq (session-cookie) "" 0) (redirect "/"))
 (def (shut-out rq) (put! rq 'Title (tr "auth.prohibit_login")) (page rq 200 "user/auth/prohibit_login"))
 
@@ -131,7 +133,7 @@
 ;;; A new account
 
 (def (sign-up-page rq)
-  (put! rq 'Title (tr "sign_up") 'SignUpLink "/user/sign_up" 'OAuth2Providers (services-offered) 'PageIsSignUp #t 'UsernamePrefix (setting "service.USERNAME_PREFIX" ""))
+  (put! rq 'Title (tr "sign_up") 'SignUpLink "/user/sign_up" 'OAuth2Providers (services-offered) 'EnableOpenIDSignIn (openid-on?) 'PageIsSignUp #t 'UsernamePrefix (setting "service.USERNAME_PREFIX" ""))
   (unless (registration-open?) (put! rq 'DisableRegistration #t 'DisableRegistrationReason (tr "auth.disable_register_prompt")))
   (captcha-data! rq) (page rq 200 "user/auth/signup"))
 (def (sign-up rq) (wanted! rq) (if (rq-user rq) (on-way! rq) (sign-up-page rq)))
@@ -187,11 +189,16 @@
        (else (mail-limit! (string-append "change " (mail-key me))) (mail-limit! (mail-key me) #f) (redirect "/user/activate")))
       (let-values (((u t) (code-user code "user_activation")))
         (cond
-         ((not u) (activate-page rq 'IsCodeInvalid #t)) ((string=? password "") (activate-page rq 'Code code 'NeedsPassword #t)) ((too-many-tries? (hash-ref u 'name)) (too-many))
-         ((not (right-password? password u)) (wrong-try! (hash-ref u 'name)) (activate-page rq 'IsPasswordInvalid #t))
+         ((not u) (activate-page rq 'IsCodeInvalid #t)) ((string=? password "") (activate-page rq 'Code code 'NeedsPassword #t))
          (else
-          (in-transaction (lambda () (forget-code! t) (activate-user! u))) (log-line "account activated: " (hash-ref u 'name))
-          (flash! rq "success" (words "auth.account_activated")) (sign-in! rq (user-by-id (id-of u)))))))))
+          (case (tried (hash-ref u 'name) (lambda () (right-password? password u)))
+            ((many) (too-many)) ((#f) (activate-page rq 'IsPasswordInvalid #t))
+            (else ; the link and the address it went to may have changed meanwhile
+             (if (not (in-transaction (lambda () (let-values (((now t) (code-user code "user_activation"))) (and now (equal? (hash-ref now 'email) (hash-ref u 'email)) (equal? (hash-ref now 'passwd) (hash-ref u 'passwd)) (begin (forget-code! t) (activate-user! now) #t))))))
+               (activate-page rq 'IsCodeInvalid #t)
+               (begin
+          (log-line "account activated: " (hash-ref u 'name))
+          (flash! rq "success" (words "auth.account_activated")) (sign-in! rq (user-by-id (id-of u)))))))))))))
 ;; the link that confirms a further address
 (def (confirm-email! rq)
   (let*-values (((email) (query rq "email")) ((u t) (code-user (query rq "code") (string-append "email_activation:" email))))
@@ -209,6 +216,7 @@
   (if (not (mail-on?)) (not-found rq)
     (let* ((email (string-trim (form-value (form rq) "email"))) (key (string-append "reset " (string-downcase email))) (u (row "SELECT u.* FROM user u JOIN email_address e ON e.uid = u.id WHERE e.lower_email = ? AND u.type = 0" (string-downcase email))))
       (cond
+       ((not (and (<= (string-length email) 254) (address? email))) (forgotten-page rq 'IsResetSent #t 'IsResetRequest #t 'Email email 'ResetPwdCodeLives (friendly-minutes (code-minutes)))) ; nobody has that
        ((mail-limited? key) (forgotten-page rq 'ResendLimited #t 'Email email)) ; the same whether there is such an account or not
        (else
         (mail-limit! key)
@@ -230,11 +238,14 @@
       (cond
        (why (wrong! rq why) (put! rq 'IsResetForm #f) (recover-page rq))
        ((or (fault f (list (list "password" (tr-text "form.Password") 255))) (password-fault new)) => (lambda (why) (if (yes? (form-value f "scratch_code")) (put! rq 'scratch_code #t)) (wrong! rq why 'Err_Password) (recover-page rq)))
-       ((and (has-codes? u) (too-many-tries? (code-tries u))) (too-many-codes))
-       ((and (has-codes? u) (yes? (form-value f "scratch_code")) (not (use-scratch! u (form-value f "token"))))
-        (wrong-try! (code-tries u)) (put! rq 'scratch_code #t) (wrong! rq (tr "auth.twofa_scratch_token_incorrect") 'Err_Token) (recover-page rq))
-       ((and (has-codes? u) (not (yes? (form-value f "scratch_code"))) (not (use-code! u (form-value f "passcode"))))
-        (wrong-try! (code-tries u)) (wrong! rq (tr "auth.twofa_passcode_incorrect") 'Err_Passcode) (recover-page rq))
+       ((and (has-codes? u)
+             (let* ((scratch? (yes? (form-value f "scratch_code"))) (r (tried (code-tries u) (lambda () (if scratch? (use-scratch! u (form-value f "token")) (use-code! u (form-value f "passcode")))))))
+               (cond ((eq? r 'many) r) (r #f) (scratch? 'scratch) (else 'code))))
+        => (lambda (why)
+             (case why
+               ((many) (too-many-codes))
+               ((scratch) (put! rq 'scratch_code #t) (wrong! rq (tr "auth.twofa_scratch_token_incorrect") 'Err_Token) (recover-page rq))
+               (else (wrong! rq (tr "auth.twofa_passcode_incorrect") 'Err_Passcode) (recover-page rq)))))
        (else ; with the password go the code itself, "remember me" everywhere, and every session
         (in-transaction (lambda () (set-password! u new))) (end-other-sessions! (id-of u) #f) (mail-password-changed! u) (log-line "password set anew by mail: " (hash-ref u 'name))
         (let (u (user-by-id (id-of u)))

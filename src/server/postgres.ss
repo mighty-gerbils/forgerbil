@@ -1,7 +1,7 @@
 ;;; postgres.ss: Forgejo's database when it is a PostgreSQL. The queries of this program are written once, as SQLite takes them;
 ;;; here is what they are for PostgreSQL, and how values go there and come back. db.ss does the rest.
 (import :std/error :std/actor :std/db/interface (only-in :std/net/ssl insecure-client-ssl-context default-client-ssl-context) :std/db/postgresql :std/net/address/types (only-in :std/string/misc string-prefix?) "../text/patterns" :std/encoding/hex (only-in :std/db/postgresql-driver start-postgresql-driver!))
-(export postgres-open postgres-ended? postgres-sql postgres-arguments)
+(export postgres-start! postgres-told postgres-open postgres-ended? postgres-sql postgres-arguments)
 
 ;; host: "name", "name:port", "[::1]:port" or the folder of a socket, as Forgejo's HOST. ssl-mode: PostgreSQL's words
 (def (postgres-open host name user password ssl-mode)
@@ -19,6 +19,21 @@
 (def (postgres-ended? driver)
   (let (d (postgresql-connection-driver (interface-instance-object driver)))
     (or (not d) (using (d :- LocalActor) (not (eq? (with-catch (lambda (_) 'ended) (lambda () (thread-join! d.thread 0.1 'alive))) 'alive))))))
+
+
+;; The driver waits five seconds for the answer to a statement, and PostgreSQL gives it when the statement is done. This waits as long as it is
+;; told: it starts a statement whose values are set as `start!` would, which then finds it begun. The driver doesn't export what it is asked with
+(extern (query-type std/db/postgresql-driver#!query::t))
+(def (postgres-start! statement seconds)
+  (using (s (interface-instance-object statement) :- postgresql-statement)
+    (using (c s.conn :- postgresql-connection)
+      (unless s.input
+        (let ((values input token)
+               (with-result (->> c.driver (##structure query-type s.name (or s.bind [])) "/std/db/postgres/v0" timeout: seconds)
+                 (lambda (what code protocol) (error (string-append "PostgreSQL: " what)))))
+          (set! s.token token) (set! s.input input) (set! s.row #f) (set! s.complete #f))))))
+;; what PostgreSQL said when it was done: "COMMIT", "UPDATE 3" …, or #f
+(def (postgres-told statement) (using (s (interface-instance-object statement) :- postgresql-statement) (let (said s.complete) (and (string? said) said))))
 
 ;;; Queries
 

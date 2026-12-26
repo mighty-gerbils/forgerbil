@@ -5,7 +5,7 @@
 (import :std/string/misc "../text/patterns" :std/encoding/json
         "../template/value" "settings" "locale" "helpers" "db" "events" "model" "markup" "mail" "repo" "issues" "pulls" (only-in "web" log-line) (only-in "issue-write" id-of comment-row)
         (only-in "issue-view" comment-link issue-by-id) (only-in "release-pages" release-object listed-files) (only-in "incoming" incoming? reply-token unsubscribe-token reply-address reply-reference))
-(export start-letters!)
+(export start-letters! after-letters)
 
 (def writer #f)
 (def (start-letters!)
@@ -13,6 +13,7 @@
     (set! writer (spawn (lambda () (let loop () (let (work (thread-receive)) (with-catch (lambda (e) (log-line "error: mails weren't written: " (call-with-output-string (cut display-exception e <>)))) work)) (loop)))))
     (on-post! (lambda (u repo what kind comment named commit where)
                 (after-commit! (lambda () (thread-send writer (lambda () (write! u repo what kind comment named commit where)))))))))
+(def (after-letters thunk) (if writer (thread-send writer thunk) (thunk))) ; when those that wait are written
 (def (write! u repo what kind comment named commit where)
   (case kind
     ((release) (release-letters u repo (id-of what))) ((offer) (offer-letters u repo what)) ((collaborator) (collaborator-letter u repo what))

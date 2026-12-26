@@ -22,11 +22,11 @@
 
 (def (read-body rq limit)
   (using (req (rq-raw rq) : Request)
-    (let loop ((chunks []) (size 0))
-      (let* ((chunk (make-u8vector 65536)) (n (req.body.read chunk 0 65536 0)))
+    (let loop ((chunks []) (size 0) (chunk (make-u8vector 65536)))
+      (let (n (req.body.read chunk 0 65536 0))
         (cond ((zero? n) (u8vector-concatenate (reverse chunks)))
               ((> (+ size n) limit) (raise (plain 413 "The request is too large.\n")))
-              (else (loop (cons (subu8vector chunk 0 n) chunks) (+ size n))))))))
+              (else (loop (cons (subu8vector chunk 0 n) chunks) (+ size n) chunk)))))))
 ;; the fields of a form, however it was sent: name=value&…, in parts, or a JSON object. Files are left out, but for a picture
 ;; (a file called `avatar`): that is bytes.
 ;; What can't be read is answered with 400 (raised: main.ss gives a raised answer as it is).
@@ -42,14 +42,17 @@
 (def (form-value form name) (let (p (assoc name form)) (if p (or (cdr p) "") "")))
 
 ;;; An answer written as it is made. write is given what takes its bytes: (take buffer how-many). The status is sent by then, so when
-;;; write fails the connection is cut without the last chunk: nobody may take a piece for the whole.
+;;; write fails the connection is cut without the last chunk: nobody may take a piece for the whole. It goes out in chunks, so it can't say how
+;;; long it is as well; and whoever asks with HEAD gets nothing behind the headers, or it would be taken for the next answer.
 (def (stream! rq (res : ResponseHandler) headers write (status 200))
-  (using (writer (res.begin! (status-code->status status) headers) : BufferedWriter)
-    (with-catch
-     (lambda (e)
-       (log-line "broken off: " (rq-method rq) " /" (string-join (rq-path rq) "/") ": " (call-with-output-string (cut display-exception e <>)))
-       (using (connection (res.proxy!) : RequestContext) (connection.sock.close)))
-     (lambda () (write (lambda (b n) (writer.write b 0 n))) (writer.close)))))
+  (let (headers (filter (lambda (h) (not (string-ci=? (car h) "Content-Length"))) headers))
+    (if (equal? (using (req (rq-raw rq) : Request) req.method) "HEAD") (res.write! (status-code->status status) headers (u8vector))
+      (using (writer (res.begin! (status-code->status status) headers) : BufferedWriter)
+        (with-catch
+         (lambda (e)
+           (log-line "broken off: " (rq-method rq) " /" (string-join (rq-path rq) "/") ": " (call-with-output-string (cut display-exception e <>)))
+           (using (connection (res.proxy!) : RequestContext) (connection.sock.close)))
+         (lambda () (write (lambda (b n) (writer.write b 0 n))) (writer.close)))))))
 
 ;;; Sessions: in memory, and in a file when app.ini names any [session] PROVIDER but memory, so that a new start signs nobody out. Kept by the
 ;;; token's hash => (user id, when it was last used . a mark of their password): who reads the file can't sign in with it, and a new password,
@@ -120,14 +123,21 @@
 (def good-key (random-bytes 32))
 (def good-ones (make-hash-table-string))    ; hash => when it was checked
 (def good-lock (make-mutex 'passwords))
+;; hashing stops all other threads anyway, so one after the other: of many with the same password at once only the first has it hashed
+(def hash-lock (make-mutex 'hashing))
 (def (right-password? password u)
-  (let ((key (hex-encode (sha256 (u8vector-append good-key (string->utf8 (string-append (hash-ref u 'passwd_hash_algo) "\n" (hash-ref u 'passwd) "\n" (hash-ref u 'salt) "\n" password)))))) (now (current-seconds)))
-    (or (with-lock good-lock (lambda () (let (at (hash-get good-ones key)) (and at (< (- now at) 300)))))
-        (and (password-matches? password (hash-ref u 'passwd_hash_algo) (hash-ref u 'passwd) (hash-ref u 'salt))
-             (with-lock good-lock
-               (lambda ()
-                 (for-each (lambda (p) (when (>= (- now (cdr p)) 300) (hash-remove! good-ones (car p)))) (hash->list good-ones))
-                 (when (< (hash-length good-ones) 1000) (hash-put! good-ones key now)) #t))))))
+  (let* ((key (hex-encode (sha256 (u8vector-append good-key (string->utf8 (string-append (hash-ref u 'passwd_hash_algo) "\n" (hash-ref u 'passwd) "\n" (hash-ref u 'salt) "\n" password))))))
+         (known? (lambda () (with-lock good-lock (lambda () (let (at (hash-get good-ones key)) (and at (< (- (current-seconds) at) 300))))))))
+    (or (known?)
+        (with-lock hash-lock
+          (lambda ()
+            (or (known?)
+                (and (password-matches? password (hash-ref u 'passwd_hash_algo) (hash-ref u 'passwd) (hash-ref u 'salt))
+                     (with-lock good-lock
+                       (lambda ()
+                         (let (now (current-seconds))
+                           (for-each (lambda (p) (when (>= (- now (cdr p)) 300) (hash-remove! good-ones (car p)))) (hash->list good-ones))
+                           (when (< (hash-length good-ones) 1000) (hash-put! good-ones key now)) #t))))))))))
 
 ;; app.ini's algorithm: it is kept with each password, so Forgejo reads it either way. bcrypt takes no more than 72 bytes: then the usual one
 (def (new-algorithm (s "")) (let (a (known-algorithm (setting "security.PASSWORD_HASH_ALGO" "pbkdf2_hi"))) (if (and (string-prefix? "bcrypt" a) (> (u8vector-length (string->utf8 s)) 72)) (known-algorithm "pbkdf2_hi") a)))
@@ -165,11 +175,24 @@
 (def (second-factor? u) (or (has-codes? u) (has-security-key? u)))
 
 ;; so many wrong passwords from one name in ten minutes, and it has to wait
-(def tries (make-hash-table-string))
-(def (too-many-tries? name)
-  (let (t (filter (lambda (at) (< (- (current-seconds) at) 600)) (hash-ref tries (string-downcase name) []))) (hash-put! tries (string-downcase name) t) (>= (length t) 10)))
+(def tries (make-hash-table-string)) (def tries-lock (make-mutex 'tries)) (def tries-swept 0) ; a name's hash => (how many are being looked at . when the wrong ones were)
+(def (still-counts l) (filter (lambda (at) (< (- (current-seconds) at) 600)) l))
+(def (sweep-tries!)
+  (when (> (- (current-seconds) tries-swept) 60)
+    (set! tries-swept (current-seconds))
+    (for-each (lambda (p) (when (and (= (cadr p) 0) (null? (still-counts (cddr p)))) (hash-remove! tries (car p)))) (hash->list tries))))
+;; what check says of somebody's password or code: #f is a wrong one. => that, or `many`: it wasn't asked, there were too many wrong ones.
+;; No more are looked at together than may still be wrong, so many at once get no further than one after the other
+(def (tried name check)
+  (let* ((key (hex-encode (sha256 (string->utf8 (string-downcase name))))) (until (+ (current-seconds) 30))
+         (change! (lambda (f) (with-lock tries-lock (lambda () (sweep-tries!) (let* ((e (hash-ref tries key '(0))) (e (cons (car e) (still-counts (cdr e))))) (f e (lambda (e) (if (equal? e '(0)) (hash-remove! tries key) (hash-put! tries key e))))))))))
+    (let loop ()
+      (case (change! (lambda (e keep!) (cond ((>= (length (cdr e)) 10) 'many) ((>= (+ (car e) (length (cdr e))) 10) 'wait) (else (keep! (cons (+ (car e) 1) (cdr e))) 'go))))
+        ((many) 'many) ((wait) (if (> (current-seconds) until) 'many (begin (thread-sleep! .05) (loop))))
+        (else (let (right #f)
+                (unwind-protect (begin (set! right (check)) right)
+                  (change! (lambda (e keep!) (keep! (cons (- (car e) 1) (if right (cdr e) (cons (current-seconds) (cdr e))))))))))))))
 (def (code-tries u) (string-append "\ncode " (hash-ref u 'name))) ; wrong codes are counted by themselves: no name has a newline
-(def (wrong-try! name) (hash-update! tries (string-downcase name) (cut cons (current-seconds) <>) []))
 
 (def (registration-open?) (not (or (setting-on? "service.DISABLE_REGISTRATION" #f) (setting-on? "service.ALLOW_ONLY_EXTERNAL_REGISTRATION" #f))))
 
@@ -223,7 +246,8 @@
       (when show-missing? (hash-for-each (lambda (k _) (log-line "missing: " name " " (or (car k) "") "." (cdr k))) missing))
       (make-answer status '(("Content-Type" . "text/html; charset=utf-8") ("Cache-Control" . "max-age=0, private, must-revalidate") ("X-Frame-Options" . "SAMEORIGIN")) bytes))))
 (def (plain status text) (make-answer status '(("Content-Type" . "text/plain;charset=utf-8") ("X-Content-Type-Options" . "nosniff")) (string->utf8 text)))
-(def (redirect to) (make-answer 303 (list (cons "Location" to) '("Cache-Control" . "max-age=0, private, must-revalidate") '("X-Frame-Options" . "SAMEORIGIN")) (u8vector)))
+(def (redirect to) (if (or (string-prefix? "//" to) (string-prefix? "/\\" to)) (plain 404 "Not found.\n") (redirect-to to))) ; a browser takes those for another site
+(def (redirect-to to) (make-answer 303 (list (cons "Location" to) '("Cache-Control" . "max-age=0, private, must-revalidate") '("X-Frame-Options" . "SAMEORIGIN")) (u8vector)))
 (def (not-found rq)
   (if (text-at (or (header rq "Accept") "") "text/html")
     (begin (put! rq 'IsRepo (and (hash-get (rq-data rq) 'Repository) #t) 'Title (tr-text "error.not_found.title")) (page rq 404 "status/404"))

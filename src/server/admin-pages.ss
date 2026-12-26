@@ -1,8 +1,8 @@
 ;;; admin-pages.ss: /admin: accounts, organisations, repositories, addresses, webhooks for everybody, notices, tasks and what app.ini says
 ;;; (routers/web/admin/*.go). Everything goes through `admin-page`, which lets only administrators in: a **security boundary**.
-(import "../text/lists" (only-in "action-settings" settings-of-actions make-actions-place) (only-in "packages" packages-on?) (only-in "package-pages" admin-packages admin-packages-form) (only-in "lfs" lfs-on? lfs-folder) :std/string/misc "../text/patterns"
-        "pictures" (only-in "oauth" oauth-on? apps-of app-object built-in) (only-in "oauth-pages" apps-page! apps-post!) "../template/value" "settings" "locale" "helpers" "db" "git" "model" "web" "page" "accounts" "orgs" "org-pages" "people-changes" "reports" (only-in "report-pages" reports-page report-details act-on-report!) "tasks" "mail" (only-in "sources" outside-user!) "source-pages" (only-in "language" color) (only-in "issue-write" id-of) (only-in "issues" like set-field!)
-        (only-in "issue-forms" sign-in-first json-answer json-error go-to whole yes? longer?) (only-in "settings-pages" told sent-on) (only-in "signing" fault wrong! typed!) (only-in "people-pages" person-object) (only-in "repo-changes" delete-repo!) (only-in "repositories" try-making) "adopt" "choices" (only-in "commits" first-of) (only-in "hook-sender" hooks-waiting) (only-in "mirrors" takings pulls pushings line-items) (only-in "settings-pages" adopted-or-why)
+(import "../text/lists" (only-in "action-settings" settings-of-actions make-actions-place) (only-in "packages" packages-on?) (only-in "package-pages" admin-packages admin-packages-form) (only-in "lfs" lfs-on?) (only-in "storage-settings" kept-where kept-in-folder kept-in-bucket kept-in-base kept-in-direct? bucket-setting-endpoint bucket-setting-bucket bucket-setting-lookup bucket-setting-region bucket-setting-tls? bucket-setting-unchecked? bucket-setting-md5?) :std/string/misc "../text/patterns"
+        "pictures" (only-in "oauth" oauth-on? apps-of app-object built-in) (only-in "oauth-pages" apps-page! apps-post!) "../template/value" "settings" "locale" "helpers" "db" "git" "model" "web" "page" "accounts" "orgs" "org-pages" "people-changes" "reports" (only-in "report-pages" reports-page report-details act-on-report!) "tasks" "mail" (only-in "sources" outside-user!) (only-in "openid" openid-on? openid-sign-up?) "source-pages" (only-in "language" color) (only-in "issue-write" id-of) (only-in "issues" like set-field!)
+        (only-in "issue-forms" sign-in-first json-answer json-error go-to whole yes? longer?) (only-in "settings-pages" told sent-on) (only-in "signing" fault wrong! typed!) (only-in "people-pages" person-object) (only-in "repo-changes" delete-repo!) (only-in "repositories" try-making) "programs" "adopt" "choices" (only-in "commits" first-of) (only-in "hook-sender" hooks-waiting) (only-in "mirrors" takings pulls pushings line-items) (only-in "settings-pages" adopted-or-why)
         (only-in "hook-pages" hooks-page make-hooked hook-shown handler-object types) (only-in "webhooks" hooks-of hook-by delete-hook!))
 (export admin-page)
 
@@ -44,6 +44,7 @@
     (["repos" "delete"] (remove-repo! rq u f)) (["repos" "unadopted"] (left-form! rq u f))
     (["config"] (choose-one! (let (k (of "key")) (string-trim (if (string=? k "") (query rq "key") k))) (of "value")))
     (["monitor" "queue" n (or "set" "remove-all-items")] (with-queue rq n (lambda (_) (told rq (string-append "/admin/monitor/queue/" n) "error" "This server's queues can't be changed: how many work at once is fixed, and what waits isn't thrown away."))))
+    (["monitor" "stacktrace" "cancel" id] (if (stop-program! id) (go-to "/admin/monitor/stacktrace") (sent-on rq "/admin/monitor/stacktrace" "error" "This program has ended already, or can't be stopped.")))
     (["abuse_reports" "act"] (if (moderation?) (act-on-report! rq u f) (not-found rq)))
     (["notices" "delete"]
      (let (ids (filter-map (lambda (p) (and (equal? (car p) "ids[]") (string? (cdr p)) (rx-find "^[0-9]{1,15}$" (cdr p)) (string->number (cdr p)))) f))
@@ -77,11 +78,11 @@
     (new-object 'SysStatus 'StartTime (rfc3339 started) 'NumGoroutine (vector-length (thread-group->thread-vector (thread-thread-group (current-thread)))) 'MemAllocated live 'MemTotal (n 7) 'MemSys heap 'Lookups 0 'MemMallocs 0 'MemFrees 0
       'HeapAlloc live 'HeapSys heap 'HeapIdle (max 0 (- heap live)) 'HeapInuse live 'HeapReleased 0 'HeapObjects 0 'StackInuse 0 'StackSys 0 'MSpanInuse 0 'MSpanSys 0 'MCacheInuse 0 'MCacheSys 0 'BuckHashSys 0 'GCSys 0 'OtherSys 0 'NextGC heap 'LastGCTime "-"
       'PauseTotalNs (string-append (number->string (/ (round (* 10 (f64vector-ref v 5))) 10)) "s") 'PauseNs "-" 'NumGC (n 6))))
-(def by-hand '("delete_inactive_accounts" "git_gc_repos" "repo_health_check" "check_repo_stats" "deleted_branches_cleanup"))
+(def by-hand '("delete_inactive_accounts" "git_gc_repos" "reinit_missing_repos" "sync_external_users" "repo_health_check" "sync_repo_branches" "sync_repo_tags"))
 (def (dashboard rq) (titled! rq "admin.dashboard" 'PageIsAdminDashboard) (put! rq 'SysStatus (system-status) 'NeedMajorUpdate #f 'NeedMinorUpdate #f 'Entries by-hand) (page rq 200 "admin/dashboard"))
 (def (operation! rq f)
   (let ((name (form-value f "op")) (to (if (string=? (form-value f "from") "monitor") "/admin/monitor/cron" "/admin")))
-    (cond ((string=? name "") (redirect to)) ((run-task! name) (told rq to "success" (words "admin.dashboard.task.started" (tr-text (string-append "admin.dashboard." name))))) (else (told rq to "error" (words "admin.dashboard.task.unknown" name))))))
+    (cond ((string=? name "") (redirect to)) ((run-task! name) (told rq to "success" (cond ((assoc name '(("sync_repo_branches" . "sync_branch") ("sync_repo_tags" . "sync_tag"))) => (lambda (p) (words (string-append "admin.dashboard." (cdr p) ".started")))) (else (words "admin.dashboard.task.started" (tr-text (string-append "admin.dashboard." name))))))) (else (told rq to "error" (words "admin.dashboard.task.unknown" name))))))
 (def (stats-page rq)
   (titled! rq "admin.monitor.stats" 'PageIsAdminMonitorStats)
   (let (n (lambda (sql) (or (value (string-append "SELECT count(*) FROM " sql)) 0)))
@@ -100,7 +101,7 @@
   (let* ((s (query rq "sort")) (sort (cond ((string=? s "") "alphabetically") ((assoc s account-orders) s) (else "recentupdate"))) (q (string-trim (query rq "q"))) (l (like (string-downcase q))) (at (page-at rq)) (conditions (filter identity conditions))
          (where (string-append " FROM user WHERE " (joined (map car conditions) " AND ") (if (string=? q "") "" (string-append " AND (user.lower_name LIKE ? ESCAPE '\\' OR lower(user.full_name) LIKE ? ESCAPE '\\'" (if email? " OR lower(user.email) LIKE ? ESCAPE '\\'" "") ")")))) (given (append (append-all (map cdr conditions)) (if (string=? q "") [] (if email? [l l l] [l l]))))
          (total (apply value (string-append "SELECT count(*)" where) given)) (l (apply rows (string-append "SELECT user.*" where " ORDER BY " (cdr (assoc sort account-orders)) " LIMIT ? OFFSET ?") (append given [size (* size (- at 1))]))))
-    (put! rq 'SortType sort 'Keyword q 'Total total 'Users (map row-shown l) 'ShowUserEmail #t 'IsRepoIndexerEnabled #f 'Page (pagination total size at 5 (joined (append [(string-append "sort=" sort) (string-append "q=" (query-escape q))] parameters) "&")))
+    (put! rq 'SortType sort 'Keyword q 'Total total 'Users (map row-shown l) 'ShowUserEmail #t 'IsRepoIndexerEnabled (setting-on? "indexer.REPO_INDEXER_ENABLED" #f) 'Page (pagination total size at 5 (joined (append [(string-append "sort=" sort) (string-append "q=" (query-escape q))] parameters) "&")))
     l))
 (def (users-page rq)
   (titled! rq "admin.users" 'PageIsAdminUsers)
@@ -129,7 +130,7 @@
       'DisableRegularOrgCreation (setting-on? "admin.DISABLE_REGULAR_ORG_CREATION" #f) 'AllowedUserVisibilityModes (modes-allowed))))
 (def (account-page rq u)
   (titled! rq "admin.users.details" 'PageIsAdminUsers) (about! rq u)
-  (let* ((repos (map (lambda (r) (let ((x (repo-object r u (repo-units r))) (language (value "SELECT language FROM language_stat WHERE repo_id = ? AND is_primary = 1" (id-of r)))) (when language (set-field! x 'PrimaryLanguage (new-object 'LanguageStat 'Language language 'Color (color language)))) x)) (rows "SELECT * FROM repository WHERE owner_id = ? ORDER BY name" (id-of u)))) (emails (emails-of u)) (orgs (rows "SELECT * FROM user WHERE type = 1 AND id IN (SELECT org_id FROM org_user WHERE uid = ?) ORDER BY name" (id-of u))))
+  (let* ((repos (map (lambda (r) (let ((x (repo-object r u (repo-units r))) (language (value "SELECT language FROM language_stat WHERE repo_id = ? AND is_primary = 1" (id-of r)))) (set-field! x 'Topics (repo-topic-names r)) (when language (set-field! x 'PrimaryLanguage (new-object 'LanguageStat 'Language language 'Color (color language)))) x)) (rows "SELECT * FROM repository WHERE owner_id = ? ORDER BY name" (id-of u)))) (emails (emails-of u)) (orgs (rows "SELECT * FROM user WHERE type = 1 AND id IN (SELECT org_id FROM org_user WHERE uid = ?) ORDER BY name" (id-of u))))
     (put! rq 'Repos repos 'ReposTotal (length repos) 'EmailsTotal (length emails) 'Users (map row-shown orgs) 'OrgsTotal (length orgs) 'ShowUserEmail #t
       'Emails (map (lambda (e) (new-object 'EmailAddress 'Email (hash-ref e 'email) 'IsPrimary (and (on? (hash-ref e 'is_primary)) #t) 'IsActivated (and (on? (hash-ref e 'is_activated)) #t))) emails))
     (page rq 200 "admin/user/view")))
@@ -265,15 +266,21 @@
                 t)))
     (put! rq 'DefaultWebhooks (one 'default "admin.defaulthooks" "/admin/default-hooks") 'SystemWebhooks (one 'system "admin.systemhooks" "/admin/system-hooks"))
     (page rq 200 "admin/hooks")))
+(def (storage-shown area)                   ; never the keys
+  (let* ((k (kept-where area)) (b (kept-in-bucket k)))
+    (if (not b) (go-map 'Type "local" 'Path (kept-in-folder k))
+      (go-map 'Type "minio"
+              'MinioConfig (go-map 'Endpoint (bucket-setting-endpoint b) 'AccessKeyID "******" 'SecretAccessKey "******" 'Bucket (bucket-setting-bucket b) 'BucketLookup (bucket-setting-lookup b) 'Location (bucket-setting-region b)
+                             'BasePath (kept-in-base k) 'UseSSL (bucket-setting-tls? b) 'InsecureSkipVerify (bucket-setting-unchecked? b) 'ChecksumAlgorithm (if (bucket-setting-md5? b) "md5" "default") 'ServeDirect (kept-in-direct? k))))))
 (def (config-page rq)
   (titled! rq "admin.config_summary" 'PageIsAdminConfig 'PageIsAdminConfigSummary)
   (let* ((s (lambda (k (default "")) (setting k default))) (b (lambda (k default) (and (setting-on? k default) #t))) (n (lambda (k default) (or (string->number (setting k (number->string default))) default))) (service (lambda (k default) (b (string-append "service." k) default))) (domain (s "server.DOMAIN" "localhost")) (off (new-object 'Logger 'IsEnabled #f 'EventWriters (go-map))))
     (put! rq 'CustomConf (getenv "FORGERBIL_CONFIG" "/etc/gitea/app.ini") 'AppUrl (app-url) 'AppBuiltWith " built with Gerbil Scheme" 'Domain domain 'OfflineMode (b "server.OFFLINE_MODE" #t) 'GlobalTwoFactorRequirement (s "security.GLOBAL_TWO_FACTOR_REQUIREMENT" "none")
       'RunUser (s "RUN_USER" (getenv "USER" "")) 'RunMode "Prod" 'GitVersion (string-trim (or (git-text "/" "version") "")) 'AppDataPath (data-path) 'RepoRootPath (repositories) 'CustomRootPath "" 'LogRootPath "" 'ScriptType "sh" 'ReverseProxyAuthUser "" 'ReverseProxyAuthEmail ""
       'SSH (new-object 'SSH 'Disabled (b "server.DISABLE_SSH" #f) 'StartBuiltinServer (b "server.START_SSH_SERVER" #f) 'Domain (s "server.SSH_DOMAIN" domain) 'Port (n "server.SSH_PORT" 22) 'ListenPort (n "server.SSH_LISTEN_PORT" (n "server.SSH_PORT" 22)) 'RootPath (s "server.SSH_ROOT_PATH") 'KeyTestPath "" 'KeygenPath "ssh-keygen" 'MinimumKeySizeCheck (b "ssh.minimum_key_sizes" #f) 'MinimumKeySizes "")
-      'LFS (new-object 'LFS 'StartServer (lfs-on?) 'HTTPAuthExpiry (s "server.LFS_HTTP_AUTH_EXPIRY" "24h0m0s") 'Storage (new-object 'Storage 'ToShadowCopy (lambda _ (go-map 'Type "local" 'Path (lfs-folder))))) 'DbCfg (new-object 'DbCfg 'Type (let (t (string-downcase (s "database.DB_TYPE" "sqlite3"))) (if (string=? t "postgresql") "postgres" t)) 'Host (s "database.HOST") 'Name (s "database.NAME") 'User (s "database.USER") 'Schema (s "database.SCHEMA") 'SSLMode (s "database.SSL_MODE" "disable") 'Path (s "database.PATH" (string-append (data-path) "/forgejo.db")))
+      'LFS (new-object 'LFS 'StartServer (lfs-on?) 'HTTPAuthExpiry (s "server.LFS_HTTP_AUTH_EXPIRY" "24h0m0s") 'Storage (new-object 'Storage 'ToShadowCopy (lambda _ (storage-shown "lfs")))) 'DbCfg (new-object 'DbCfg 'Type (let (t (string-downcase (s "database.DB_TYPE" "sqlite3"))) (if (string=? t "postgresql") "postgres" t)) 'Host (s "database.HOST") 'Name (s "database.NAME") 'User (s "database.USER") 'Schema (s "database.SCHEMA") 'SSLMode (s "database.SSL_MODE" "disable") 'Path (s "database.PATH" (string-append (data-path) "/forgejo.db")))
       'Service (new-object 'Service 'RegisterEmailConfirm (service "REGISTER_EMAIL_CONFIRM" #f) 'DisableRegistration (service "DISABLE_REGISTRATION" #f) 'AllowOnlyInternalRegistration (service "ALLOW_ONLY_INTERNAL_REGISTRATION" #f) 'AllowOnlyExternalRegistration (service "ALLOW_ONLY_EXTERNAL_REGISTRATION" #f) 'ShowRegistrationButton (service "SHOW_REGISTRATION_BUTTON" (not (service "DISABLE_REGISTRATION" #f)))
-                 'EnableOpenIDSignUp #f 'EnableOpenIDSignIn #f 'RequireSignInView (service "REQUIRE_SIGNIN_VIEW" #f) 'EnableNotifyMail (service "ENABLE_NOTIFY_MAIL" #f) 'EnableCaptcha (service "ENABLE_CAPTCHA" #f) 'DefaultKeepEmailPrivate (service "DEFAULT_KEEP_EMAIL_PRIVATE" #f) 'DefaultAllowCreateOrganization (service "DEFAULT_ALLOW_CREATE_ORGANIZATION" #t) 'AllowDotsInUsernames (service "ALLOW_DOTS_IN_USERNAMES" #t)
+                 'EnableOpenIDSignUp (openid-sign-up?) 'EnableOpenIDSignIn (openid-on?) 'RequireSignInView (service "REQUIRE_SIGNIN_VIEW" #f) 'EnableNotifyMail (service "ENABLE_NOTIFY_MAIL" #f) 'EnableCaptcha (service "ENABLE_CAPTCHA" #f) 'DefaultKeepEmailPrivate (service "DEFAULT_KEEP_EMAIL_PRIVATE" #f) 'DefaultAllowCreateOrganization (service "DEFAULT_ALLOW_CREATE_ORGANIZATION" #t) 'AllowDotsInUsernames (service "ALLOW_DOTS_IN_USERNAMES" #t)
                  'EnableTimetracking (service "ENABLE_TIMETRACKING" #t) 'DefaultEnableTimetracking (service "DEFAULT_ENABLE_TIMETRACKING" #t) 'DefaultAllowOnlyContributorsToTrackTime (service "DEFAULT_ALLOW_ONLY_CONTRIBUTORS_TO_TRACK_TIME" #t) 'DefaultOrgVisibility (s "service.DEFAULT_ORG_VISIBILITY" "public") 'NoReplyAddress (s "service.NO_REPLY_ADDRESS" (string-append "noreply." domain))
                  'DefaultEnableDependencies (service "DEFAULT_ENABLE_DEPENDENCIES" #t) 'ActiveCodeLives (n "service.ACTIVE_CODE_LIVE_MINUTES" 180) 'ResetPwdCodeLives (n "service.RESET_PASSWD_CODE_LIVE_MINUTES" 180))
       'Webhook (new-object 'Webhook 'QueueLength (n "webhook.QUEUE_LENGTH" 1000) 'DeliverTimeout (n "webhook.DELIVER_TIMEOUT" 5) 'SkipTLSVerify (b "webhook.SKIP_TLS_VERIFY" #f)) 'Moderation (new-object 'Moderation 'Enabled (b "moderation.ENABLED" #f))
@@ -319,7 +326,7 @@
 (def (with-queue rq n body) (let ((l (queues)) (n (whole n))) (if (<= 1 n (length l)) (body (list-ref l (- n 1))) (not-found rq))))
 (def (queue-page rq q) (put! rq 'Title (tr-text "admin.monitor.queue" (car q)) 'PageIsAdminMonitor #t 'Queue (queue-object q)) (page rq 200 "admin/queue_manage"))
 
-;;; Threads. Gambit doesn't say what each does, but of some who they are
+;;; Programs that run, and threads. Gambit doesn't say what each of those does, but of some who they are
 
 (def (threads) (vector->list (thread-group->thread-vector (thread-thread-group (current-thread)))))
 (def (thread-words t) (let (n (thread-name t)) (if (symbol? n) (symbol->string n) "a thread")))
@@ -327,11 +334,12 @@
   (titled! rq "admin.monitor" 'PageIsAdminMonitorStacktrace)
   (let ((l (threads)) (show (query rq "show")))
     (put! rq 'GoroutineCount (length l) 'ShowGoroutineList show)
-    (unless (string=? show "")
+    (when (string=? show "process") (let (running (programs-shown)) (put! rq 'ProcessCount (programs-count) 'ProcessStacks running)))
+    (when (string=? show "stacktrace")
       (let (counted (make-hash-table-string))
         (for-each (lambda (t) (hash-update! counted (thread-words t) (cut + <> 1) 0)) l)
-        (put! rq 'ProcessCount (length l)
-          'ProcessStacks (map (lambda (name) (let (n (hash-ref counted name)) (new-object 'Process 'Type "none" 'Description (if (> n 1) (string-append name " * " (number->string n)) name) 'Stacks [] 'Children []))) (list-sort string<? (hash-keys counted))))))
+        (put! rq 'ProcessCount (programs-count)
+          'ProcessStacks (append (programs-shown) (map (lambda (name) (let (n (hash-ref counted name)) (new-object 'Process 'Type "none" 'Description (if (> n 1) (string-append name " * " (number->string n)) name) 'Stacks [] 'Children []))) (list-sort string<? (hash-keys counted)))))))
     (page rq 200 "admin/stacktrace")))
 (def (diagnosis)
   (let (s (call-with-output-string

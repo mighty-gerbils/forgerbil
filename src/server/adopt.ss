@@ -41,13 +41,15 @@
     (unless (folder? place) (fault! 'files name))
     ;; what lies there was no repository of this server: git isn't to run what its settings or hooks say
     (unless (equal? (string-trim (or (git-text place "rev-parse" "--is-bare-repository") "")) "true") (fault! 'template name))
+    ;; one that borrows its objects from another folder would show what is in there
+    (when (ormap (lambda (n) (in-the-way? (string-append place "/objects/info/" n))) '("alternates" "http-alternates")) (fault! 'files name))
     (with-folder-aside
      (lambda (aside)
        (let (back? #t)
          (unwind-protect
           (begin
             (rename-file place aside)
-            (for-each (lambda (n) (remove-folder! (string-append aside "/" n))) '("hooks" "config.worktree"))
+            (for-each (lambda (n) (remove-folder! (string-append aside "/" n))) '("hooks" "config.worktree" "info/grafts"))
             (call-with-output-file (string-append aside "/config") (cut display (string-append "[core]\n\trepositoryformatversion = " (if (sha256? aside) "1" "0") "\n\tfilemode = true\n\tbare = true\n" (if (sha256? aside) "[extensions]\n\tobjectformat = sha256\n" "")) <>))
             (let ((home (choose-home! aside)) (format (string-trim (or (git-text aside "rev-parse" "--show-object-format") "sha1"))))
               (unless home (git-text aside "symbolic-ref" "HEAD" (string-append "refs/heads/" (usual-branch))))

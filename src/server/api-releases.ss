@@ -97,7 +97,7 @@
           (let (a (if twice? (add-file! (call-user c) (call-repo c) r (checked (if (string=? name "") sent-name name) (car kept)) kept "")
                       (begin (unless (web-address? url) (stop 400 (string-append "Invalid external URL: '" url "'"))) (add-file! (call-user c) (call-repo c) r (if (string=? name "") (address-name url) name) #f url))))
             (set! done? twice?) (json 201 (file-json a))))
-        (when (and kept (not done?)) (delete-file (file-path (car kept))))))))
+        (when (and kept (not done?)) (drop-kept! (car kept)))))))
 (def (address-name url)                     ; what an address ends in, or its server
   (let* ((m (rx-find "^[^/]*//([^/?#]*)([^?#]*)" url)) (l (filter (lambda (s) (not (string=? s ""))) (string-split (caddr m) #\/)))) (if (null? l) (if (string=? (caddr m) "") (cadr m) "/") (uri-decode (last l)))))
 (define-repo-change! "PATCH" "releases/:/assets/:" code 4
@@ -113,9 +113,12 @@
 
 ;;; Archives
 
-(define-repo-api! "archive/*" code 1
-  (lambda (c name)
-    (when (empty? c) (missing)) (unless (archives?) (missing))
-    (let-values (((ref id kind) (archive-named (repo-path (call-repo c)) name)))
-      (unless kind (stop 400 (string-append "unknown format: " name))) (unless id (stop 404 (string-append "unrecognized repository reference: " ref)))
-      (archive-answer (call-rq c) (call-repo c) ref id kind (cdr (assoc (cadr kind) '(("zip" . "application/zip") ("tar.gz" . "application/gzip") ("bundle" . "application/octet-stream")))) (cadr kind) #f))))
+(define-repo-api! "archive/*" code 1 (lambda (c name) (archived c name)))
+;; the same with the kind first, as GitHub has it
+(for-each (lambda (k) (define-repo-api! (string-append (car k) "/*") code 1 (lambda (c ref) (archived c (string-append ref (cdr k))))))
+          '(("tarball" . ".tar.gz") ("zipball" . ".zip") ("bundle" . ".bundle")))
+(def (archived c name)
+  (when (empty? c) (missing)) (unless (archives?) (missing))
+  (let-values (((ref id kind) (archive-named (repo-path (call-repo c)) name)))
+    (unless kind (stop 400 (string-append "unknown format: " name))) (unless id (stop 404 (string-append "unrecognized repository reference: " ref)))
+    (archive-answer (call-rq c) (call-repo c) ref id kind (cdr (assoc (cadr kind) '(("zip" . "application/zip") ("tar.gz" . "application/gzip") ("bundle" . "application/octet-stream")))) (cadr kind) #f)))

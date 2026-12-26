@@ -1,10 +1,11 @@
 ;;; sanitize.ss: HTML someone else wrote, as Forgejo lets it onto a page (modules/markup/sanitizer.go and bluemonday's UGCPolicy).
 ;;; The text is parsed as a browser parses it. Only elements and attributes named here are written again, all text escaped:
 ;;; nothing of the original markup is ever copied.
-(import :std/text/markup/xml :std/text/markup/html "../text/patterns" :std/string/misc)
-(export set-through! set-schemes! set-more-rules! rules-besides sanitize sanitize-nodes sanitize-description parse-html plain-element? local-name escape-text)
+(import :std/text/markup/xml :std/text/markup/html "../text/patterns" "../text/bounded" :std/string/misc)
+(export set-through! as-written? set-schemes! set-more-rules! rules-besides sanitize sanitize-nodes sanitize-description parse-html plain-element? local-name escape-text)
 
-(def (parse-html text) (read-html-fragment text scripting?: #t))
+;; raises an error when it would become too large or take too long. checked?: #f for what only a program of ours has written
+(def (parse-html text (checked? #t)) (when checked? (check-html! text)) (apart (string-length text) (lambda () (read-html-fragment text scripting?: #t))))
 (def (sanitize text) (sanitize-nodes (parse-html text)))
 (def (sanitize-nodes nodes) (call-with-output-string (lambda (out) (for-each (cut write-node <> out) nodes))))
 
@@ -42,7 +43,8 @@
 ;; what app.ini allows besides ([markup.sanitizer.…]), for all, or for what one program makes: each is (element attribute . pattern or #f), or pictures: those that an address holds whole
 (def more-rules []) (def rules-besides (make-parameter [])) (def (set-more-rules! l) (set! more-rules l)) (def (all-more) (append (rules-besides) more-rules))
 (def (more? element attribute value) (ormap (lambda (r) (and (pair? r) (string=? (car r) element) (string=? (cadr r) attribute) (or (not (cddr r)) (rx-find (cddr r) value)) #t)) (all-more)))
-(def through identity) (def (set-through! f) (set! through f)) ; where a picture is loaded from instead (edges.ss: camo)
+(def by-way identity) (def (set-through! f) (set! by-way f)) ; where a picture is loaded from instead (edges.ss: camo)
+(def as-written? (make-parameter #f)) (def (through url) (if (as-written?) url (by-way url))) ; #t: for others than a browser that shows our page
 (def (matches-rule? element attribute value) (or (ormap (lambda (p) (rx-find p value)) (hash-ref rules (string-append element " " attribute) [])) (more? element attribute value)))
 
 ;; an address: any scheme but the three that run or carry something themselves; with [markdown] CUSTOM_URL_SCHEMES only those and the web's and mail's

@@ -1,14 +1,14 @@
 ;;; reply.ss: what somebody wrote in an answer to a mail, without what it quotes, how it was sent and other mails in it. After Forgejo's
 ;;; `reply` (code.forgejo.org/forgejo/reply 1.0.2, MIT, itself after Discourse's email_reply_trimmer), whose patterns these are. Each line
 ;;; gets a letter for what it is, and what goes is decided by the letters.
-(import (only-in "patterns" text-subst) :std/string/misc "../highlight/regex")
+(import (only-in "patterns" text-subst) "bounded" :std/string/misc "../highlight/regex")
 (export mail-reply)
 
 ;; the classes as Go's regexp2 reads them
 (def (p text (flags ""))
   (regex (foldl (lambda (r s) (text-subst s (car r) (cdr r))) text '(("[:blank:]" . " \\t") ("[:space:]" . "\\s") ("[:alpha:]" . "A-Za-z") ("[:word:]" . "0-9A-Za-z_"))) flags))
 (def (find-at r s (from 0))                 ; => the first match at or after from, as regex-match gives it
-  (let (n (string-length s)) (let loop ((i from)) (and (<= i n) (or (and (regex-may-start? r (and (< i n) (string-ref s i))) (regex-match r s i)) (loop (+ i 1)))))))
+  (let (n (string-length s)) (let loop ((i from)) (and (<= i n) (or (and (regex-may-start? r (and (< i n) (string-ref s i))) (begin (still-time!) (regex-match r s i))) (loop (+ i 1)))))))
 (def (matches? l s) (ormap (lambda (r) (and (find-at r s) #t)) l))
 (def (group m s k) (let (a (vector-ref m (* 2 k))) (if a (substring s a (vector-ref m (+ 1 (* 2 k)))) "")))
 (def (replace-all r s make)                 ; make: match => what stands there instead
@@ -72,7 +72,13 @@
 (def broken-headers (regex "h+[hte]+h+e")) (def three-headers (regex "t[eq]*h{3,}")) (def quotes-last (regex "[eq]+$"))
 ;; text: lines longer than a few thousand letters are taken as text, whatever they say; and of more than most-lines the first count
 (def most-lines 5000)
-(def (mail-reply text)
+;; the patterns look at every line of the whole: a mail of megabytes would keep them busy for days, so it is cut before
+(def most-letters 262144)
+(def (beginning s)
+  (let loop ((i 0) (lines 0)) (cond ((= i (string-length s)) s) ((or (= i most-letters) (= lines (* 2 most-lines))) (substring s 0 i)) (else (loop (+ i 1) (if (char=? (string-ref s i) #\newline) (+ lines 1) lines))))))
+(def (mail-reply whole)
+  (def text (beginning whole)) (with-catch (lambda (e) text) (lambda () (in-time (lambda () (reply-in text)))))) ; all of it when finding that would take too long
+(def (reply-in text)
   (if (string=? (string-trim text) "") text
     (let* ((all (string-split (clean text) #\newline)) (lines (list->vector (if (> (length all) most-lines) (take all most-lines) all))) (letters (list->string (map (lambda (l) (if (> (string-length l) 4000) #\t (letter-of l))) (vector->list lines)))))
       (def (first-lines! n) (let (n (max 0 (min n (string-length letters)))) (set! letters (substring letters 0 n)) (set! lines (subvector lines 0 n))))

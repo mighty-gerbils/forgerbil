@@ -11,7 +11,7 @@
 (def (reactions-of issue-id comment-id)
   (let* ((l (rows "SELECT reaction.*, user.name FROM reaction LEFT JOIN user ON user.id = reaction.user_id WHERE reaction.issue_id = ? AND reaction.comment_id = ? AND reaction.type IN ('+1', '-1', 'laugh', 'hooray', 'confused', 'heart', 'rocket', 'eyes') ORDER BY reaction.created_unix, reaction.id" issue-id comment-id))
          (groups (make-hash-table)) (most (or (string->number (setting "ui.REACTION_MAX_USER_NUM" "10")) 10))
-         (from (delay (string-append "(" (cond ((assv (value "SELECT repository.original_service_type FROM issue JOIN repository ON repository.id = issue.repo_id WHERE issue.id = ?" issue-id) '((1 . "git") (2 . "github") (3 . "gitea") (4 . "gitlab") (5 . "gogs") (6 . "onedev") (7 . "gitbucket") (8 . "codebase") (9 . "forgejo") (10 . "pagure"))) => cdr) (else "")) ")")))) ; of who has no account here
+         (from (delay (string-append "(" (cond ((assv (value "SELECT repository.original_service_type FROM issue JOIN repository ON repository.id = issue.repo_id WHERE issue.id = ?" issue-id) '((1 . "git") (2 . "github") (3 . "gitea") (4 . "gitlab") (5 . "gogs") (6 . "onedev") (7 . "gitbucket") (8 . "codebase") (9 . "forgejo") (10 . "pagure") (11 . "bitbucketdc"))) => cdr) (else "")) ")")))) ; of who has no account here
     (for-each (lambda (r) (hash-update! groups (string->symbol (hash-ref r 'type)) (cut cons r <>) [])) (reverse l))
     (let (out (make-hash-table))
       (hash-for-each
@@ -25,17 +25,19 @@
 
 ;;; Who someone is to this repository
 
-(def (role-of repo owner poster-id issue original?)
+;; who hides that they belong to an organisation is known to its members and to administrators only
+(def (knows-members? u owner) (and u (or (on? (hash-ref u 'is_admin)) (member-of? (hash-ref u 'id) (hash-ref owner 'id))) #t))
+(def (role-of repo owner poster-id issue original? knows?) ; knows?: what knows-members? says of who looks
   (def (role poster? name)
     (new-object 'RoleDescriptor 'IsPoster poster?
       'RoleInRepo (if name (new-object 'RoleInRepo 'LocaleString (lambda _ (tr-text (string-append "repo.issues.role." name))) 'LocaleHelper (lambda _ (tr-text (string-append "repo.issues.role." name "_helper")))) "")))
   (let (u (and (not original?) (> poster-id 0) (user-by-id poster-id)))
     (if (not u) (role #f #f)
-      (let* ((organization? (eqv? (hash-ref owner 'type) 1)) (id (hash-ref repo 'id)) (given (count-of (value "SELECT mode FROM access WHERE user_id = ? AND repo_id = ?" poster-id id))))
+      (let* ((organization? (and (eqv? (hash-ref owner 'type) 1) (or knows? (not (value "SELECT id FROM org_user WHERE org_id = ? AND uid = ? AND is_public = 0" (hash-ref owner 'id) poster-id))))) (person? (not (eqv? (hash-ref owner 'type) 1))) (id (hash-ref repo 'id)) (given (count-of (value "SELECT mode FROM access WHERE user_id = ? AND repo_id = ?" poster-id id))))
         (role (field issue 'IsPoster [poster-id])
               (cond
                ((eqv? poster-id (hash-ref owner 'id)) "owner")
-               ((and (not organization?) (>= given 3)) (if (>= given 4) "owner" "collaborator"))
+               ((and person? (>= given 3)) (if (>= given 4) "owner" "collaborator"))
                ((and organization? (at-least? (access-mode u owner repo) 4) (or (not (on? (hash-ref u 'is_admin))) (>= given 3))) "owner")
                ((and organization? (value "SELECT id FROM org_user WHERE org_id = ? AND uid = ?" (hash-ref owner 'id) poster-id)) "member")
                ((value "SELECT id FROM collaboration WHERE repo_id = ? AND user_id = ?" id poster-id) "collaborator")
@@ -87,11 +89,30 @@
       'DependentIssue (if dependent (brief-issue dependent) (void)) 'CommitSHA (text (of 'commit_sha)) 'Line (count-of (of 'line)) 'TreePath (text (of 'tree_path)) 'Patch (text (of 'patch)) 'Invalidated (on? (of 'invalidated)) 'ReviewID (n 'review_id) 'Review (void) 'TimeID (n 'time_id) 'Time (let (t (and time? (> (n 'time_id) 0) (row "SELECT id, deleted FROM tracked_time WHERE id = ?" (n 'time_id)))) (if t (new-object 'TrackedTime 'ID (hash-ref t 'id) 'Deleted (on? (hash-ref t 'deleted))) (void)))
       'CommitsNum 0 'Commits [] 'IsForcePush #f 'OldCommit "" 'NewCommit "" 'ResolveDoerID (n 'resolve_doer_id) 'ResolveDoer (if (> (n 'resolve_doer_id) 0) (user-or-ghost (n 'resolve_doer_id)) (void)) 'IsResolved (not (zero? (n 'resolve_doer_id))))))
 
+;; where a commit is that names an issue. Forgejo's rows, and ours from before, don't say it but in the link they show: then that has
+;; to be a repository that was there already. => its row or #f
+(def (commit-home c repo)
+  (let ((id (count-of (hash-ref c 'ref_repo_id))) (m (rx-find "^<a href=\"/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/commit/[0-9a-f]+\">" (text (hash-ref c 'content)))))
+    (cond ((> id 0) (if (eqv? id (hash-ref repo 'id)) repo (repo-by-id id))) ((not m) #f)
+          ((string=? (string-append "/" (cadr m) "/" (caddr m)) (repo-link repo)) repo)
+          (else (let (r (repo-moved (cadr m) (caddr m))) (and r (<= (count-of (hash-ref r 'created_unix)) (count-of (hash-ref c 'created_unix))) r))))))
+;; which lines of an issue's history that come from another repository may be told: reads?: (row unit) => may who looks read that
+;; part of it. Each repository is asked for once. => (lambda (comment's row) …)
+(def (telling repo reads?)
+  (let* ((known (make-hash-table)) (here (hash-ref repo 'id)) (may? (lambda (r unit) (and r (or (eqv? (hash-ref r 'id) here) (reads? r unit)))))
+         (once (lambda (key r unit) (eq? 'yes (kept! known key (lambda () (if (may? (r) unit) 'yes 'no)))))))
+    (lambda (c)
+      (let ((from (count-of (hash-ref c 'ref_repo_id))) (unit (if (on? (hash-ref c 'ref_is_pull)) 3 2)))
+        (case (hash-ref c 'type)
+          ((3 5 6) (or (memv from [0 here]) (once [from unit] (lambda () (repo-by-id from)) unit)))
+          ((4) (or (eqv? from here) (once (if (> from 0) [from 1] (text (hash-ref c 'content))) (lambda () (commit-home c repo)) 1)))
+          (else #t))))))
 ;; the rows someone may see: a pending review is its writer's alone, a reference from a repository they can't read is left out
 (def (visible-comments issue-id repo doer)
+  (def told? (telling repo (lambda (r unit) (let (owner (user-by-id (hash-ref r 'owner_id))) (and owner (can? (access-mode doer owner r) r unit 1))))))
   (filter
    (lambda (c)
-     (and (or (not (memv (hash-ref c 'type) '(3 4 5 6))) (memv (count-of (hash-ref c 'ref_repo_id)) [0 (hash-ref repo 'id)]) (let (r (repo-by-id (hash-ref c 'ref_repo_id))) (and r (may-read? doer r (on? (hash-ref c 'ref_is_pull))))))
+     (and (told? c)
           (or (not (memv (hash-ref c 'type) '(19 20))) (let* ((i (issue-by-id (hash-ref c 'dependent_issue_id))) (r (and i (repo-by-id (hash-ref i 'repo_id))))) (or (not i) (and r (may-read? doer r (on? (hash-ref i 'is_pull)))))))))
    (rows "SELECT * FROM comment WHERE issue_id = ? AND type <> 21 AND (coalesce(review_id, 0) = 0 OR review_id NOT IN (SELECT id FROM review WHERE type = 0)) ORDER BY created_unix, id" issue-id)))
 
@@ -163,7 +184,7 @@
 (def (view-page rq repo o mode directory refs i)
   (let* ((u (rq-user rq)) (me (and u (hash-ref u 'id))) (issue (issue-object i repo o)) (id (hash-ref i 'id)) (pull? (on? (hash-ref i 'is_pull))) (owner (user-by-id (hash-ref repo 'owner_id))) (link (repo-link repo)) (names (reference-names repo u directory)) (title (text (hash-ref i 'name)))
          (write? (can? mode repo (if pull? 3 2) 2)) (config (unit-config repo 2)) (tracking? (and (setting-on? "service.ENABLE_TIMETRACKING" #t) (memv 2 (repo-units repo)) (config-on? config 'EnableTimetracker #t))) (dependencies? (and (setting-on? "service.ENABLE_ISSUE_DEPENDENCIES" #t) (config-on? config 'EnableDependencies #t)))
-         (roles (make-hash-table)) (role (lambda (poster original?) (if original? (role-of repo owner 0 issue #t) (or (hash-get roles poster) (let (r (role-of repo owner poster issue #f)) (hash-put! roles poster r) r))))))
+         (roles (make-hash-table)) (knows? (knows-members? u owner)) (role (lambda (poster original?) (if original? (role-of repo owner 0 issue #t knows?) (or (hash-get roles poster) (let (r (role-of repo owner poster issue #f knows?)) (hash-put! roles poster r) r))))))
     (put! rq (if pull? 'PageIsPullList 'PageIsIssueList) #t 'IsIssuePoster (and u (eqv? me (hash-ref i 'poster_id))) 'HasIssuesOrPullsWritePermission write? 'Issue issue)
     (let* ((all (map (cut comment-object <> issue rq repo owner names) (visible-comments id repo u))) (mine (map (cut field <> 'ID []) (field issue 'Labels []))) (closing (find (lambda (c) (memv (field c 'Type []) '(2 28))) (reverse all))))
       (for-each (lambda (c) (when (memv (field c 'Type []) '(0)) (set-field! c 'ShowRole (role (field c 'PosterID []) (field c 'HasOriginalAuthor []))))) all)

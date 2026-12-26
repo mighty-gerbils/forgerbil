@@ -4,7 +4,7 @@
 ;;; routers/private/serv.go). The script then runs the one git command it is told, and says when a push is over.
 (import (only-in "lfs" lfs-on? lfs-token) :std/error :std/io :std/os/process :std/string/misc "../text/patterns" :std/encoding/hex :std/encoding/base64 (only-in :std/crypto/random random-bytes) (only-in :std/crypto/digest sha256)
         "../template/value" "settings" "helpers" "db" "git" (only-in "git-hooks" own-hooks?) "model" "web" "repo" "protection" "pushes" (only-in "password" same?) (only-in "repositories" push-maker))
-(export start-ssh! ssh-call)
+(export start-ssh! stop-ssh! ssh-call)
 
 (def folder "/tmp/forgerbil-ssh")
 (def script (getenv "FORGERBIL_SSH" "/usr/local/bin/forgerbil-ssh"))
@@ -102,7 +102,7 @@
   (let (p (push-ended! (car (first-lines rest 2)))) (if p (finish! p) "")))
 (def (finish! p)
   (let ((u (push-user p)) (repo (and (not (wiki? (push-repo p))) (repo-by-id (hash-ref (push-repo p) 'id)))) (before (push-before p))) ; as it is now: it may have another name or owner, or be gone
-    (if (not (and repo (push-moved? p))) ""
+    (if (not (and repo (push-moved? p repo))) ""
       (begin
         (after-push repo u) ((follower) u repo before)
         (if (setting-on? "git.PULL_REQUEST_PUSH_MESSAGE" #t) (invitations repo (ref-changes before (all-refs (repo-path repo)))) "")))))
@@ -174,11 +174,15 @@
                 (write-private! (string-append folder "/config") (settings-text user port keys))
                 (spawn keep-running!) (spawn (lambda () (let loop () (thread-sleep! 3600) (sweep!) (loop))))
                 (log-line "forgerbil: git over SSH at port " port " as " user)))))))))) 
+(def sshd #f) (def ended? #f)
+;; sessions that are open go on; nobody listens any more, so that another server can. For who starts itself again
+(def (stop-ssh!) (set! ended? #t) (when sshd (using (p sshd : Process) (p.close))))
 (def (keep-running!)
   (let loop ()
-    (with-catch (lambda (e) (log-line "error: sshd: " (call-with-output-string (cut display-exception e <>))))
+    (with-catch (lambda (e) (unless ended? (log-line "error: sshd: " (call-with-output-string (cut display-exception e <>))))) ; it was closed by stop-ssh!, while it was read
       (lambda ()
         (using (p (start-process! daemon [daemon "-D" "-e" "-f" (string-append folder "/config")] gxexec: starter? helper: starter) : Process)
+          (set! sshd p)
           (unwind-protect
            (let (keep "")
              (drain (p.stderr) (lambda (b n)
@@ -188,5 +192,4 @@
                                            (else (set! keep (if (> (string-length s) 10000) "" s))))))))
              (p.wait))
            (p.close)))))
-    (log-line "ssh: sshd ended; it is started again in ten seconds")
-    (thread-sleep! 10) (loop)))
+    (unless ended? (log-line "ssh: sshd ended; it is started again in ten seconds") (thread-sleep! 10) (loop))))

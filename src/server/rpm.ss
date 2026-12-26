@@ -9,19 +9,23 @@
 (def magic (u8vector #x8e #xad #xe8 1))
 (def (size-of-type type) (case type ((0) 0) ((1 2 7) 1) ((3) 2) ((4) 4) ((5) 8) (else #f))) ; #f: texts, each with a zero at its end
 (def (text-type? n) (and (memv n '(6 8 9)) #t))
+;; what one tag may have of texts or numbers: a kernel's sources have a tenth of it. Bytes in one piece are only limited by the header
+(def most-of-a-tag 500000)
 
 (def (read-header p at size padded?)        ; => (values entries where it ends)
   (when (> (+ at 16) size) (bad-archive "an RPM's header is cut off"))
   (let* ((h (piece p at 16)) (n (big h 8 4)) (length* (big h 12 4)) (length* (if padded? (* 8 (quotient (+ length* 7) 8)) length*)) (from (+ at 16 (* 16 n))) (entries (make-hash-table-eqv)))
     (unless (equal? (subu8vector h 0 4) magic) (bad-archive "bad magic for header"))
-    (when (or (> n 65536) (> length* 67108864) (> (+ from length*) size)) (bad-archive "an RPM's header is cut off"))
-    (let ((table (piece p (+ at 16) (* 16 n))) (data (piece p from length*)))
+    (when (or (> n 65536) (> length* 33554432) (> (+ from length*) size)) (bad-archive "an RPM's header is cut off"))
+    (let ((table (piece p (+ at 16) (* 16 n))) (data (piece p from length*)) (taken 0)) ; many tags may name the same bytes, and each gets them for itself
       (let loop ((i 0))
         (when (< i n)
           (let* ((at (* 16 i)) (tag (big table at 4)) (type (big table (+ at 4) 4)) (offset (big table (+ at 8) 4)) (count (big table (+ at 12) 4)) (each (size-of-type type))
                  (end (cond ((or (> offset length*) (> count length*)) (bad-archive "a tag of an RPM is cut off")) (each (+ offset (* each count)))
                             (else (let next ((k count) (at offset)) (if (zero? k) at (let find ((i at)) (cond ((>= i length*) (bad-archive "a tag of an RPM is cut off")) ((zero? (u8vector-ref data i)) (next (- k 1) (+ i 1))) (else (find (+ i 1)))))))))))
             (when (> end length*) (bad-archive "a tag of an RPM is cut off"))
+            (when (and (> count most-of-a-tag) (not (= type 7))) (bad-archive "an RPM's header says too much of one thing"))
+            (set! taken (+ taken (- end offset))) (when (> taken (+ 65536 (* 2 length*))) (bad-archive "the tags of an RPM lie over each other"))
             (hash-put! entries tag (make-entry type count (subu8vector data offset end))) (loop (+ i 1))))))
     (values entries (+ from length*))))
 (def (texts-of header tag)                  ; [] when there is none

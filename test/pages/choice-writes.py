@@ -15,6 +15,7 @@ left = sh("for n in drew/left drew/bare drew/other robin/lost guild/theirs; do c
 there = sh("ls -d drew/left.git drew/bare.git drew/other.git robin/lost.git guild/theirs.git nobody/x.git 2>/dev/null; for n in drew/left drew/other robin/lost guild/theirs; do echo $n; git -c safe.directory='*' -C $n.git for-each-ref 2>/dev/null; cat $n.git/HEAD; done; true", "what is there")
 adopt = lambda who, name, action="adopt", **k: sent(who, U, {"id": name, "action": action, "q": "", "page": "1", **k}); own = lambda who, name, action="adopt": sent(who, MINE + "/unadopted", {"id": name, "action": action})
 seen = [get(None, "/drew/sample"), get(None, "/drew/diffs/commits/branch/main"), get(D, "/robin"), get(None, "/explore/users"), get(None, "/guild"), api(None, "GET", "/users/robin"), api(None, "GET", "/orgs/guild"), get(R, "/user/settings"), get(D, A + "/users/2/edit"), get(None, "/robin.png"), get(None, "/user/avatar/robin/40"), get(None, "/user/avatar/drew/0")]
+kept = w.rows; w.rows = lambda folder, table: (m.was if table == "access" else kept)(folder, table)   # settings-writes.py leaves out a row there that only its own steps make differ
 KEYS = ("picture.disable_gravatar", "picture.enable_federated_avatar", "repository.open-with.editor-apps")
 STEPS = [
   get(D, C + "/settings"), get(R, C + "/settings"), get(N, C + "/settings"), *seen,

@@ -143,8 +143,13 @@
             (when (and found u) (know! key)) found))))))
 (def (by-mail! s name password)
   (let (short (string-downcase (car (string-split name #\@)))) (outside-user! s name short "" name password: password)))
+;; the account of that name here, if it came from this source: anybody else's isn't theirs
+(def (their-account s name)
+  (let (u (user-by-name name))
+    (when (and u (not (and (eqv? (hash-ref u 'login_type) (hash-ref s 'type)) (eqv? (hash-ref u 'login_source) (id-of s))))) (raise (make-refusal (string-append "the name " name " belongs to an account here that isn't from this source"))))
+    u))
 (def (came! s cfg u name p)                 ; somebody has just signed in there
-  (let* ((their-name (if (string=? (person-name p) "") name (person-name p))) (u (or u (user-by-name their-name))) (fresh? (not u)) (email (if (string=? (person-email p) "") (string-append their-name "@localhost.local") (person-email p)))
+  (let* ((their-name (if (string=? (person-name p) "") name (person-name p))) (u (or u (their-account s their-name))) (fresh? (not u)) (email (if (string=? (person-email p) "") (string-append their-name "@localhost.local") (person-email p)))
          (u (or u (outside-user! s name their-name (if (string=? (person-full-name p) "") their-name (person-full-name p)) email admin?: (eq? (person-admin? p) #t) restricted?: (eq? (person-restricted? p) #t)))))
     (when (and (not fresh?) (not (on? (hash-ref u 'prohibit_login)))) (as-they-say! s u p))
     (when (set? (hash-ref cfg "AttributeSSHPublicKey")) (sync-keys! s u (person-keys p)))

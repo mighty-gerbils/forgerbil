@@ -2,7 +2,7 @@
 """lfs-away-refusals.py [modules | image]: files in LFS brought from servers that lie: another file under the name, longer or shorter, addresses inside,
 redirects, files nobody asked for; and that nobody gets a file of a hidden repository by naming it. Alone: it starts the port (3018)."""
 import hashlib, http.server, json, os, socketserver, sys, time
-PORT = 18104; EVIL = b"another file of the same length"; GOOD = b"a file that is really like that"; HID = b"what the hidden repository keeps"; sha = lambda b: hashlib.sha256(b).hexdigest(); FILES = {sha(b): b for b in (GOOD, HID)}
+PORT = 18104; EVIL = b"another file of the same length"; GOOD = b"a file that is really like that"; HID = b"what the hidden repository keeps"; SLOW = b"one that nobody here has as yet"; sha = lambda b: hashlib.sha256(b).hexdigest(); FILES = {sha(b): b for b in (GOOD, HID, SLOW)}
 class H(http.server.BaseHTTPRequestHandler):
     seen = []
     def log_message(self, *a): pass
@@ -18,7 +18,7 @@ class H(http.server.BaseHTTPRequestHandler):
         if kind == "moved": return self.answer(307, Location="http://127.0.0.2:18104/good/objects/batch")
         objects = json.loads(b)["objects"]; out = []
         for o in objects:
-            link = {"wrong": "/evil", "long": "/endless", "short": "/short", "gone": "/none", "good": "/file/" + o["oid"], "led": "/led", "stranger": "/file/" + o["oid"], "header": "/file/" + o["oid"]}.get(kind)
+            link = {"wrong": "/evil", "long": "/endless", "short": "/short", "gone": "/none", "good": "/file/" + o["oid"], "led": "/led", "stranger": "/file/" + o["oid"], "header": "/file/" + o["oid"], "drip": "/drip"}.get(kind)
             href = {"inside": "http://127.0.0.2:18104/file/" + o["oid"], "ten": "http://10.0.0.1/x", "file": "file:///etc/passwd", "script": "javascript:x"}.get(kind) or (at + link if link else None)
             out.append({"oid": o["oid"], "size": o["size"], **({"error": {"code": 404, "message": "not\nhere <b>"}} if kind == "error" else {"actions": {"download": {"href": href, "header": {"X-A": "1\r\nX-Evil: 1", "Host": "evil.test", "X Y": "1", "X-Good": "yes"}}}} if href else {})})
         if kind == "stranger": out = [{"oid": sha(EVIL), "size": len(EVIL), "actions": {"download": {"href": at + "/evil"}}}, {"oid": "../../../x", "size": 1, "actions": {"download": {"href": at + "/evil"}}}, "x", None, {"oid": 5}]
@@ -29,6 +29,12 @@ class H(http.server.BaseHTTPRequestHandler):
         if p == "/evil": return self.answer(200, EVIL)
         if p == "/short": return self.answer(200, GOOD[:5])
         if p == "/led": return self.answer(302, Location="http://127.0.0.2:18104/file/" + sha(GOOD))
+        if p == "/drip":                     # a byte a second
+            self.send_response(200); self.send_header("Content-Length", str(len(SLOW))); self.end_headers()
+            try:
+                for i in range(len(SLOW) - 1): self.wfile.write(SLOW[i:i + 1]); self.wfile.flush(); time.sleep(1 if i else 0)
+                time.sleep(600)
+            except OSError: H.seen.append("drip cut"); return
         if p == "/endless":
             self.send_response(200); self.end_headers()
             try:
@@ -62,6 +68,12 @@ is_("robin can't load it", False, HID.decode() in page("robin", "/robin/b-wrong/
 bring("header"); is_("a good one comes", sorted([sha(HID), sha(GOOD)]), have("b-header")); heads = [x for x in seen() if x.startswith("GET /file")]; is_("no header by a trick", False, any("X-Evil" in x or "evil.test" in x or "X Y" in x for x in heads)); is_("a good header goes along", True, all("X-Good" in x for x in heads) and heads != [])
 is_("the hidden one was sent whole, though it is here", True, any(sha(HID) in x for x in heads)); n = len(seen())
 r = api("all", "POST", "repos/migrate", {"clone_addr": IN + "/drew/sample.git", "repo_name": "own", "lfs": True, "lfs_endpoint": AT + "text"}); is_("who may read them needs nobody", (201, sorted([sha(HID), sha(GOOD)])), (r, have("own"))); is_("and nobody was asked", n + 1, len(seen()))
+# one that drips keeps its own waiting, not everybody's. A file of its own: robin and kim would get the others from here
+is_("a pointer to a third", 201, api("all", "POST", "repos/drew/sample/contents/slow.bin", {"content": b64(pointer(SLOW)), "message": "m"}))
+for i in range(4): page("robin", "/repo/migrate", {"service": "1", "uid": "2", "clone_addr": IN + "/drew/sample.git", "repo_name": f"drip{i}", "lfs": "on", "lfs_endpoint": AT + "drip"})
+time.sleep(3); t0 = time.time(); page("kim", "/repo/migrate", {"service": "1", "uid": "7", "clone_addr": IN + "/drew/sample.git", "repo_name": "quick", "lfs": "on", "lfs_endpoint": AT + "good"})
+while time.time() - t0 < 60 and db("SELECT status FROM task WHERE doer_id = 7 ORDER BY id DESC LIMIT 1") not in ("3", "4"): time.sleep(.5)
+is_("kim's comes meanwhile", ("4", "1"), (db("SELECT status FROM task WHERE doer_id = 7 ORDER BY id DESC LIMIT 1"), db("SELECT count(*) FROM task WHERE doer_id = 2 AND status = 1"))); is_("with its file", True, sha(SLOW) in have("quick")); is_("the others of robin's wait", ["1", "0", "0", "0"], db("SELECT status FROM task WHERE doer_id = 2 ORDER BY id DESC LIMIT 4").split()[::-1]); [page("robin", f"/robin/drip{i}/settings/migrate/cancel", {}) for i in range(4)]; time.sleep(5)
 is_("nothing left half done", [], [x for x in sh("find . -type f", "data/lfs").split() if len(os.path.basename(x)) < 58]); p.terminate()
 start(INI + "ALLOW_LOCALNETWORKS = true\n[server]\nLFS_START_SERVER = false\n"); r = api("all", "POST", "repos/migrate", {"clone_addr": IN + "/drew/sample.git", "repo_name": "off", "lfs": True}); is_("switched off, none come", (True, []), (r in (201, 422), have("off")))
 done()

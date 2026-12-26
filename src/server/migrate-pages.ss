@@ -7,7 +7,7 @@
 (export migrate-page task-status migrate-form mirror-form put-mirrors!)
 
 (def (refused words (status 403)) (plain status (string-append words "\n")))
-(def services (cons '(1 . "Git") kinds*))    ; OneDev, Codebase, Pagure and Bitbucket aren't there
+(def services (cons '(1 . "Git") kinds*))
 (def items '("wiki" "issues" "pull_requests" "labels" "milestones" "releases"))
 (def (service-object s) (new-object 'GitServiceType 'Name (string-downcase (cdr s)) 'Title (cdr s) 'String (number->string (car s)) 'TokenAuth (lambda _ (takes-token? (car s)))))
 (def (say-address! rq kind host . marks)
@@ -97,8 +97,8 @@
             (lambda ()
               (let* ((old (mirror-remote (mirror-of repo) (repo-path repo))) (name (string-trim (of "mirror_username"))) (password (of "mirror_password")) ; an empty password: the one there is, for the same name
                      (password (if (and old (string=? password "") (equal? name (or (remote-user old) ""))) (or (remote-password old) "") password)) (new (typed-remote (of "mirror_address") name password)))
-                ;; the password there is goes only to the host it was given for
-                (if (and old (string=? (of "mirror_password") "") (not (string=? password "")) (not (equal? (remote-host old) (remote-host new))))
+                ;; the password there is goes only to the server it was given for
+                (if (and old (string=? (of "mirror_password") "") (not (string=? password "")) (not (andmap (lambda (of) (equal? (of old) (of new))) [remote-scheme remote-host remote-port])))
                   (begin (wrong! rq "The password was given for another host. Type it again." 'Err_MirrorAddress 'Err_Auth) (again))
                   (let* ((endpoint (and (yes? (of "mirror_lfs")) (lfs-on?) (string-trim (of "mirror_lfs_endpoint")))) (fault (and endpoint (try-address (lambda () (check-endpoint! endpoint u) #f) list))))
                     (if fault (begin (say-endpoint! rq fault) (again)) (begin (set-mirror! repo new u interval (yes? (of "enable_prune")) endpoint) (saved)))))))

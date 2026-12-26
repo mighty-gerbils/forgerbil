@@ -3,7 +3,7 @@
 ;;; (routers/web/repo/setting, routers/web/repo/repo.go, topic.go, view.go). Who may is decided here, what happens is in repo-changes.ss.
 ;;; Not here yet, so left out of the pages or said so: Actions, pictures, federation.
 (import "../text/lists" (only-in "action-settings" settings-of-actions make-actions-place) (only-in "lfs" lfs-on?) (only-in "lfs-pages" lfs-page lfs-form) (only-in "mirrors" convert-mirror!) :std/net/http/server :std/string/misc "../text/patterns"
-        "git-hooks" "pictures" (only-in "own-key" own-key) "../template/value" "settings" "locale" "helpers" "db" "events" "model" "web" "page" "repo" (only-in "issues" set-field!) (only-in "issue-write" id-of blocked?) (only-in "issue-view" unit-config config-on?)
+        "git-hooks" (only-in "code-index" index-on? indexed-commit index-anew!) "pictures" (only-in "own-key" own-key) "../template/value" "settings" "locale" "helpers" "db" "events" "model" "web" "page" "repo" (only-in "issues" set-field!) (only-in "issue-write" id-of blocked?) (only-in "issue-view" unit-config config-on?)
         (only-in "pulls" text-of-config styles) "issue-forms" (only-in "settings-pages" told sent-on wrong! try-to) (only-in "accounts" words site? site-schemes key-line-of) "orgs" "repositories" "repo-changes" (only-in "code-write" rename-branch!)
         "protection-pages" "hook-pages" "migrate-pages" (only-in "create-pages" say-why! limit-words) (only-in "org-pages" org-object team-object units-shown) (only-in "api" make-call) (only-in "api-objects" user-for))
 (export candidates outside-url? tracker-format? unit-changes)
@@ -49,7 +49,8 @@
     (set-field! (field o 'Owner []) 'CanCreateRepo (room-for-repo? owner))
     (put! rq 'Title (tr-text "repo.settings.options") 'PageIsSettingsOptions #t 'ForcePrivate (always-private?) 'IsAdmin (admin? u)
       'MaxAvatarFileSize (number "picture.AVATAR_MAX_FILE_SIZE" "1048576") 'MaxAvatarWidth (number "picture.AVATAR_MAX_WIDTH" "4096") 'MaxAvatarHeight (number "picture.AVATAR_MAX_HEIGHT" "4096")
-      'SigningKeyAvailable (and (own-key) #t) 'SigningSettings (new-object 'Signing 'SigningKey (setting "repository.signing.SIGNING_KEY" "default") 'SigningName (setting "repository.signing.SIGNING_NAME" "") 'SigningEmail (setting "repository.signing.SIGNING_EMAIL" "")) 'CodeIndexerEnabled #f 'DefaultWikiBranchName (usual-branch) 'ValidSiteURLSchemes (site-schemes) 'ValidSiteURLPattern (string-append "(" (joined (site-schemes) "|") ")://.+"))
+      'SigningKeyAvailable (and (own-key) #t) 'SigningSettings (new-object 'Signing 'SigningKey (setting "repository.signing.SIGNING_KEY" "default") 'SigningName (setting "repository.signing.SIGNING_NAME" "") 'SigningEmail (setting "repository.signing.SIGNING_EMAIL" "")) 'CodeIndexerEnabled (index-on?) 'DefaultWikiBranchName (usual-branch) 'ValidSiteURLSchemes (site-schemes) 'ValidSiteURLPattern (string-append "(" (joined (site-schemes) "|") ")://.+"))
+    (when (and (admin? u) (index-on?)) (let (commit (indexed-commit (id-of repo))) (when commit (put! rq 'CodeIndexerStatus (new-object 'RepoIndexerStatus 'CommitSha commit)))))
     (when (admin? u) (put! rq 'StatsIndexerStatus (new-object 'RepoIndexerStatus 'CommitSha (if indexed (text (hash-ref indexed 'commit_sha)) ""))))
     (page rq 200 "repo/settings/options")))
 
@@ -167,8 +168,8 @@
         (else (or-why (lambda () (let (new (change-repo! u repo [(cons 'name name) (cons 'description (of "description")) (cons 'website site) (cons 'template (yes? (of "template"))) (cons 'private (yes? (of "private")))])) (done (settings-link new) saved))))))))
     ("signing" (set-trust! repo (trust-number (of "trust_model"))) (done here saved))
     ("admin" (if (admin? u) (begin (set-health-check! repo (yes? (of "enable_health_check"))) (done here saved)) (forbidden)))
-    ("admin_index"                          ; languages are counted when a page wants them, and issues are searched as they are: nothing to be done
-     (cond ((or (not (admin? u)) (string=? (of "request_reindex_type") "code")) (forbidden)) ((member (of "request_reindex_type") '("stats" "issues")) (done here "repo.settings.reindex_requested")) (else (not-found rq))))
+    ("admin_index"                          ; languages are counted when a page wants them, and issues are searched as they are: nothing to be done; the index of code is made anew
+     (cond ((or (not (admin? u)) (and (string=? (of "request_reindex_type") "code") (not (index-on?)))) (forbidden)) ((string=? (of "request_reindex_type") "code") (index-anew! (id-of repo)) (done here "repo.settings.reindex_requested")) ((member (of "request_reindex_type") '("stats" "issues")) (done here "repo.settings.reindex_requested")) (else (not-found rq))))
     ("convert_fork"
      (sure (lambda ()
              (let (owner (user-by-id (hash-ref repo 'owner_id)))

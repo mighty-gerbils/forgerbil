@@ -67,12 +67,11 @@
       (let* ((name (car pair)) (password (cdr pair)) (secret (if (member password '("" "x-oauth-basic")) name password)) (t (token-row secret)))
         (cond
          ((and (not t) (or (by-task rq secret) (by-grant rq secret) (integration-callers rq secret))) => identity)
-         (t (or (by-token rq t) 'wrong)) ((not (setting-on? "service.ENABLE_BASIC_AUTHENTICATION" #t)) 'wrong) ((too-many-tries? name) 'tries)
-         (else (let (u (checked-user name password)) (cond ((not u) (wrong-try! name) 'wrong) ((second-factor-fault rq u) => identity) (else (make-call rq u #f 'all 'password #f #f 0 []))))))))))
+         (t (or (by-token rq t) 'wrong)) ((not (setting-on? "service.ENABLE_BASIC_AUTHENTICATION" #t)) 'wrong) 
+         (else (let (u (tried name (lambda () (checked-user name password)))) (cond ((not u) 'wrong) ((eq? u 'many) 'tries) ((second-factor-fault rq u) => identity) (else (make-call rq u #f 'all 'password #f #f 0 []))))))))))
 ;; a password isn't enough for who has a second factor: a one-time code has to come with it (X-Forgejo-OTP), and who has security keys needs a token
 (def (second-factor-fault rq u)             ; => #f, or why not
-  (cond ((not-asked-here? u) #f) ((has-security-key? u) 'factor) ((not (has-codes? u)) #f) ((too-many-tries? (code-tries u)) 'tries)
-        (else (let (said (or (header rq "X-Forgejo-OTP") (header rq "X-Gitea-OTP") "")) (cond ((string=? said "") 'factor) ((code-right? u said) #f) (else (wrong-try! (code-tries u)) 'factor))))))
+  (cond ((not-asked-here? u) #f) ((has-security-key? u) 'factor) ((not (has-codes? u)) #f)         (else (let (said (or (header rq "X-Forgejo-OTP") (header rq "X-Gitea-OTP") "")) (cond ((string=? said "") 'factor) (else (case (tried (code-tries u) (lambda () (code-right? u said))) ((many) 'tries) ((#f) 'factor) (else #f))))))))
 ;; who git over HTTP is for: the same names, passwords and tokens, but only as "Basic". => a call, or #f: nobody, or not right
 (def (git-caller rq)
   (let (h (string-trim (or (header rq "Authorization") "")))

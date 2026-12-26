@@ -299,7 +299,7 @@
      ((and pull? (null? (cdr rest)) (rx-find "^([1-9][0-9]{0,14})[.](diff|patch)$" (car rest)))
       => (lambda (m) (let (i (issue-row repo (string->number (cadr m)))) (if (and i (on? (hash-ref i 'is_pull))) ((pull-download) rq directory i (caddr m)) (not-found rq)))))
      ((and (null? (cdr rest)) (rx-find "^([1-9][0-9]{0,14})[.](rss|atom)$" (car rest)))
-      => (lambda (m) (let (i (issue-row repo (string->number (cadr m)))) (if (and i (eq? pull? (on? (hash-ref i 'is_pull)))) ((issue-feeds) rq repo i (string=? (caddr m) "atom")) (not-found rq)))))
+      => (lambda (m) (let (i (issue-row repo (string->number (cadr m)))) (if (and i (can? mode repo (if (on? (hash-ref i 'is_pull)) 3 2) 1)) ((issue-feeds) rq repo i (string=? (caddr m) "atom")) (not-found rq)))))
      ((hash-get issue-pages (car rest)) => (lambda (handler) (handler rq repo o mode directory refs pull? (cdr rest))))
      ((and (rx-find "^[1-9][0-9]{0,14}$" (car rest)) (hash-get issue-pages ""))
       => (lambda (handler)

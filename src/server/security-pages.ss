@@ -1,8 +1,8 @@
 ;;; security-pages.ss: /user/settings/security: one-time codes and security keys of who is signed in (routers/web/user/setting/security).
-;;; Not here: OpenID 2, so left out of the page. Accounts of other services are linked by provider-pages.ss.
+;;; and their OpenID 2 addresses (openid.go there; what is checked is in openid.ss). Accounts of other services are linked by provider-pages.ss.
 ;;; Unlike Forgejo, a wrong code when enrolling anew leaves what was there as it is, and a security key isn't asked who made it.
 (import "../text/lists" :std/error :std/string/misc :std/encoding/base64
-        "../template/value" "settings" "locale" "helpers" "db" "web" "accounts" "mail" "factors" "webauthn" "qr" "png" "settings-pages" (only-in "sources" sources-of-type linked-by unlink-source!) (only-in "providers" service-shown service-title) (only-in "model" on?) (only-in "issues" set-field!) (only-in "issue-write" id-of) (only-in "issue-sets" fault) (only-in "issue-forms" go-to json-answer whole))
+        "../template/value" "settings" "locale" "helpers" "db" "web" "accounts" "mail" "factors" "webauthn" "qr" "png" "settings-pages" "openid" (only-in "sources" sources-of-type linked-by unlink-source!) (only-in "providers" service-shown service-title) (only-in "model" on?) (only-in "issues" set-field!) (only-in "issue-write" id-of) (only-in "issue-sets" fault) (only-in "issue-forms" go-to json-answer whole))
 (export log-refused)
 
 (def (here) (link-to "security"))
@@ -10,19 +10,48 @@
 (def (mailed! u template subject . fields) (told-by-mail! u (lambda () (apply mail-user! u template (tr-text subject) fields))))
 (def (log-refused u what e) (log-line what " refused for " (hash-ref u 'name) ": " (if (Error? e) (Error-message e) "not to be read"))) ; what was sent isn't in the log
 
-(define-page! "security"
-  (lambda (rq u _)
-    (put! rq 'Title (tr-text "settings.security") 'PageIsSettingsSecurity #t 'TOTPEnrolled (has-codes? u) 'OpenIDs []
+(define-page! "security" (lambda (rq u _) (if (and (openid-on?) (answered? rq)) (new-openid! rq u) (security-page rq u))))
+(def (security-page rq u)
+    (put! rq 'Title (tr-text "settings.security") 'PageIsSettingsSecurity #t 'TOTPEnrolled (has-codes? u) 'OpenIDs (openids-of u) 'EnableOpenIDSignIn (openid-on?)
       'WebAuthnCredentials (map (lambda (k) (new-object 'WebAuthnCredential 'ID (id-of k) 'Name (hash-ref k 'name) 'CreatedUnix (hash-ref k 'created_unix))) (keys-of-user u)))
     (let* ((l (sources-of-type 6)) (known (filter service-shown l)) (name (cut hash-ref <> 'name)) (linked (filter (lambda (s) (service-shown s)) (linked-by u))))
       (put! rq 'OrderedOAuth2Names (list-sort string<? (map name (filter (lambda (s) (on? (hash-ref s 'is_active))) known))) 'OAuth2Providers (apply go-map (append-all (map (lambda (s) [(string->symbol (name s)) (service-shown s)]) known)))
         'AccountLinks (if (null? linked) [] (make-func (lambda (each) (for-each (lambda (s) (each (new-object 'Source 'ID (id-of s) 'Name (name s) 'IsActive (and (on? (hash-ref s 'is_active)) #t)) (service-title s))) linked))))))
-    (page rq 200 "user/settings/security/security")))
+    (page rq 200 "user/settings/security/security"))
 (define-post! "security/account_link"
   (lambda (rq u f)
     (if (in-transaction (lambda () (unlink-source! u (whole (form-value f "id")))))
       (begin (log-line (hash-ref u 'name) " isn't linked to an account of another service any more") (sent-on rq (here) "success" (words "settings.remove_account_link_success")))
       (sent-on rq (here) "error" "There is no such linked account."))))
+
+;;; OpenID addresses: one is somebody's once its provider has said so, to the browser that asked for it
+
+(def openid-here "user/settings/security")
+(def (openid-fault rq u words*) (wrong! rq words*) (security-page rq u))
+(def (or-said rq u thunk) (let (r (with-catch (lambda (e) (if (fault-of-openid? e) e (raise e))) thunk)) (if (fault-of-openid? r) (openid-fault rq u (fault-of-openid-words r)) r)))
+(def (define-openid! name handler) (define-post! name (lambda (rq u f) (if (openid-on?) (handler rq u f) (plain 403 "OpenID is switched off here.\n")))))
+(define-openid! "security/openid"
+  (lambda (rq u f)
+    (cond
+     ((fault f (list (list "openid" "OpenID URI" 256))) => (cut openid-fault rq u <>))
+     (else
+      (or-said rq u
+        (lambda ()
+          (let (address (normal-address (form-value f "openid")))
+            (cond ((address-fault address) => (cut openid-fault rq u <>))
+                  ((let (owner (openid-owner address)) (and owner (eqv? (id-of owner) (id-of u)))) (openid-fault rq u (words "form.openid_been_used" address)))
+                  (else (send-away (rq-session rq) openid-here address #f #f))))))))))
+(def (new-openid! rq u)
+  (or-said rq u
+    (lambda ()
+      (let-values (((address _ __ ___) (came-back rq openid-here)))
+        (if (add-openid! u address) (begin (log-line (hash-ref u 'name) " has an OpenID address more") (back rq "success" (words "settings.add_openid_success")))
+          (openid-fault rq u (words "form.openid_been_used" address)))))))
+(define-openid! "security/openid/delete"
+  (lambda (rq u f)
+    (if (delete-openid! u (whole (form-value f "id"))) (begin (log-line (hash-ref u 'name) " has an OpenID address less") (sent-on rq (here) "success" (words "settings.openid_deletion_success")))
+      (sent-on rq (here) "error" "There is no such OpenID address."))))
+(define-openid! "security/openid/toggle_visibility" (lambda (rq u f) (toggle-openid! u (whole (form-value f "id"))) (redirect (here))))
 
 ;;; One-time codes
 

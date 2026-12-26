@@ -1,9 +1,11 @@
 ;;; signed-registries.ss: packages of distributions: Debian, Alpine, Arch, RPM, ALT (routers/api/packages, services/packages, modules/packages of the
 ;;; same names). What their programs load first is an index of all there is, signed with a key of the owner's own: it is made anew after every change
-;;; and kept as files of a version `_repository` of a package nobody sees, as Forgejo does. What a package says of itself comes from somebody else.
+;;; and kept as files of a version `_repository` of a package nobody sees, as Forgejo does (`index-anew!` in packages.ss says when and how). It may be
+;;; large: it is written into files aside, with what one package says of itself in memory at a time, and never where the database is held. What a package
+;;; says of itself comes from somebody else.
 ;;; A key is made before the store is held, never within: making one takes the database's lock.
-(import "../text/lists" :std/string/misc "../text/patterns" :std/encoding/json :std/encoding/base64 :std/encoding/hex :std/encoding/zlib (only-in :std/crypto/digest sha1 sha256)
-        "../template/value" "settings" "helpers" "db" "model" "web" "api" "packages" (only-in "accounts" put-user-setting!) "registry" "registries" (only-in "more-registries" plain-name?) (only-in "package-pages" registry-host) "unpack" "zstd" "gzip-part"
+(import "../text/lists" (only-in "git" drain) :std/io :std/string/misc "../text/patterns" :std/encoding/json :std/encoding/base64 :std/encoding/hex :std/encoding/zlib (only-in :std/crypto/digest sha1 sha256) (only-in :std/crypto/random random-bytes)
+        "../template/value" "settings" "helpers" "db" "model" "web" "api" (only-in "storage" aside-in forget-aside!) "packages" (only-in "accounts" put-user-setting!) "registry" "registries" (only-in "more-registries" plain-name?) (only-in "package-pages" registry-host) "unpack" "zstd" "gzip-part"
         "rpm" "pgp-sign" (only-in "jwt" make-key signer-public sign-bytes) (only-in "issue-write" id-of insert!))
 (export tar-entry tar-end)
 
@@ -23,15 +25,28 @@
 (def (give-text at name kind s) (make-answer 200 (append (named-as name) (list (cons "Content-Type" kind) '("X-Content-Type-Options" . "nosniff"))) (if (equal? (rq-method (place-rq at)) "HEAD") (u8vector) (string->utf8 s))))
 (def (give-key at kind) (give-text at "repository.key" "application/pgp-keys" (cdr (pgp-pair (place-owner at) kind))))
 
-;; the owner's packages of a kind with that composite key, oldest first: a file's row, its blob, its package, and what its properties say
+;; the owner's packages of a kind with that composite key, oldest first: a file's row, its blob, its package
 (def of-owner " FROM package_file JOIN package_version ON package_version.id = package_file.version_id JOIN package ON package.id = package_version.package_id JOIN package_blob ON package_blob.id = package_file.blob_id WHERE package.owner_id = ? AND package.type = ? AND package_version.is_internal = 0 AND package_file.is_lead = 1 AND package_file.composite_key = ?")
 (def (files-with owner type key)
-  (let (about (make-hash-table-eqv))
-    (for-each (lambda (p) (let (h (or (hash-get about (hash-ref p 'ref_id)) (let (h (make-hash-table)) (hash-put! about (hash-ref p 'ref_id) h) h))) (hash-put! h (hash-ref p 'name) (text (hash-ref p 'value)))))
-              (rows (string-append "SELECT ref_id, name, value FROM package_property WHERE ref_type = 1 AND ref_id IN (SELECT package_file.id" of-owner ") ORDER BY id") (id-of owner) type key))
-    (map (lambda (f) (hash-put! f 'about (or (hash-get about (id-of f)) (make-hash-table))) f)
-         (rows (string-append "SELECT package_file.id, package_file.name, package_file.version_id, package_blob.size, package_blob.hash_md5, package_blob.hash_sha1, package_blob.hash_sha256, package_blob.hash_sha512, package_blob.hash_blake2b, package.name AS package_name, package_version.version AS version_name, package_version.metadata_json"
-                 of-owner " ORDER BY package.lower_name, package_version.created_unix, package_file.id") (id-of owner) type key))))
+  (rows (string-append "SELECT package_file.id, package_file.name, package_file.version_id, package_blob.size, package_blob.hash_md5, package_blob.hash_sha1, package_blob.hash_sha256, package_blob.hash_sha512, package_blob.hash_blake2b, package.name AS package_name, package_version.version AS version_name"
+          of-owner " ORDER BY package.lower_name, package_version.created_unix, package_file.id") (id-of owner) type key))
+;; what its properties and its metadata say, asked for one after the other: use gets the row with both. One that went meanwhile is passed over
+(def (with-details f use)
+  (let ((v (row "SELECT metadata_json FROM package_version WHERE id = ?" (hash-ref f 'version_id))) (l (properties of-file (id-of f))) (about (make-hash-table)) (f (hash-copy f)))
+    (when (and v (pair? l))
+      (for-each (lambda (p) (hash-put! about (hash-ref p 'name) (text (hash-ref p 'value)))) l)
+      (hash-put! f 'metadata_json (hash-ref v 'metadata_json)) (hash-put! f 'about about) (use f))))
+;; one property of all of them => (lambda (file) its value or #f)
+(def (told-of owner type key name)
+  (let (h (make-hash-table-eqv))
+    (for-each (lambda (r) (hash-put! h (hash-ref r 'ref_id) (text (hash-ref r 'value)))) (rows (string-append "SELECT ref_id, value FROM package_property WHERE ref_type = 1 AND name = ? AND ref_id IN (SELECT package_file.id" of-owner ")") name (id-of owner) type key))
+    (lambda (f) (hash-get h (id-of f)))))
+(def (grouped l of)                         ; => a table: what `of` says of them => those, in order
+  (let (h (make-hash-table)) (for-each (lambda (f) (let (k (of f)) (when k (hash-put! h k (cons f (or (hash-get h k) [])))))) (reverse l)) h))
+;; each architecture has an index of its own, made anew with every upload: nobody needs hundreds
+(def (one-more-architecture! at name key architecture)
+  (let (l (map (cut hash-ref <> 'value) (rows (string-append "SELECT DISTINCT value FROM package_property WHERE ref_type = 1 AND name = ? AND ref_id IN (SELECT package_file.id" of-owner ")") name (id-of (place-owner at)) (place-type at) key)))
+    (when (and (>= (length l) 100) (not (member architecture l))) (loses! 400 "a repository has 100 architectures at most"))))
 (def (says f name) (or (hash-get (hash-ref f 'about) name) ""))
 (def (file-of-owner at name key)            ; by its name alone
   (row (string-append "SELECT package_file.*" " FROM package_file JOIN package_version ON package_version.id = package_file.version_id JOIN package ON package.id = package_version.package_id WHERE package.owner_id = ? AND package.type = ? AND package_version.is_internal = 0 AND package_file.lower_name = ? AND package_file.composite_key = ? ORDER BY package_file.id LIMIT 1")
@@ -40,19 +55,26 @@
 (def (drop-it! at name key) (let (f (or (file-of-owner at name key) (gone! "package file"))) (remove-file! (place-user at) (place-owner at) (version-by-id (hash-ref f 'version_id)) f) (bare 204)))
 
 (def (index-name type) (if (string=? type "alt") "_rpm" (string-append "_" type)))
-(def (index-of owner type) (internal-version! owner type (index-name type) "_repository"))
 (def (index-file owner type name key)       ; without making anything
   (row "SELECT package_file.* FROM package_file JOIN package_version ON package_version.id = package_file.version_id JOIN package ON package.id = package_version.package_id WHERE package.owner_id = ? AND package.type = ? AND package.is_internal = 1 AND package.lower_name = ? AND package_file.lower_name = ? AND package_file.composite_key = ?"
        (id-of owner) type (index-name type) (string-downcase name) key))
 (def (give-index at name key) (give at (or (index-file (place-owner at) (place-type at) name key) (gone! "package file"))))
-;; in the store held: a file of the index, in the place of the old one; => what was kept
-(def (put! v type name bytes key (props [])) (let (t (take-bytes! (if (string? bytes) (string->utf8 bytes) bytes))) (unwind-protect (begin (add-file! v (keep-blob! t) name #f props key #t type) t) (forget-aside! (taken-path t)))))
-(def (drop! v name key) (let (f (file-named v name key)) (when f (drop-file-row! f))))
-(def (unique l) (let loop ((l l) (out [])) (cond ((null? l) (reverse out)) ((member (car l) out) (loop (cdr l) out)) (else (loop (cdr l) (cons (car l) out))))))
+;; in the store held: a small file beside others, in the place of an old one
+(def (put-beside! v type name bytes key) (with-taken (lambda (take) (take bytes (u8vector-length bytes))) #f (lambda (t) (add-file! v (keep-blob! t) name #f [] key #t type))))
+(def (unique l) (let (seen (make-hash-table)) (filter (lambda (x) (and (not (hash-get seen x)) (begin (hash-put! seen x #t) #t))) l)))
+;; files aside, for put!. fill: as in packages.ss
+(def (say take s) (let (b (if (string? s) (string->utf8 s) s)) (take b (u8vector-length b))))
+(def (aside fill) (take-aside! fill #f))
+(def (packed-gz fill)
+  (let (path (aside-in "packages"))
+    (unwind-protect
+     (begin
+       (using (out (open-deflate-gz-writer (open-file-writer path)) : Writer) ; closing it closes the file
+         (unwind-protect (fill (lambda (b n) (when (> n 0) (out.write b 0 n)))) (out.close)))
+       (aside (file-fill path)))
+     (forget-aside! path))))
+(def (packed-xz t) (aside (lambda (take) (call-with-reader* (unpacked-by "/usr/bin/xz" "-c" (taken-path t)) (lambda (r) (drain r take))))))
 (def (sorted l) (list-sort string<? (unique l)))
-(def (made-of program t)                    ; what a program makes of a file, read whole
-  (call-with-reader* (unpacked-by program "-c" (taken-path t)) (lambda (r) (let loop ((out [])) (let (b (read-up-to r 1048576)) (if (zero? (u8vector-length b)) (u8vector-concatenate (reverse out)) (loop (cons b out))))))))
-(def (packed-xz b) (let (t (take-bytes! b)) (unwind-protect (made-of "/usr/bin/xz" t) (forget-aside! (taken-path t)))))
 ;; a file aside that may be packed: what tar-find and others read; by its first bytes
 (def (opened path)
   (let (b (with-file path (lambda (p size) (piece p 0 (min size 6)))))
@@ -66,21 +88,22 @@
 (def (whole-number s) (or (and (rx-find "^[+-]?[0-9]{1,18}$" s) (string->number s)) 0))
 ;; "key = value" lines, without those that begin with #: each is given both
 (def (each-setting s proc) (for-each (lambda (l) (unless (string-prefix? "#" l) (let (i (string-index l #\=)) (when i (proc (string-trim (substring l 0 i)) (string-trim (substring l (+ i 1) (string-length l)))))))) (kept-lines s)))
-(def (collected) (let (h (make-hash-table)) (values h (lambda (k v) (hash-put! h k (append (or (hash-get h k) []) [v]))) (lambda (k) (or (hash-get h k) [])) (lambda (k) (let (l (or (hash-get h k) [])) (if (null? l) "" (last l)))))))
+(def (collected) (let (h (make-hash-table)) (values h (lambda (k v) (hash-put! h k (cons v (or (hash-get h k) [])))) (lambda (k) (reverse (or (hash-get h k) []))) (lambda (k) (let (l (or (hash-get h k) [])) (if (null? l) "" (car l)))))))
 
 ;; tar, written: Go's own form of it
-(def (tar-entry name b mode)
-  (let ((n (string->utf8 name)) (size (u8vector-length b)))
+(def (tar-entry name b mode) (u8vector-append (tar-head name (u8vector-length b) mode) b (tar-fill (u8vector-length b))))
+(def (tar-fill size) (make-u8vector (modulo (- size) 512) 0)) ; after so many bytes
+(def (tar-head name size mode)
+  (let (n (string->utf8 name))
     (def (block name kind size)
       (let (h (make-u8vector 512 0))
         (def (put at s) (let (b (if (string? s) (string->utf8 s) s)) (subu8vector-move! b 0 (u8vector-length b) h at)))
         (def (octal n digits) (let (s (number->string n 8)) (string-append (make-string (- digits (string-length s)) #\0) s)))
         (put 0 name) (put 100 (octal mode 7)) (put 108 (octal 0 7)) (put 116 (octal 0 7)) (put 124 (octal size 11)) (put 136 (octal 0 11)) (put 148 "        ") (put 156 kind) (put 257 "ustar") (put 263 "00") (put 329 (octal 0 7)) (put 337 (octal 0 7))
         (put 148 (string-append (octal (let loop ((i 0) (n 0)) (if (= i 512) n (loop (+ i 1) (+ n (u8vector-ref h i))))) 6) "\x0; ")) h))
-    (def (filled b) (u8vector-append b (make-u8vector (modulo (- (u8vector-length b)) 512) 0)))
-    (if (<= (u8vector-length n) 100) (u8vector-append (block n "0" size) (filled b))
+    (if (<= (u8vector-length n) 100) (block n "0" size)
       (let* ((rest (string-append " path=" name "\n")) (long (u8vector-length (string->utf8 rest))) (all (let loop ((k (+ long 2))) (let (now (+ long (string-length (number->string k)))) (if (= now k) k (loop now))))) (record (string->utf8 (string-append (number->string all) rest))))
-        (u8vector-append (block (string->utf8 "PaxHeaders.0/long") "x" (u8vector-length record)) (filled record) (block (subu8vector n 0 100) "0" size) (filled b))))))
+        (u8vector-append (block (string->utf8 "PaxHeaders.0/long") "x" (u8vector-length record)) record (tar-fill (u8vector-length record)) (block (subu8vector n 0 100) "0" size))))))
 (def tar-end (make-u8vector 1024 0))
 
 ;;; Debian: pool/<distribution>/<component>/upload, dists/…
@@ -121,37 +144,47 @@
       [name version architecture (string-trim (joined l "\n"))
        (without-empty "maintainer" (if named (cadr named) who) "project_url" (web-link (get "Homepage")) "description" about "dependencies" (map string-trim (split-on needs #\,)))])))
 (def (deb-file name version architecture) (string-append name "_" version "_" architecture ".deb"))
-(define-index! "debian"
-  (lambda (owner keys)
-    (let (key (signer-of owner "debian"))
-      (changing-packages
-       (lambda ()
-         (let (v (index-of owner "debian"))
-           (for-each
-            (lambda (k)
-              (with ([distribution component] (split-on k #\|))
-                (let* ((l (files-with owner "debian" k)) (before (string-append k "|")) (old (filter-map (lambda (f) (let (c (hash-ref f 'composite_key)) (and (string-prefix? before c) (substring c (string-length before) (string-length c))))) (files-of v))))
-                  (for-each
-                   (lambda (a)
-                     (let ((l (filter (lambda (f) (string=? a (says f "debian.architecture"))) l)) (to (string-append before a)))
-                       (if (null? l) (for-each (cut drop! v <> to) '("Packages" "Packages.gz" "Packages.xz"))
-                         (let ((b (string->utf8 (joined (map (lambda (f)
-                                                               (string-append (says f "debian.control") "\nFilename: pool/" distribution "/" component "/" (hash-ref f 'name) "\nSize: " (number->string (hash-ref f 'size)) "\nMD5sum: " (hash-ref f 'hash_md5) "\nSHA1: " (hash-ref f 'hash_sha1)
-                                                                 "\nSHA256: " (hash-ref f 'hash_sha256) "\nSHA512: " (hash-ref f 'hash_sha512) "\n"))
-                                                          l) "\n")))
-                               (props [(cons "debian.repository.include_in_release" "") (cons "debian.distribution" distribution) (cons "debian.component" component) (cons "debian.architecture" a)]))
-                           (put! v "debian" "Packages" b to props) (put! v "debian" "Packages.gz" (compress-gz b) to props) (put! v "debian" "Packages.xz" (packed-xz b) to props)))))
-                   (sorted (append old (map (cut says <> "debian.architecture") l)))))))
-            keys)
-           (for-each (cut debian-release! owner v key <>) (unique (map (lambda (k) (car (split-on k #\|))) keys)))))))))
-(def (debian-release! owner v key distribution)
-  (let (l (filter-map (lambda (f) (let (k (split-on (hash-ref f 'composite_key) #\|)) (and (= 3 (length k)) (string=? (car k) distribution) (cons f (cdr k))))) (files-of v)))
-    (if (null? l) (for-each (cut drop! v <> distribution) '("Release" "Release.gpg" "InRelease"))
-      (let* ((sums (lambda (title column) (string-append title ":\n" (string-concatenate (map (lambda (x) (let (b (blob-by-id (hash-ref (car x) 'blob_id))) (string-append " " (hash-ref b column) " " (number->string (hash-ref b 'size)) " " (cadr x) "/binary-" (caddr x) "/" (hash-ref (car x) 'name) "\n"))) l)))))
+(def packages-files '("Packages" "Packages.gz" "Packages.xz"))
+(def (index-files v) (rows "SELECT package_file.name, package_file.composite_key, package_blob.size, package_blob.hash_md5, package_blob.hash_sha1, package_blob.hash_sha256, package_blob.hash_sha512 FROM package_file JOIN package_blob ON package_blob.id = package_file.blob_id WHERE package_file.version_id = ? ORDER BY package_file.id" (id-of v)))
+(define-index! "debian" (index-name "debian")
+  (lambda (owner v keys put! drop!)
+    (let* ((key (signer-of owner "debian")) (there (index-files v)) (now (make-hash-table)) (new []) (place (lambda (f) (string-append (hash-ref f 'composite_key) "/" (hash-ref f 'name)))))
+      ;; now: what is made or dropped here => its row or #f; new: the rows of what is made
+      (def (kept! name to t props)
+        (put! name to t props)
+        (let (f (hash (name name) (composite_key to) (size (taken-size t)) (hash_md5 (taken-md5 t)) (hash_sha1 (taken-sha1 t)) (hash_sha256 (taken-sha256 t)) (hash_sha512 (taken-sha512 t)))) (hash-put! now (place f) f) (set! new (cons f new)) t))
+      (for-each
+       (lambda (k)
+         (with ([distribution component] (split-on k #\|))
+           (let* ((architecture (told-of owner "debian" k "debian.architecture")) (by (grouped (files-with owner "debian" k) architecture)) (before (string-append k "|"))
+                  (old (filter-map (lambda (f) (let (c (hash-ref f 'composite_key)) (and (string-prefix? before c) (substring c (string-length before) (string-length c))))) there)))
+             (for-each
+              (lambda (a)
+                (let ((l (or (hash-get by a) [])) (to (string-append before a)) (first? #t))
+                  (if (null? l) (for-each (lambda (n) (drop! n to) (hash-put! now (string-append to "/" n) #f)) packages-files)
+                    (let* ((props [(cons "debian.repository.include_in_release" "") (cons "debian.distribution" distribution) (cons "debian.component" component) (cons "debian.architecture" a)])
+                           (plain (kept! "Packages" to
+                                    (aside (lambda (take)
+                                             (for-each (cut with-details <>
+                                                         (lambda (f)
+                                                           (say take (string-append (if first? "" "\n") (says f "debian.control") "\nFilename: pool/" distribution "/" component "/" (hash-ref f 'name) "\nSize: " (number->string (hash-ref f 'size)) "\nMD5sum: " (hash-ref f 'hash_md5) "\nSHA1: " (hash-ref f 'hash_sha1)
+                                                                       "\nSHA256: " (hash-ref f 'hash_sha256) "\nSHA512: " (hash-ref f 'hash_sha512) "\n"))
+                                                           (set! first? #f)))
+                                                       l))) props)))
+                      (kept! "Packages.gz" to (packed-gz (file-fill (taken-path plain))) props) (kept! "Packages.xz" to (packed-xz plain) props)))))
+              (sorted (append old (hash-keys by)))))))
+       keys)
+      ;; all of the index as it will be: what stays as it is keeps its place
+      (let* ((same? (lambda (f g) (equal? (hash-ref f 'hash_sha256) (hash-ref g 'hash_sha256)))) (stays (filter (lambda (f) (let (p (place f)) (or (not (hash-key? now p)) (let (g (hash-get now p)) (and g (same? f g)))))) there)) (known (make-hash-table)))
+        (for-each (lambda (f) (hash-put! known (place f) #t)) stays)
+        (let (all (append stays (filter (lambda (f) (not (hash-get known (place f)))) (reverse new)))) (for-each (cut debian-release! put! drop! key all <>) (unique (map (lambda (k) (car (split-on k #\|))) keys))))))))
+(def (debian-release! put! drop! key files distribution)
+  (let (l (filter-map (lambda (f) (let (k (split-on (hash-ref f 'composite_key) #\|)) (and (= 3 (length k)) (string=? (car k) distribution) (cons f (cdr k))))) files))
+    (if (null? l) (for-each (cut drop! <> distribution) '("Release" "Release.gpg" "InRelease"))
+      (let* ((sums (lambda (title column) (string-append title ":\n" (string-concatenate (map (lambda (x) (string-append " " (hash-ref (car x) column) " " (number->string (hash-ref (car x) 'size)) " " (cadr x) "/binary-" (caddr x) "/" (hash-ref (car x) 'name) "\n")) l)))))
              (us (setting "APP_NAME" "Forgejo: Beyond coding. We Forge.")) (s (string-append "Origin: " us "\nLabel: " us "\nSuite: " distribution "\nCodename: " distribution "\nComponents: " (joined (sorted (map cadr l)) " ") "\nArchitectures: " (joined (sorted (map caddr l)) " ") "\nDate: " (utc-date (current-seconds)) "\nAcquire-By-Hash: yes\n"
-                                                                    (sums "MD5Sum" 'hash_md5) (sums "SHA1" 'hash_sha1) (sums "SHA256" 'hash_sha256) (sums "SHA512" 'hash_sha512)))
-             (props [(cons "debian.distribution" distribution)]))
-        (put! v "debian" "Release" s distribution props) (put! v "debian" "Release.gpg" (pgp-detached key (string->utf8 s)) distribution props) (put! v "debian" "InRelease" (pgp-clear-signed key s) distribution props)))))
+                                                                    (sums "MD5Sum" 'hash_md5) (sums "SHA1" 'hash_sha1) (sums "SHA256" 'hash_sha256) (sums "SHA512" 'hash_sha512))))
+        (for-each (lambda (name what) (put! name distribution (aside (cut say <> what)) [(cons "debian.distribution" distribution)])) '("Release" "Release.gpg" "InRelease") [s (pgp-detached key (string->utf8 s)) (pgp-clear-signed key s)])))))
 (def (utc-date t) (text-subst (http-date t) " GMT" " UTC"))
 (def (debian-file at key name)
   (match name
@@ -180,6 +213,7 @@
               (with-upload at
                 (lambda (t)
                   (with ([name version architecture control m] (from-archive (lambda () (read-control (deb-control (taken-path t))))))
+                    (one-more-architecture! at "debian.architecture" (string-append distribution "|" component) architecture)
                     (keep-package! at name version t (deb-file name version architecture) again?: #t metadata: (go-json m) key: (string-append distribution "|" component)
                       file-properties: [(cons "debian.distribution" distribution) (cons "debian.component" component) (cons "debian.architecture" architecture) (cons "debian.control" control)])
                     (bare 201)))))))
@@ -211,27 +245,26 @@
            "provides" (some "provides") "dependencies" (some "depend") "provider_priority" (n "provider_priority")))])))
 (def (from-json s) (let (h (with-catch (lambda (_) #f) (lambda () (string->json s (JSONReadOptions object-as-hash: #t))))) (if (hash-table? h) h (make-hash-table))))
 (def (count-in h k) (let (v (hash-get h k)) (if (exact-integer? v) v 0)))
-(define-index! "alpine"
-  (lambda (owner keys)
+(define-index! "alpine" (index-name "alpine")
+  (lambda (owner v keys put! drop!)
     (let* ((private (car (alpine-pair owner))) (key (make-key "RS256" private)))
-      (changing-packages
-       (lambda ()
-         (let (v (index-of owner "alpine"))
-           (for-each
-            (lambda (k)
-              (let (l (files-with owner "alpine" k))
-                (if (null? l) (drop! v "APKINDEX.tar.gz" k)
-                  (let* ((s (apply string-append
-                              (map (lambda (f)
-                                     (let* ((m (metadata f)) (x (from-json (says f "alpine.metadata"))) (line (lambda (mark s) (string-append mark ":" s "\n"))) (some (lambda (mark s) (if (string=? s "") "" (line mark s)))) (n (lambda (k) (number->string (count-in x k)))))
-                                       (string-append (line "C" (get-text x "checksum")) (line "P" (hash-ref f 'package_name)) (line "V" (hash-ref f 'version_name)) (line "A" (get-text x "architecture")) (some "T" (get-text m "description")) (some "U" (get-text m "project_url")) (some "L" (get-text m "license"))
-                                         (line "S" (number->string (hash-ref f 'size))) (line "I" (n "size")) (line "o" (get-text x "origin")) (line "m" (get-text m "maintainer")) (line "t" (n "build_date")) (some "c" (get-text x "commit_hash")) (some "D" (joined (get-texts x "dependencies") " "))
-                                         (some "p" (joined (get-texts x "provides") " ")) (some "i" (get-text x "install_if")) (if (> (count-in x "provider_priority") 0) (line "k" (n "provider_priority")) "") "\n")))
-                                l)))
-                         (index (compress-gz (u8vector-append (tar-entry "APKINDEX" (string->utf8 s) #o600) tar-end)))
-                         (signature (compress-gz (tar-entry (string-append ".SIGN.RSA." (hash-ref owner 'lower_name) "@" (fingerprint private) ".rsa.pub") (sign-bytes key 1 index) #o600))))
-                    (put! v "alpine" "APKINDEX.tar.gz" (u8vector-append signature index) k)))))
-            keys)))))))
+      (for-each
+       (lambda (k)
+         (let (l (files-with owner "alpine" k))
+           (if (null? l) (drop! "APKINDEX.tar.gz" k)
+             (with-taken (lambda (take) (for-each (cut with-details <> (lambda (f) (say take (apk-lines f)))) l)) #f
+               (lambda (plain)
+                 (let (index (packed-gz (lambda (take) (say take (tar-head "APKINDEX" (taken-size plain) #o600)) ((file-fill (taken-path plain)) take) (say take (tar-fill (taken-size plain))) (say take tar-end))))
+                   (unwind-protect
+                    (let (signature (compress-gz (tar-entry (string-append ".SIGN.RSA." (hash-ref owner 'lower_name) "@" (fingerprint private) ".rsa.pub") (sign-bytes key 1 (taken-bytes index)) #o600)))
+                      (put! "APKINDEX.tar.gz" k (aside (lambda (take) (say take signature) ((file-fill (taken-path index)) take))) []))
+                    (forget-aside! (taken-path index)))))))))
+       keys))))
+(def (apk-lines f)
+  (let* ((m (metadata f)) (x (from-json (says f "alpine.metadata"))) (line (lambda (mark s) (string-append mark ":" s "\n"))) (some (lambda (mark s) (if (string=? s "") "" (line mark s)))) (n (lambda (k) (number->string (count-in x k)))))
+    (string-append (line "C" (get-text x "checksum")) (line "P" (hash-ref f 'package_name)) (line "V" (hash-ref f 'version_name)) (line "A" (get-text x "architecture")) (some "T" (get-text m "description")) (some "U" (get-text m "project_url")) (some "L" (get-text m "license"))
+      (line "S" (number->string (hash-ref f 'size))) (line "I" (n "size")) (line "o" (get-text x "origin")) (line "m" (get-text m "maintainer")) (line "t" (n "build_date")) (some "c" (get-text x "commit_hash")) (some "D" (joined (get-texts x "dependencies") " "))
+      (some "p" (joined (get-texts x "provides") " ")) (some "i" (get-text x "install_if")) (if (> (count-in x "provider_priority") 0) (line "k" (n "provider_priority")) "") "\n")))
 (define-registry! "alpine" plain-text
   (lambda (at method rest)
     (match rest
@@ -245,6 +278,7 @@
                   (with ([name version m architecture about] (from-archive (lambda () (let-values (((s sum) (read-apk (taken-path t)))) (read-pkginfo s sum)))))
                     (let (all (if (string=? architecture "noarch") (let (l (architectures-in (place-owner at) repository)) (if (null? l) ["x86_64"] l)) [architecture]))
                       (unless (andmap place-name? all) (loses! 400 "package architecture is invalid"))
+                      (let (there (architectures-in (place-owner at) repository)) (when (and (>= (length there) 100) (not (andmap (cut member <> there) all))) (loses! 400 "a repository has 100 architectures at most")))
                       (for-each
                        (lambda (a)
                          (let* ((path (string-append (taken-path t) "-" a)) (t (begin (copy-file (taken-path t) path) (make-taken path (taken-size t) (taken-md5 t) (taken-sha1 t) (taken-sha256 t) (taken-sha512 t) (taken-blake2b t))))) ; keeping one moves it
@@ -268,11 +302,11 @@
 (def (read-arch t)                          ; => packed how, the text of .PKGINFO, the names of the files
   (let-values (((kind open) (opened (taken-path t))))
     (unless kind (loses! 400 "not supported compression"))
-    (let ((info #f) (tree? #f) (files []))
-      (tar-find open all?: #t most: 34359738368
+    (let ((info #f) (tree? #f) (files []) (n 0) (long 0)) ; limits far beyond any package of a distribution
+      (tar-find open all?: #t most: 17179869184
         (lambda (name size read)
           (let (base (rx-replace "^.*/([^/]+/?)$" name "\\1"))
-            (cond ((string=? base ".PKGINFO") (set! info (name-text (read 4194304)))) ((string=? base ".MTREE") (set! tree? #t)) ((not (string-prefix? "." base)) (set! files (cons (text-subst name "\n" "") files)))) #f)))
+            (cond ((string=? base ".PKGINFO") (set! info (name-text (read 4194304)))) ((string=? base ".MTREE") (set! tree? #t)) ((not (string-prefix? "." base)) (set! n (+ n 1)) (set! long (+ long (string-length name))) (when (or (> n 500000) (> long 33554432)) (bad-archive "it holds too many files")) (set! files (cons (text-subst name "\n" "") files)))) #f)))
       (unless info (loses! 400 ".PKGINFO file not found")) (unless tree? (loses! 400 ".MTREE file not found"))
       (values kind info (reverse files)))))
 (def arch-lists '(("group" "groups") ("provides" "provides") ("license" "license") ("depend" "depends") ("optdepend" "opt_depends") ("makedepend" "make_depends") ("checkdepend" "check_depends") ("conflict" "conflicts") ("replaces" "replaces") ("backup" "backup") ("xdata" "xdata")))
@@ -291,26 +325,31 @@
     (when (find (cut string-prefix? "/" <>) (all "backup")) (loses! 400 "backup file contains leading forward slash"))
     (values all of)))
 (def (go-quoted s) (string-append "\"" (text-subst (text-subst s "\\" "\\\\") "\"" "\\\"") "\""))
-(define-index! "arch"
-  (lambda (owner keys)
-    (let (key (signer-of owner "arch"))
-      (changing-packages
-       (lambda ()
-         (let (v (index-of owner "arch"))
+(define-index! "arch" (index-name "arch")
+  (lambda (owner v keys put! drop!)
+    (let ((key (signer-of owner "arch")) (there (files-of v)))
+      (for-each
+       (lambda (k)
+         (let* ((l (reverse (files-with owner "arch" k))) (arch (told-of owner "arch" k "arch.architecture")) (l (filter arch l)) (own (make-hash-table)) (one-of (lambda (f a) (cons (hash-ref f 'version_id) a)))
+                (old (filter-map (lambda (f) (and (string=? (hash-ref f 'composite_key) k) (string-suffix? ".db" (hash-ref f 'name)) (substring (hash-ref f 'name) 0 (- (string-length (hash-ref f 'name)) 3)))) there)))
+           (for-each (lambda (f) (hash-put! own (one-of f (arch f)) #t)) l)
            (for-each
-            (lambda (k)
-              (let ((l (reverse (files-with owner "arch" k))) (old (filter-map (lambda (f) (and (string=? (hash-ref f 'composite_key) k) (string-suffix? ".db" (hash-ref f 'name)) (substring (hash-ref f 'name) 0 (- (string-length (hash-ref f 'name)) 3)))) (files-of v))) (arch (cut says <> "arch.architecture")))
-                (for-each
-                 (lambda (a)
-                   ;; of each package the newest version that is there for this architecture, or for any
-                   (let* ((seen (make-hash-table))
-                          (l (filter (lambda (f) (and (or (string=? (arch f) a) (and (string=? (arch f) "any") (not (find (lambda (g) (and (eqv? (hash-ref f 'version_id) (hash-ref g 'version_id)) (string=? (arch g) a) (not (eq? f g)))) l))))
-                                                      (not (hash-get seen (hash-ref f 'package_name))) (begin (hash-put! seen (hash-ref f 'package_name) #t) #t))) l)))
-                     (if (null? l) (begin (drop! v (string-append a ".db") k) (drop! v (string-append a ".db.sig") k))
-                       (let (b (compress-gz (u8vector-concatenate (append (map (lambda (f) (let (folder (string-append (hash-ref f 'package_name) "-" (hash-ref f 'version_name))) (u8vector-append (tar-entry (string-append folder "/desc") (string->utf8 (says f "arch.description")) #o777) (tar-entry (string-append folder "/files") (string->utf8 (says f "arch.files")) #o777)))) (reverse l)) [tar-end]))))
-                         (put! v "arch" (string-append a ".db") b k) (put! v "arch" (string-append a ".db.sig") (pgp-detached-bytes key b) k)))))
-                 (sorted (append old (map arch l))))))
-            keys)))))))
+            (lambda (a)
+              ;; of each package the newest version that is there for this architecture, or for any
+              (let* ((seen (make-hash-table)) (db (string-append a ".db"))
+                     (l (filter (lambda (f) (and (or (string=? (arch f) a) (and (string=? (arch f) "any") (not (hash-get own (one-of f a))))) (not (hash-get seen (hash-ref f 'package_name))) (begin (hash-put! seen (hash-ref f 'package_name) #t) #t))) l)))
+                (if (null? l) (begin (drop! db k) (drop! (string-append db ".sig") k))
+                  (let (t (put! db k
+                            (packed-gz (lambda (take)
+                                         (for-each (cut with-details <>
+                                                     (lambda (f)
+                                                       (let (folder (string-append (hash-ref f 'package_name) "-" (hash-ref f 'version_name)))
+                                                         (say take (tar-entry (string-append folder "/desc") (string->utf8 (says f "arch.description")) #o777)) (say take (tar-entry (string-append folder "/files") (string->utf8 (says f "arch.files")) #o777)))))
+                                                   (reverse l))
+                                         (say take tar-end))) []))
+                    (put! (string-append db ".sig") k (aside (cut say <> (pgp-detached-bytes key (file-fill (taken-path t))))) [])))))
+            (sorted (append old (map arch l))))))
+       keys))))
 (define-registry! "arch" plain-text
   (lambda (at method rest)
     (def parts (filter (lambda (s) (not (string=? s ""))) rest)) (def n (length parts))
@@ -339,9 +378,9 @@
                                  ["MD5SUM" (taken-md5 t)] ["SHA256SUM" (taken-sha256 t)] ["PGPSIG" (base64-encode signature)] ["URL" (of "url")] ["LICENSE" (many "license")] ["ARCH" (of "arch")] ["BUILDDATE" (number->string (whole-number (of "builddate")))] ["PACKAGER" (of "packager")]
                                  ["REPLACES" (many "replaces")] ["CONFLICTS" (many "conflict")] ["PROVIDES" (many "provides")] ["DEPENDS" (many "depend")] ["OPTDEPENDS" (many "optdepend")] ["MAKEDEPENDS" (many "makedepend")] ["CHECKDEPENDS" (many "checkdepend")]])))
                      (m (apply without-empty 'always "base" (of "pkgbase") 'always "description" (of "pkgdesc") 'always "project_url" (of "url") (append-map* (lambda (x) [(cadr x) (all (car x))]) arch-lists))))
-                (let-values (((v _) (keep-package! at name version t file again?: #t metadata: (go-json m) key: group
-                                      file-properties: [(cons "arch.description" about) (cons "arch.files" (string-append "%FILES%\n" (string-concatenate (map (cut string-append <> "\n") files)))) (cons "arch.architecture" (of "arch")) (cons "arch.distribution" group)])))
-                  (changing-packages (lambda () (put! v "arch" (string-append file ".sig") signature group)))
+                (one-more-architecture! at "arch.architecture" group (of "arch"))
+                (begin (keep-package! at name version t file again?: #t metadata: (go-json m) key: group also: (lambda (v) (put-beside! v "arch" (string-append file ".sig") signature group))
+                                      file-properties: [(cons "arch.description" about) (cons "arch.files" (string-append "%FILES%\n" (string-concatenate (map (cut string-append <> "\n") files)))) (cons "arch.architecture" (of "arch")) (cons "arch.distribution" group)])
                   (bare 201))))))))
      ((equal? method "DELETE")
       (if (< n 3) (plain-text 400 "")
@@ -368,12 +407,12 @@
         n v f))))
 (def (rpm-files h)
   (let ((folders (list->vector (texts-of h 1118))) (at (list->vector (numbers-of h 1116))) (flags (list->vector (numbers-of h 1037))) (modes (list->vector (numbers-of h 1030))))
-    (let loop ((l (texts-of h 1117)) (i 0) (out []))
-      (cond ((null? l) (reverse out))
-            ((or (>= i (vector-length at)) (>= (vector-ref at i) (vector-length folders))) (loop (cdr l) (+ i 1) out))
+    (let loop ((l (texts-of h 1117)) (i 0) (out []) (room 33554432)) ; one long folder may stand before each of the names
+      (cond ((< room 0) (bad-archive "the names of its files are too long")) ((null? l) (reverse out))
+            ((or (>= i (vector-length at)) (>= (vector-ref at i) (vector-length folders))) (loop (cdr l) (+ i 1) out room))
             (else
              (let* ((ghost? (and (< i (vector-length flags)) (odd? (quotient (vector-ref flags i) 64)))) (mode (and (not ghost?) (< i (vector-length modes)) (vector-ref modes i))) (folder? (and mode (= 4 (quotient mode 4096)))))
-               (loop (cdr l) (+ i 1) (cons (without-empty 'always "path" (string-append (vector-ref folders (vector-ref at i)) (car l)) "type" (cond (ghost? "ghost") (folder? "dir") (else "")) 'always "is_executable" (and mode (not folder?) (not (zero? (bitwise-and mode #o111))) #t)) out))))))))
+               (loop (cdr l) (+ i 1) (cons (without-empty 'always "path" (string-append (vector-ref folders (vector-ref at i)) (car l)) "type" (cond (ghost? "ghost") (folder? "dir") (else "")) 'always "is_executable" (and mode (not folder?) (not (zero? (bitwise-and mode #o111))) #t)) out) (- room (string-length (car l)) (string-length (vector-ref folders (vector-ref at i)))))))))))
 (def (read-rpm-package path alt?)           ; => name version file's-end architecture metadata file-metadata
   (let* ((r (read-rpm path)) (h (rpm-main r)) (of (lambda (tag) (let (l (texts-of h tag)) (if (null? l) "" (car l))))) (n (lambda (h tag) (let (l (numbers-of h tag)) (if (null? l) 0 (car l)))))
          (name (of 1000)) (release (of 1002)) (epoch (number->string (n h 1003))) (architecture (of 1022)) (version (string-append (if (string=? epoch "0") "" (string-append epoch "-")) (of 1001) "-" release))
@@ -388,6 +427,7 @@
   (def alt? (string=? (place-type at) "alt"))
   (def (keep! t)
     (with ([name version architecture m about] (from-archive (lambda () (read-rpm-package (taken-path t) alt?))))
+      (one-more-architecture! at "rpm.architecture" group architecture)
       (keep-package! at name version t (rpm-file name version architecture) again?: #t metadata: (go-json m) key: group file-properties: [(cons "rpm.group" group) (cons "rpm.architecture" architecture) (cons "rpm.metadata" (go-json about))])
       (bare 201)))
   (may-write! at) (unless (group-name? group) (loses! 400 "invalid group"))
@@ -408,48 +448,56 @@
       (string-for-each (lambda (c) (case c ((#\&) (display "&amp;" out)) ((#\<) (display "&lt;" out)) ((#\>) (display "&gt;" out)) ((#\") (display "&#34;" out)) ((#\') (display "&#39;" out)) ((#\tab) (display "&#x9;" out)) ((#\newline) (display "&#xA;" out)) ((#\return) (display "&#xD;" out))
                                      (else (let (n (char->integer c)) (write-char (if (or (< n 32) (<= #xD800 n #xDFFF) (memv n '(#xFFFE #xFFFF))) #\xFFFD c) out))))) s))))
 (def (attributes l) (string-concatenate (let loop ((l l)) (if (null? l) [] (cons (string-append " " (car l) "=\"" (x (cadr l)) "\"") (loop (cddr l)))))))
-(def (element name l . inside) (string-append "<" name (attributes l) ">" (string-concatenate inside) "</" name ">"))
+(def (element name l . inside) (element* name l inside))
+(def (element* name l inside) (string-append "<" name (attributes l) ">" (string-concatenate inside) "</" name ">")) ; never by apply: a kernel's sources have more files than that takes
 (def (some-of . l) (let loop ((l l)) (cond ((null? l) []) ((member (cadr l) '("" "0")) (loop (cddr l))) (else (cons* (car l) (cadr l) (loop (cddr l)))))))
 (def xml-head "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
 (def (tables h k) (filter hash-table? (let (v (hash-get h k)) (cond ((vector? v) (vector->list v)) ((list? v) v) (else [])))))
-(define-index! "rpm"
-  (lambda (owner keys)
+(define-index! "rpm" (index-name "rpm")
+  (lambda (owner v keys put! drop!)
     (let (key (signer-of owner "rpm"))
-      (changing-packages
-       (lambda ()
-         (let (v (index-of owner "rpm"))
-           (for-each
-            (lambda (k)
-              (let* ((l (map (lambda (f) (list f (metadata f) (from-json (says f "rpm.metadata")))) (files-with owner "rpm" k))) (count (number->string (length l))))
-                (def (version-of about) (element "version" ["epoch" (get-text about "epoch") "ver" (get-text about "version") "rel" (get-text about "release")]))
-                (def (file-of f) (element "file" (some-of "type" (get-text f "type")) (x (get-text f "path"))))
-                (def (short f about . inside) (apply element "package" ["pkgid" (hash-ref f 'hash_sha256) "name" (hash-ref f 'package_name) "arch" (get-text about "architecture")] (version-of about) inside))
-                (def (put-part! kind s) ; => what repomd.xml says of it
-                  (let* ((b (string->utf8 (string-append xml-head s))) (name (string-append kind ".xml.gz")) (t (put! v "rpm" name (compress-gz b) k)) (n number->string))
-                    (element "data" ["type" kind] (element "checksum" ["type" "sha256"] (taken-sha256 t)) (element "open-checksum" ["type" "sha256"] (hex-encode (sha256 b))) (element "location" ["href" (string-append "repodata/" name)]) (element "timestamp" [] (n (current-seconds)))
-                      (element "size" [] (n (taken-size t))) (element "open-size" [] (n (u8vector-length b))))))
-                (if (null? l) (for-each (cut drop! v <> k) '("primary.xml.gz" "filelists.xml.gz" "other.xml.gz" "repomd.xml" "repomd.xml.asc"))
-                  (let* ((primary
-                          (put-part! "primary"
-                            (apply element "metadata" ["xmlns" "http://linux.duke.edu/metadata/common" "xmlns:rpm" "http://linux.duke.edu/metadata/rpm" "packages" count]
-                              (map (lambda (one)
-                                     (with ([f m about] one)
-                                       (let* ((word (lambda (name s) (element name [] (x s)))) (n (lambda (k) (number->string (count-in about k)))) (name (hash-ref f 'package_name)) (version (hash-ref f 'version_name)) (architecture (get-text about "architecture")))
-                                         (element "package" ["type" "rpm"] (word "name" name) (word "arch" architecture) (version-of about) (element "checksum" ["type" "sha256" "pkgid" "YES"] (hash-ref f 'hash_sha256)) (word "summary" (get-text m "summary")) (word "description" (get-text m "description"))
-                                           (word "packager" (get-text about "packager")) (word "url" (get-text m "project_url")) (element "time" ["file" (n "file_time") "build" (n "build_time")]) (element "size" ["package" (number->string (hash-ref f 'size)) "installed" (n "installed_size") "archive" (n "archive_size")])
-                                           (element "location" ["href" (string-append "package/" name "/" version "/" architecture "/" (rpm-file name version architecture))])
-                                           (apply element "format" [] (word "rpm:license" (get-text m "license")) (word "rpm:vendor" (get-text about "vendor")) (word "rpm:group" (get-text about "group")) (word "rpm:buildhost" (get-text about "build_host")) (word "rpm:sourcerpm" (get-text about "source_rpm"))
-                                             (rpm-list "rpm:provides" (tables about "provide")) (rpm-list "rpm:requires" (tables about "require")) (rpm-list "rpm:conflicts" (tables about "conflict")) (rpm-list "rpm:obsoletes" (tables about "obsolete"))
-                                             (map file-of (filter (lambda (f) (eq? #t (hash-get f "is_executable"))) (tables about "files"))))))))
-                                l))))
-                         (filelists (put-part! "filelists" (apply element "filelists" ["xmlns" "http://linux.duke.edu/metadata/other" "packages" count] (map (lambda (one) (with ([f _ about] one) (apply short f about (map file-of (tables about "files"))))) l))))
-                         (other (put-part! "other" (apply element "otherdata" ["xmlns" "http://linux.duke.edu/metadata/other" "packages" count]
-                                                     (map (lambda (one) (with ([f _ about] one) (apply short f about (map (lambda (c) (element "changelog" ["author" (get-text c "author") "date" (number->string (count-in c "date"))] (x (get-text c "text")))) (tables about "changelogs"))))) l))))
-                         (b (string->utf8 (string-append xml-head (element "repomd" ["xmlns" "http://linux.duke.edu/metadata/repo" "xmlns:rpm" "http://linux.duke.edu/metadata/rpm"] primary filelists other)))))
-                    (put! v "rpm" "repomd.xml" b k) (put! v "rpm" "repomd.xml.asc" (pgp-detached key b) k)))))
-            keys)))))))
+      (for-each
+       (lambda (k)
+         (let (l (files-with owner "rpm" k))
+           (if (null? l) (for-each (cut drop! <> k) '("primary.xml.gz" "filelists.xml.gz" "other.xml.gz" "repomd.xml" "repomd.xml.asc"))
+             (let ((primary #f) (filelists #f) (other #f) (spaces ["xmlns" "http://linux.duke.edu/metadata/other" "packages" (number->string (length l))]) (n number->string))
+               (def (part! name l fill) (aside (lambda (take) (say take (string-append xml-head "<" name (attributes l) ">")) (fill take) (say take (string-append "</" name ">")))))
+               ;; => what repomd.xml says of it
+               (def (put-part! kind plain)
+                 (let* ((name (string-append kind ".xml.gz")) (t (put! name k (packed-gz (file-fill (taken-path plain))) [])))
+                   (element "data" ["type" kind] (element "checksum" ["type" "sha256"] (taken-sha256 t)) (element "open-checksum" ["type" "sha256"] (taken-sha256 plain)) (element "location" ["href" (string-append "repodata/" name)]) (element "timestamp" [] (n (current-seconds)))
+                     (element "size" [] (n (taken-size t))) (element "open-size" [] (n (taken-size plain))))))
+               (unwind-protect
+                (begin                      ; all three side by side: what a package says of itself is read once
+                  (set! primary (part! "metadata" ["xmlns" "http://linux.duke.edu/metadata/common" "xmlns:rpm" "http://linux.duke.edu/metadata/rpm" "packages" (n (length l))]
+                    (lambda (take-primary)
+                      (set! filelists (part! "filelists" spaces
+                        (lambda (take-files)
+                          (set! other (part! "otherdata" spaces
+                            (lambda (take-other)
+                              (for-each (cut with-details <>
+                                          (lambda (f) (let ((m (metadata f)) (about (from-json (says f "rpm.metadata")))) (say take-primary (rpm-primary f m about)) (say take-files (rpm-short f about (map rpm-file-element (tables about "files")))) (say take-other (rpm-short f about (map rpm-change (tables about "changelogs")))))))
+                                        l))))))))))
+                  (let* ((a (put-part! "primary" primary)) (b (put-part! "filelists" filelists)) (c (put-part! "other" other))
+                         (all (string->utf8 (string-append xml-head (element "repomd" ["xmlns" "http://linux.duke.edu/metadata/repo" "xmlns:rpm" "http://linux.duke.edu/metadata/rpm"] a b c)))))
+                    (put! "repomd.xml" k (aside (cut say <> all)) []) (put! "repomd.xml.asc" k (aside (cut say <> (pgp-detached key all))) [])))
+                (for-each (lambda (t) (when t (forget-aside! (taken-path t)))) [primary filelists other]))))))
+       keys))))
+(def (rpm-version about) (element "version" ["epoch" (get-text about "epoch") "ver" (get-text about "version") "rel" (get-text about "release")]))
+(def (rpm-file-element f) (element "file" (some-of "type" (get-text f "type")) (x (get-text f "path"))))
+(def (rpm-change c) (element "changelog" ["author" (get-text c "author") "date" (number->string (count-in c "date"))] (x (get-text c "text"))))
+(def (rpm-short f about inside) (element* "package" ["pkgid" (hash-ref f 'hash_sha256) "name" (hash-ref f 'package_name) "arch" (get-text about "architecture")] (cons (rpm-version about) inside)))
+(def (rpm-primary f m about)
+  (let* ((word (lambda (name s) (element name [] (x s)))) (n (lambda (k) (number->string (count-in about k)))) (name (hash-ref f 'package_name)) (version (hash-ref f 'version_name)) (architecture (get-text about "architecture")))
+    (element "package" ["type" "rpm"] (word "name" name) (word "arch" architecture) (rpm-version about) (element "checksum" ["type" "sha256" "pkgid" "YES"] (hash-ref f 'hash_sha256)) (word "summary" (get-text m "summary")) (word "description" (get-text m "description"))
+      (word "packager" (get-text about "packager")) (word "url" (get-text m "project_url")) (element "time" ["file" (n "file_time") "build" (n "build_time")]) (element "size" ["package" (number->string (hash-ref f 'size)) "installed" (n "installed_size") "archive" (n "archive_size")])
+      (element "location" ["href" (string-append "package/" name "/" version "/" architecture "/" (rpm-file name version architecture))])
+      (element* "format" []
+        (cons* (word "rpm:license" (get-text m "license")) (word "rpm:vendor" (get-text about "vendor")) (word "rpm:group" (get-text about "group")) (word "rpm:buildhost" (get-text about "build_host")) (word "rpm:sourcerpm" (get-text about "source_rpm"))
+          (rpm-list "rpm:provides" (tables about "provide")) (rpm-list "rpm:requires" (tables about "require")) (rpm-list "rpm:conflicts" (tables about "conflict")) (rpm-list "rpm:obsoletes" (tables about "obsolete"))
+          (map rpm-file-element (filter (lambda (f) (eq? #t (hash-get f "is_executable"))) (tables about "files"))))))))
 (def (rpm-list name l)
-  (apply element name [] (map (lambda (e) (element "rpm:entry" (cons* "name" (get-text e "name") (append (some-of "flags" (get-text e "flags") "alt_flags" (number->string (count-in e "alt_flags"))) (attributes-of e '(("ver" "version") ("epoch" "epoch") ("rel" "release"))))))) l)))
+  (element* name [] (map (lambda (e) (element "rpm:entry" (cons* "name" (get-text e "name") (append (some-of "flags" (get-text e "flags") "alt_flags" (number->string (count-in e "alt_flags"))) (attributes-of e '(("ver" "version") ("epoch" "epoch") ("rel" "release"))))))) l)))
 (def (attributes-of e l) (append-map* (lambda (p) (let (s (get-text e (cadr p))) (if (string=? s "") [] [(car p) s]))) l))
 (def (path-of rest) (string-append "/" (joined rest "/")))
 (define-registry! "rpm" plain-text
@@ -465,24 +513,22 @@
      (else #f))))
 
 ;; ALT's index: for each architecture the headers of all packages one after the other, and two files that say what they are
-(define-index! "alt"
-  (lambda (owner keys)
-    (changing-packages
-     (lambda ()
-       (let (v (index-of owner "alt"))
+(define-index! "alt" (index-name "alt")
+  (lambda (owner v keys put! drop!)
+    (def there (files-of v))
+    (for-each
+     (lambda (k)
+       (let ((by (grouped (files-with owner "alt" k) (told-of owner "alt" k "rpm.architecture"))) (old (filter-map (lambda (f) (let* ((c (hash-ref f 'composite_key)) (end (string-append "__" k))) (and (string-suffix? end c) (substring c 0 (- (string-length c) (string-length end)))))) there)))
          (for-each
-          (lambda (k)
-            (let ((l (files-with owner "alt" k)) (old (filter-map (lambda (f) (let* ((c (hash-ref f 'composite_key)) (end (string-append "__" k))) (and (string-suffix? end c) (substring c 0 (- (string-length c) (string-length end)))))) (files-of v))))
-              (for-each
-               (lambda (a)
-                 (let ((l (filter (lambda (f) (string=? a (says f "rpm.architecture"))) l)) (to (string-append a "__" k)) (us (setting "APP_NAME" "Forgejo: Beyond coding. We Forge.")) (now (number->string (current-seconds))))
-                   (if (null? l) (for-each (cut drop! v <> to) '("pkglist.classic" "pkglist.classic.xz" "release.classic" "release"))
-                     (let* ((b (u8vector-concatenate (map alt-header l))) (kept (map (lambda (x) (cons (car x) (put! v "alt" (car x) (cdr x) to)))
-                                                                                    [(cons "pkglist.classic" b) (cons "pkglist.classic.xz" (packed-xz b)) (cons "release.classic" (string-append "Archive: " us "\nComponent: classic\nVersion: " now "\nOrigin: " us "\nLabel: " us "\nArchitecture: " a "\nNotAutomatic: false\n"))]))
-                            (sums (lambda (of) (string-concatenate (map (lambda (x) (string-append " " (of (cdr x)) " " (number->string (taken-size (cdr x))) " base/" (car x) "\n")) kept)))))
-                       (put! v "alt" "release" (string-append "Origin: " us "\nLabel: " us "\nSuite: Unknown\nCodename: " now "\nDate: " (utc-date (current-seconds)) "\nArchitectures: " a "\nMD5Sum:\n" (sums taken-md5) "BLAKE2b:\n" (sums taken-blake2b) "\n\n") to)))))
-               (sorted (append old (map (cut says <> "rpm.architecture") l))))))
-          keys))))))
+          (lambda (a)
+            (let ((l (or (hash-get by a) [])) (to (string-append a "__" k)) (us (setting "APP_NAME" "Forgejo: Beyond coding. We Forge.")) (now (number->string (current-seconds))))
+              (if (null? l) (for-each (cut drop! <> to) '("pkglist.classic" "pkglist.classic.xz" "release.classic" "release"))
+                (let* ((plain (put! "pkglist.classic" to (aside (lambda (take) (for-each (cut with-details <> (lambda (f) (say take (alt-header f)))) l))) [])) (xz (put! "pkglist.classic.xz" to (packed-xz plain) []))
+                       (about (put! "release.classic" to (aside (cut say <> (string-append "Archive: " us "\nComponent: classic\nVersion: " now "\nOrigin: " us "\nLabel: " us "\nArchitecture: " a "\nNotAutomatic: false\n"))) []))
+                       (sums (lambda (of) (string-concatenate (map (lambda (name t) (string-append " " (of t) " " (number->string (taken-size t)) " base/" name "\n")) '("pkglist.classic" "pkglist.classic.xz" "release.classic") [plain xz about])))))
+                  (put! "release" to (aside (cut say <> (string-append "Origin: " us "\nLabel: " us "\nSuite: Unknown\nCodename: " now "\nDate: " (utc-date (current-seconds)) "\nArchitectures: " a "\nMD5Sum:\n" (sums taken-md5) "BLAKE2b:\n" (sums taken-blake2b) "\n\n"))) [])))))
+          (sorted (append old (hash-keys by))))))
+     keys)))
 (def (alt-header f)
   (let* ((m (metadata f)) (about (from-json (says f "rpm.metadata"))) (one (lambda (tag type s) [[tag type s]])) (of (cut get-text about <>)) (n (cut count-in about <>)) (files (map (cut get-text <> "path") (tables about "files"))) (split (lambda (s) (let (i (string-rindex s #\/)) (if i (+ i 1) 0)))))
     (def (three k flags names versions) (let (l (tables about k)) (if (null? l) [] [(cons* flags 4 (map (cut count-in <> "alt_flags") l)) (cons* names 8 (map (cut get-text <> "name") l)) (cons* versions 8 (map (cut get-text <> "version") l))])))

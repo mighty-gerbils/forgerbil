@@ -11,6 +11,11 @@
     (for-each (lambda (k) (hash-put! u k "")) '(passwd passwd_hash_algo login_name location website pronouns rands salt language description avatar avatar_email diff_view_style theme))
     (for-each (lambda (k) (hash-put! u k 0)) '(keep_email_private must_change_password login_type login_source created_unix updated_unix last_login_unix last_repo_visibility is_admin is_restricted allow_git_hook allow_import_local allow_create_organization prohibit_login use_custom_avatar num_followers num_following num_stars num_repos num_teams num_members visibility repo_admin_change_team_access keep_activity_private keep_pronouns_private enable_repo_unit_hints max_repo_creation))
     u))
+;; where a repository's picture is, "" when it has none and app.ini names no other for it
+(def (repo-picture repo)
+  (let ((a (text (hash-get repo 'avatar))) (instead (setting "picture.REPOSITORY_AVATAR_FALLBACK" "none")))
+    (cond ((not (string=? a "")) (string-append "/repo-avatars/" (path-escape a))) ((string=? instead "random") (string-append "/repo-avatars/" (number->string (hash-ref repo 'id))))
+          ((string=? instead "image") (setting "picture.REPOSITORY_AVATAR_FALLBACK_IMAGE" "/assets/img/repo_default.png")) (else ""))))
 (def (user-by-id id) (if (eqv? id -2) actions-user (row "SELECT * FROM user WHERE id = ?" id)))
 (def (actions-user? u) (and u (eqv? (hash-ref u 'id) -2)))
 (def (no-reply) (setting "service.NO_REPLY_ADDRESS" (string-append "noreply." (setting "server.DOMAIN" "localhost"))))
@@ -178,6 +183,6 @@
       'IsFlagged (lambda _ (pair? (flags-of repo))) 'ListFlags (lambda _ (map (lambda (name) (new-object 'RepoFlag 'Name name)) (flags-of repo)))
       'CanCreateBranch (not (on? (of 'is_mirror))) 'CanEnableEditor (not (or (on? (of 'is_mirror)) (on? (of 'is_archived)))) 'CanEnablePulls (not (or (on? (of 'is_mirror)) (on? (of 'is_empty)))) 'AllowsPulls (lambda _ (has 3))
       'UnitEnabled (lambda (ctx u) (has (unit-number u))) 'AllUnitsEnabled (lambda _ (all-units? has)) 'DescriptionHTML (lambda _ ((vector-ref describe 0) (text (of 'description))))
-      'RelAvatarLink (lambda _ (let (a (text (of 'avatar))) (if (string=? a "") (if (string=? (setting "picture.REPOSITORY_AVATAR_FALLBACK" "none") "random") (string-append "/repo-avatars/" (number->string (of 'id))) (if (string=? (setting "picture.REPOSITORY_AVATAR_FALLBACK" "none") "image") (setting "picture.REPOSITORY_AVATAR_FALLBACK_IMAGE" "/assets/img/repo_default.png") "")) (string-append "/repo-avatars/" (path-escape a))))) 'CommitLink (lambda (id) (string-append link "/commit/" id)) 'CloneLink (clone-object repo url) 'GetWikiBranchName (let (b (text (of 'wiki_branch))) (if (string=? b "") (setting "repository.DEFAULT_BRANCH" "main") b)))))
+      'RelAvatarLink (lambda _ (repo-picture repo)) 'CommitLink (lambda (id) (string-append link "/commit/" id)) 'CloneLink (clone-object repo url) 'GetWikiBranchName (let (b (text (of 'wiki_branch))) (if (string=? b "") (setting "repository.DEFAULT_BRANCH" "main") b)))))
 (def (clone-object repo url) (new-object 'CloneLink 'HTTPS (string-append url ".git") 'SSH (ssh-link repo)))
 

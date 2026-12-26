@@ -2,7 +2,7 @@
 ;;; is found as in the API (a token or a name with a password, never the pages' cookie), and nothing is given or taken before `package-mode`
 ;;; and the token's scope allowed it. Each kind of package registers itself with `define-registry!`.
 (import (only-in "git" drain) :std/io :std/net/http/server :std/string/misc "../text/patterns" :std/encoding/base64 :std/encoding/json
-        "../template/value" "settings" "helpers" "db" (only-in "quota" room-for?) "model" "web" "api" "lfs" "packages" (only-in "issue-write" id-of))
+        "../template/value" "settings" "helpers" "db" (only-in "quota" room-for?) "model" "web" "api" (only-in "storage" sent-on kept-answer) "packages" (only-in "issue-write" id-of))
 (export #t)
 
 ;; user: a row or #f, a visitor; call: who asks; mode: what they may there
@@ -82,7 +82,8 @@
         (if (and asked (>= from size)) (plain-text 416 "invalid range: failed to overlap\n" (cons "Content-Range" (string-append "bytes */" (number->string size))))
           (begin
             (unless (equal? (rq-method rq) "HEAD") (loaded! f))
-            (file-answer rq (if asked 206 200) (blob-path (hash-ref b 'hash_sha256)) from (+ 1 (- to from)) (if asked (cons (cons "Content-Range" (string-append "bytes " (number->string from) "-" (number->string to) "/" (number->string size))) base) base))))))))
+            (or (sent-on rq "packages" (blob-place (hash-ref b 'hash_sha256)) (hash-ref f 'name) (and (not name) kind) (if name 303 307)) ; images: with their type
+            (kept-answer rq (if asked 206 200) "packages" (blob-place (hash-ref b 'hash_sha256)) from (+ 1 (- to from)) (if asked (cons (cons "Content-Range" (string-append "bytes " (number->string from) "-" (number->string to) "/" (number->string size))) base) base)))))))))
 (def (give-named at name version file (key "") . more)
   (let* ((v (or (version-named (place-owner at) (place-type at) name version) (gone!))) (f (or (file-named v file key) (gone! "package file")))) (apply give at f more)))
 

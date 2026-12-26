@@ -2,9 +2,9 @@
 ;;; files, finding a file by its name, the graph of commits, what happened lately and who did it, feeds and badges
 ;;; (routers/web/repo/{branch,blame,search,find,treelist,activity,contributors,code_frequency,recent_commits}.go, feed/, badges/).
 (import :std/io :std/net/http/server :std/net/uri :std/string/misc "../text/patterns"
-        (only-in "diff" make-budget) "colours" "../template/value" "settings" "locale" "helpers" "db" "git" "model" (only-in "signatures" verification-of-row) "protection" "web" "page" "repo" "odd" "issues" "issue-write" "graph" "code-write"
+        (only-in "diff" make-budget) "colours" "../template/value" "settings" "locale" "helpers" "db" "git" "model" (only-in "signatures" verification-of-row) "protection" "web" "page" "repo" "odd" "issues" "issue-write" "graph" "code-write" (only-in "code-index" index-on?) (only-in "code-search" code-found-here!)
         (only-in "commits" define-commits-page! named? first-of number-of) (only-in "pulls" user-email) (only-in "merges" with-details move-branch! delete-branch! note-form)
-        (only-in "issue-forms" define-form! json-answer go-to whole yes? longer?) (only-in "api" days-to) (only-in "releases" tag-for! release-of-tag) (only-in "release-pages" feed-answer) (only-in "people-pages" feed-item feeds?))
+        (only-in "issue-forms" define-form! json-answer go-to whole yes? longer?) (only-in "api" days-to) (only-in "releases" tag-for! release-of-tag) (only-in "release-pages" feed-answer) (only-in "people-pages" feed-item feeds?) (only-in "activity" op-unit))
 (export #t)
 
 (def date-utils (delay ((hash-ref helper-functions "DateUtils"))))
@@ -24,7 +24,7 @@
 
 (def (apart directory home id) ; => [ahead behind]
   (if (string=? home id) [0 0]
-    (remembered [directory 'apart home id] (lambda () (let (m (rx-find "^(\\d+)\\s+(\\d+)" (or (git-text directory "rev-list" "--count" "--left-right" (string-append home "..." id) "--") ""))) (if m [(string->number (caddr m)) (string->number (cadr m))] [-1 -1]))))))
+    (or (remembered [directory 'apart home id] (lambda () (let (m (rx-find "^(\\d+)\\s+(\\d+)" (or (git-text directory "rev-list" "--count" "--left-right" (string-append home "..." id) "--") ""))) (and m [(string->number (caddr m)) (string->number (cadr m))])))) [-1 -1])))
 (def (branch-object rq repo directory b home pusher?)
   (let* ((of (cut hash-ref b <>)) (name (of 'name)) (deleted? (on? (of 'is_deleted))) (id (text (of 'commit_id))) (default? (string=? name (text (hash-ref repo 'default_branch)))) (d (if (or default? deleted? (not home) (not (branch-commit directory name))) [-1 -1] (apart directory home id)))
          (person (lambda (id) (let (u (and id (> id 0) (user-by-id id))) (if u (user-object u) (void))))) (pr (row "SELECT * FROM pull_request WHERE head_repo_id = ? AND head_branch = ? AND flow = 0 ORDER BY id DESC LIMIT 1" (id-of repo) name)) (base (and pr (repo-by-id (hash-ref pr 'base_repo_id))))
@@ -82,7 +82,7 @@
          ((string=? name "") (refused (string-append label (tr-text "form.require_error")))) ((longer? name 100) (refused (string-append label (tr-text "form.max_size_error" "100"))))
          ((not (good-ref? directory (if tag? "tags" "heads") name)) (refused (string-append label (tr-text "form.git_ref_name_error" "a git reference name"))))
          (tag?
-          (cond ((not (may-tag? u repo name)) (refused (tr "repo.release.tag_name_protected")))
+          (cond ((not (may-tag? (id-of u) repo name)) (refused (tr "repo.release.tag_name_protected")))
                 ((and (not (tag-commit directory name)) (not (release-of-tag repo name))
                        (let-values (((sha count _) (tag-for! u repo name id "")))
                          (and sha (begin (insert! "release" 'repo_id (id-of repo) 'publisher_id (id-of u) 'tag_name name 'original_author "" 'original_author_id 0 'lower_tag_name (string-downcase name) 'target (if (string=? kind "branch") from id) 'title "" 'sha1 sha 'num_commits count 'note "" 'is_draft 0 'is_prerelease 0 'is_tag 1 'created_unix (now)) #t))))
@@ -99,8 +99,8 @@
 ;;; Who wrote a line
 
 (def (blamed directory id path ignore)      ; => ((commit [the commit before and the path there, or #f] line …) …), or #f
-  (let (out #f)
-    (let-values (((code _) (run-git directory (append ["blame" "--porcelain"] (if ignore ["--ignore-revs-file=/dev/stdin"] []) [id "--" path]) (and ignore (lambda ((in : Writer)) (in.write ignore 0 (u8vector-length ignore)))) (lambda (r) (set! out (all-of r))) seconds: 60)))
+  (let ()
+    (let-values (((code out _) (whole-git directory (append ["blame" "--porcelain"] (if ignore ["--ignore-revs-file=/dev/stdin"] []) [id "--" path]) give: (and ignore (lambda ((in : Writer)) (in.write ignore 0 (u8vector-length ignore)))) seconds: 60)))
       (and (eqv? code 0)
            (let ((before (make-hash-table-string)) (parts []) (sha #f) (lines []))
              (def (close!) (when sha (set! parts (cons (cons sha (reverse lines)) parts))))
@@ -121,9 +121,9 @@
             (begin
               (put! rq 'PageIsViewCode #t 'IsBlame #t 'RepositoryUploadEnabled #f 'RawFileLink (string-append link "/raw/" (data rq 'BranchNameSubURL) "/" (path-escape-segments path)) 'FileSize size 'FileName (entry-name e))
               (if (>= size 8388608) (put! rq 'IsFileTooLarge #t)
-                (let* ((ignore (let (i (entry-at directory id [".git-blame-ignore-revs"])) (and i (equal? (entry-type i) "blob") (not (yes? (query rq "bypass-blame-ignore"))) (blob directory i))))
+                (let* ((ignore (let (i (entry-at directory id [".git-blame-ignore-revs"])) (and i (equal? (entry-type i) "blob") (<= (or (entry-size i) 0) 1048576) (not (yes? (query rq "bypass-blame-ignore"))) (blob directory i))))
                        (without (and ignore (blamed directory id path ignore))) (parts (or without (blamed directory id path #f) (raise (plain 500 "git could not tell who wrote this.\n")))) (seen (make-hash-table-string)) (marks []) (n 0) (avatars (data-of avatar-utils)))
-                  (load-commits! directory (unique (map car parts)))
+                  (for-each (lambda (c) (when c (hash-put! seen (commit-hash c) (cons c (author c))))) (read-commits directory (unique (map car parts))))
                   (let* ((lexer "") (budget (make-budget 4)) (l (append-map* (lambda (p)
                                          (let* ((sha (car p)) (before (cadr p)) (c (or (hash-get seen sha) (let* ((c (read-commit directory sha)) (v (cons c (author c)))) (hash-put! seen sha v) v))) (c-row (car c)) (u (cdr c)) (first? #t))
                                            (map (lambda (line)
@@ -196,7 +196,9 @@
                                       (new-object 'Result 'RepoID (id-of repo) 'Filename (car f) 'CommitID id 'Language "" 'Color "" 'UpdatedUnix 0 'Lines (map (lambda (x h) (new-object 'ResultLine 'Num (car x) 'FormattedContent (html h))) lines (search-lines (car f) (map (lambda (x) (cons (shown-line (cadr x)) (cddr x))) lines)))))) l)
               'Page (pagination total size at 5 (joined (filter-map (lambda (p) (and (not (string=? (cdr p) "")) (string-append (car p) "=" (query-escape (cdr p))))) [(cons "q" words) (cons "l" (string-trim (query rq "l"))) (cons "mode" how) (cons "path" path)]) "&")))))
         (page rq 200 "repo/search")))
-    (cond ((null? rest) (of-code rq repo o mode directory refs home) (search home)) (else (at-ref rq repo o mode directory refs rest '("branch" "tag") (lambda (type name id names) (if (null? names) (search id) (not-found rq))))))))
+    (cond ((and (index-on?) (null? rest)) (of-code rq repo o mode directory refs home) (code-found-here! rq repo) (page rq 200 "repo/search"))
+          ((index-on?) (not-found rq))   ; the index has the default branch only
+          ((null? rest) (of-code rq repo o mode directory refs home) (search home)) (else (at-ref rq repo o mode directory refs rest '("branch" "tag") (lambda (type name id names) (if (null? names) (search id) (not-found rq))))))))
 
 ;;; Finding a file by its name
 
@@ -212,10 +214,10 @@
         (if (not type) (not-found rq)
           (json-answer 200
             (remembered [directory 'names id]
-              (lambda ()
+              (lambda () (parameterize ((most-of-git 33554432))
                 (let* ((all (filter-map (lambda (l) (let (m (rx-find "^(\\d+) blob [0-9a-f]+\t(.*)$" l)) (and m (caddr m)))) (split-nul (or (git-text directory "ls-tree" "-r" "-z" "--full-tree" id) ""))))
                        (vendored (if (> (length all) 20000) (map (lambda (_) #f) all) (map (lambda (n) (eq? 'yes (named? #\v n))) all))))
-                  (list-sort natural<? (filter-map (lambda (n v) (and (not v) n)) all vendored)))))))))))
+                  (list-sort natural<? (filter-map (lambda (n v) (and (not v) n)) all vendored))))))))))))
 
 ;;; The graph of commits
 
@@ -298,7 +300,7 @@
        ((string=? (car rest) "code-frequency") (with-code 'weeks (lambda () (show "repo.activity.navbar.code_frequency" 'PageIsCodeFrequency))))
        ((string=? (car rest) "recent-commits") (with-code 'weeks (lambda () (show "repo.activity.navbar.recent_commits" 'PageIsRecentCommits)))) (else (not-found rq))))))
 (define-repo-page! "activity_author_data"
-  (lambda (rq repo o mode directory refs home rest) (if (or (null? rest) (null? (cdr rest))) (let-values (((_ since) (since-of (if (pair? rest) (car rest) "")))) (json-answer 200 (busiest directory since))) (not-found rq))))
+  (lambda (rq repo o mode directory refs home rest) (if (and (can? mode repo 1 1) (or (null? rest) (null? (cdr rest)))) (let-values (((_ since) (since-of (if (pair? rest) (car rest) "")))) (json-answer 200 (busiest directory since))) (not-found rq))))
 
 ;;; Who wrote how much, week by week. Counting the whole history takes a while: it is done aside, two at a time, and asked for again (202) until it is there.
 
@@ -317,6 +319,7 @@
 (def (count-weeks! key)
   (let (v (with-catch (lambda (e) (log-line "counting commits: " (call-with-output-string (cut display-exception e <>))) #f) (lambda () (weeks-of (car key) (cdr key)))))
     (with-lock counted-lock (lambda () (if v (hash-put! counted key v) (hash-remove! counted key))))))
+(def (all-read! directory arguments take) (let-values (((code errors) (run-git directory arguments #f take seconds: 3600))) (unless (eqv? code 0) (error "git could not count all" errors))))
 (def (weeks-of directory id)
   (let ((people (make-hash-table-string)) (known (make-hash-table-string)) (name #f) (email #f) (week #f) (state 0))
     (def (add! who fields added removed)
@@ -333,7 +336,7 @@
                     (let ((number (lambda (rx) (let (m (rx-find rx l)) (if m (string->number (cadr m)) 0)))))
                       (let ((added (number "(\\d+) insertion")) (removed (number "(\\d+) deletion"))) (unless (or (string=? name "") (string=? email "")) (let (p (person)) (add! (car p) (cdr p) added removed) (add! "total" ["name" "Total" "login" "" "avatar_link" "" "home_link" ""] added removed))) (set! state 0))))))
         (else (when (string=? l "---") (set! state 1)))))
-    (run-git directory ["log" "--shortstat" "--no-merges" "--pretty=format:---%n%aN%n%aE%n%as" id] #f
+    (all-read! directory ["log" "--shortstat" "--no-merges" "--pretty=format:---%n%aN%n%aE%n%as" id]
              (lambda (r) (let (rest "") (drain r (lambda (b n) (let* ((s (string-append rest (bytes->text b n))) (l (string-split s #\newline)) (whole? (string-suffix? "\n" s)))
                                                                 (let loop ((l l)) (cond ((null? l) (set! rest "")) ((and (null? (cdr l)) (not whole?)) (set! rest (car l))) (else (line! (string-trim (car l))) (loop (cdr l)))))))) (line! (string-trim rest)))))
     (let* ((weeks (lambda (p) (list->vector (append-map* (lambda (w) (let (v (cdr w)) [(number->string (car w)) (vector "week" (car w) "additions" (car v) "deletions" (cadr v) "commits" (caddr v))])) (list-sort (lambda (a b) (string<? (number->string (car a)) (number->string (car b)))) (hash->list (vector-ref p 2)))))))
@@ -366,7 +369,7 @@
                                               (cond ((and me (on? (hash-ref me 'is_admin))) "") (me " AND (action.act_user_id = ? OR action.act_user_id IN (SELECT id FROM user WHERE keep_activity_private = 0 AND visibility IN (0, 1)))") (else " AND action.act_user_id IN (SELECT id FROM user WHERE keep_activity_private = 0 AND visibility = 0)"))
                                               (if day " AND action.created_unix >= ? AND action.created_unix <= ?" ""))
                                       (append [(id-of repo)] (if (and me (not (on? (hash-ref me 'is_admin)))) [(id-of me)] []) (if day [day (+ day 86399)] [])))))
-          (let* ((shown? (lambda (a) (let (k (hash-ref a 'op_type)) (can? mode repo (cond ((memv k '(5 9 16 17 18 19 20)) 1) ((memv k '(6 10 12 13)) 2) ((memv k '(7 11 14 15 21 22 23 25 26 27)) 3) ((eqv? k 24) 4) (else (or (find (lambda (n) (can? mode repo n 1)) '(1 2 3 4)) 1))) 1))))
+          (let* ((shown? (lambda (a) (let (unit (op-unit (hash-ref a 'op_type))) (can? mode repo (or unit (find (lambda (n) (can? mode repo n 1)) '(1 2 3 4)) 1) 1))))
                  (l (filter shown? (apply rows (string-append "SELECT action.*" from " ORDER BY action.created_unix DESC, action.id DESC LIMIT 60") given))))
             (feed-answer note?: #t (tr-text "home.feed_of" (string-append (hash-ref repo 'owner_name) "/" (hash-ref repo 'name))) (string-append (app-url) (path-escape (hash-ref repo 'owner_name)) "/" (path-escape (hash-ref repo 'name))) (text (hash-ref repo 'description))
               (first-of (filter-map (cut feed-item <> me) l) 30) atom?)))))))

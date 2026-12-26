@@ -37,9 +37,9 @@
                      (let (a (add-file! (call-user c) (call-repo c) #f name kept "" (row-id i) (if m (row-id m) 0)))
                        ;; as if the text had been changed, which it wasn't
                        (if m (rewrite-comment! (call-user c) (call-repo c) i m (text (hash-ref m 'content)) (hash-ref m 'content_version)) (rewrite! (call-user c) (call-repo c) i (text (hash-ref i 'content)) (hash-ref i 'content_version)))
-                       (if at (begin (run! "UPDATE attachment SET created_unix = ? WHERE id = ?" at (row-id a)) (row "SELECT * FROM attachment WHERE id = ?" (row-id a))) a)))))
+                       (if at (begin (run! "UPDATE attachment SET created_unix = ? WHERE id = ?" at (row-id a)) (row "SELECT * FROM attachment WHERE id = ?" (row-id a))) a))) (text (hash-ref (or m i) 'content))))
             (set! done? #t) (json 201 (file-brief a)))))
-      (when (and kept (not done?)) (delete-file (file-path (car kept)))))))
+      (when (and kept (not done?)) (drop-kept! (car kept))))))
 (def (rename c i m id)
   (let (given (body c '(("name" text) ("browser_download_url" text))))
     (may-attach! c i m)

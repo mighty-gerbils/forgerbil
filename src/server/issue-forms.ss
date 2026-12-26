@@ -17,6 +17,7 @@
 (def (yes? s) (and (member s '("1" "t" "T" "true" "TRUE" "True" "on")) #t))
 (def (longer? s most) (> (string-length s) most))
 (def (blank-text? s) (string=? (string-trim s) ""))
+(def (too-long-error) (json-answer 400 (go-map 'errorMessage (string-append (tr-text "form.Content") (tr-text "form.max_size_error" (number->string most-written))) 'renderFormat "text")))
 (def (refused why i)                        ; why an issue can't be closed or opened, in words
   (case why
     ((blocked) (json-error (if (pull? i) "repo.pulls.blocked_by_user" "repo.issues.blocked_by_user")))
@@ -25,6 +26,10 @@
 
 ;; opening a closed pull request again needs its branches looked at: pulls.ss. (u repo i directory) => #t, or why not: [key of the words, what is in them …]
 (def reopen-pull (make-parameter #f))
+;; before the transaction that does it, for who may do it: the new commits of a closed pull request's branch are fetched. That can take long, and everybody waits for a transaction. (i)
+(def bring-head (make-parameter void))
+(def (may-reopen? u repo mode i)
+  (and (pull? i) (closed? i) (or (write? mode repo i) (and (mine? u i) (not (on? (hash-ref i 'is_locked))))) (not (blocked-here? u repo i))))
 (def after-delete (make-parameter void))    ; (directory i): a pull request's ref in the repository goes too
 
 ;;; One issue: POST /issues/N/action and /pulls/N/action
@@ -46,6 +51,7 @@
   (lambda (rq u repo o mode directory i form rest)
     (let ((content (form-value form "content")) (files (sent-files form)) (status (form-value form "status")) (link (link-to-issue repo i)))
       (cond
+       ((too-long? content) (too-long-error))
        ((and (on? (hash-ref i 'is_locked)) (not (write? mode repo i)) (not (on? (hash-ref u 'is_admin)))) (json-error "repo.issues.comment_on_locked"))
        ((and (or (not (string=? content "")) (pair? files)) (blocked-here? u repo i)) (json-error "repo.comment.blocked_by_user"))
        (else
@@ -71,7 +77,7 @@
     (json-answer 200 (go-map 'content shown 'contentVersion version 'attachments (html (fragment rq "repo/issue/view_content/attachments" (go-map 'ctxData (rq-data rq) 'Attachments attachments 'RenderedContent shown)))))))
 (define-action! "content"
   (lambda (rq u repo o mode directory i form rest)
-    (cond ((not (or (mine? u i) (write? mode repo i))) (forbidden))
+    (cond ((not (or (mine? u i) (write? mode repo i))) (forbidden)) ((too-long? (form-value form "content")) (too-long-error))
           ((rewrite! u repo i (form-value form "content") (whole (form-value form "content_version"))) => (lambda (i) (changed-files! u repo i 0 form) (text-answer rq (text (hash-ref i 'content)) (hash-ref i 'content_version) (attachments-of (id-of i) 0))))
           (else (json-error (if (pull? i) "repo.pulls.edit.already_changed" "repo.issues.edit.already_changed"))))))
 
@@ -186,6 +192,7 @@
      ((and (pair? (cdr rest)) (string=? (cadr rest) "reactions")) (if (memv (hash-ref c 'type) '(0 21 22)) (reaction-answer rq u i (id-of c) form (cddr rest) (string-append (repo-link repo) "/comments/" (number->string (id-of c)))) (make-answer 204 [] (u8vector))))
      ((not (or mine? (write? mode repo i))) (forbidden))
      ((not (memv (hash-ref c 'type) '(0 21 22))) (make-answer 204 [] (u8vector)))
+     ((and (null? (cdr rest)) (too-long? (form-value form "content"))) (too-long-error))
      ((null? (cdr rest))
       (let (new (rewrite-comment! u repo i c (form-value form "content") (whole (form-value form "content_version"))))
         (if new (begin (changed-files! u repo i (id-of c) form) (text-answer rq (text (hash-ref new 'content)) (hash-ref new 'content_version) (attachments-of (id-of i) (id-of c)))) (json-error "repo.comments.edit.already_changed"))))
@@ -235,13 +242,13 @@
 ;; the text of what is opened: filled in by a form of the repository's, or as it was written
 (def (written-text repo form)
   (let* ((file (form-value form "template-file")) (t (and (not (string=? file "")) (let-values (((t bad) (template-here repo [file]))) t)))) (if t (form->markdown t (cut form-value form <>)) (form-value form "content"))))
-(def (new-issue-form rq u repo o mode directory form)
+(def (new-issue-form rq u repo o mode directory form content)
   (let* ((title (form-value form "title")) (write? (can? mode repo 2 2)) (chosen (lambda (name) (if write? (filter (lambda (n) (> n 0)) (map whole (string-split (form-value form name) #\,))) []))) (assignees (append (chosen "assignee_ids") (chosen "assignee_id"))) (milestone (if write? (whole (form-value form "milestone_id")) 0)) (project-id (if write? (whole (form-value form "project_id")) 0)) (project (project-by-id project-id)))
     (cond
      ((not (can? mode repo 2 1)) (not-found rq)) ((blank-text? title) (json-error "repo.issues.new.title_empty")) ((longer? title 255) (json-answer 400 (go-map 'errorMessage (string-append "form.Title" (tr-text "form.max_size_error" "255")) 'renderFormat "text")))
      ((not (andmap (cut assignable? repo <>) assignees)) (plain 400 "This user can't be assigned.\n")) ((blocked? u (hash-ref repo 'owner_id)) (json-error "repo.issues.blocked_by_user"))
      ((and (> project-id 0) (why-not-into u repo mode project)) => (cut not-into <> rq))
-     (else (let (i (new-issue! u repo title (written-text repo form) milestone (chosen "label_ids") assignees (let (ref (form-value form "ref")) (if (and write? (rx-find "^refs/(?:heads|tags)/[^\\s]{1,200}$" ref)) ref "")) files: (sent-files form)))
+     (else (let (i (new-issue! u repo title content milestone (chosen "label_ids") assignees (let (ref (form-value form "ref")) (if (and write? (rx-find "^refs/(?:heads|tags)/[^\\s]{1,200}$" ref)) ref "")) files: (sent-files form)))
              (announce-issue! u repo i) (when project (set-project! u repo i project)) (go-to (if (and project (string=? (form-value form "redirect_after_creation") "project")) (project-link project) (link-to-issue repo i))))))))
 
 ;;; Where a form goes
@@ -268,11 +275,15 @@
           (let ((form (form rq)) (o (assign-repo! rq owner repo mode)))
             (put! rq 'repo-row repo)
             (handler rq u repo o mode (repo-path repo) (cdr rest) form))))))))
+;; the text that a form brings: read before its transaction
+(def (texts-of form) (let (s (form-value form "content")) (if (or (not (string? s)) (string=? s "") (too-long? s)) [] [s])))
 (def (issue-form at-pulls?)
   (lambda (rq u repo o mode directory rest form)
     (cond
      ((null? rest) (not-found rq))
-     ((and (not at-pulls?) (equal? rest '("new"))) (in-transaction (lambda () (new-issue-form rq u repo o mode directory form))))
+     ((and (not at-pulls?) (equal? rest '("new")))
+      (let (content (if (can? mode repo 2 1) (written-text repo form) ""))
+        (if (too-long? content) (too-long-error) (reading [content] (lambda () (in-transaction (lambda () (new-issue-form rq u repo o mode directory form content))))))))
      ((and (equal? (rq-method rq) "DELETE") (= (length rest) 2) (string=? (car rest) "unpin"))
       (let (i (issue-row repo (whole (cadr rest)))) (if (and i (at-least? mode 3)) (begin (in-transaction (lambda () (unpin! u repo i))) (make-answer 204 [] (u8vector))) (not-found rq))))
      ((equal? rest '("move_pin"))
@@ -280,11 +291,19 @@
      ((and (not at-pulls?) (null? (cdr rest)) (hash-get singles (car rest))) => (lambda (handler) (handler rq u repo o mode directory form)))
      ((equal? rest '("attachments" "remove")) ((hash-get singles "attachments/remove") rq u repo o mode directory form))
      ((and (null? (cdr rest)) (hash-get batches (car rest)))
-      => (lambda (handler) (let (issues (named-issues repo mode form)) (if (and issues (writable? mode repo issues)) (in-transaction (lambda () (handler rq u repo o mode directory issues form))) (not-found rq)))))
+      => (lambda (handler) (let (issues (named-issues repo mode form)) (if (and issues (writable? mode repo issues))
+                                                                 (begin
+                                                                   (when (and (string=? (car rest) "status") (not (string=? (form-value form "action") "close"))) (for-each (lambda (i) (when (may-reopen? u repo mode i) ((bring-head) i))) issues))
+                                                                   (in-transaction (lambda () (handler rq u repo o mode directory issues form))))
+                                                                 (not-found rq)))))
      ((and (pair? (cdr rest)) (rx-find "^[1-9][0-9]{0,14}$" (car rest)) (hash-get actions (cadr rest)))
       => (lambda (handler)
            (let (i (issue-row repo (string->number (car rest))))
-             (if (and i (can? mode repo (if (pull? i) 3 2) 1)) (in-transaction (lambda () (handler rq u repo o mode directory i form (cddr rest)))) (not-found rq)))))
+             (if (and i (can? mode repo (if (pull? i) 3 2) 1))
+               (begin
+                 (when (and (string=? (cadr rest) "comments") (string=? (form-value form "status") "reopen") (may-reopen? u repo mode i)) ((bring-head) i))
+                 (reading (if (string=? (cadr rest) "title") [(text (hash-ref i 'content))] (texts-of form)) (lambda () (in-transaction (lambda () (handler rq u repo o mode directory i form (cddr rest)))))))
+               (not-found rq)))))
      ((and at-pulls? (pair? (cdr rest)) (rx-find "^[1-9][0-9]{0,14}$" (car rest)) (hash-get long-actions (cadr rest)))
       => (lambda (handler)
            (let (i (issue-row repo (string->number (car rest))))
@@ -292,7 +311,7 @@
      (else (not-found rq)))))
 (define-form! "issues" (issue-form #f))
 (define-form! "pulls" (issue-form #t))
-(define-form! "comments" (lambda (rq u repo o mode directory rest form) (if (null? rest) (not-found rq) (in-transaction (lambda () (comment-form rq u repo o mode directory rest form))))))
+(define-form! "comments" (lambda (rq u repo o mode directory rest form) (if (null? rest) (not-found rq) (reading (texts-of form) (lambda () (in-transaction (lambda () (comment-form rq u repo o mode directory rest form))))))))
 (define-form! "markup"                      ; the Preview tab
   (lambda (rq u repo o mode directory rest form)
     (let ((s (form-value form "text")) (mode (form-value form "mode")))

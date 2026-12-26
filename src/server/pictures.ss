@@ -1,8 +1,8 @@
 ;;; pictures.ss: pictures of people, organisations and repositories (services/user/avatar.go, services/repository/avatar.go, modules/avatar).
 ;;; They are kept as they were sent, under a name made of what they hold and whose they are. Forgejo makes larger ones than
 ;;; AVATAR_MAX_ORIGIN_SIZE smaller; here nothing decodes them, only their first bytes are looked at.
-(import :std/string/misc "../text/patterns" :std/encoding/hex (only-in :std/crypto/digest sha256) (only-in :std/crypto/random random-bytes) :std/encoding/base64
-        "../template/value" "settings" "locale" "db" "model" (only-in "orgs" draw-picture!) (only-in "files" make-folders!) (only-in "issue-write" id-of now))
+(import :std/string/misc "../text/patterns" :std/encoding/hex (only-in :std/crypto/digest sha256) :std/encoding/base64
+        "../template/value" "settings" "locale" "db" "model" (only-in "orgs" draw-picture!) (only-in "storage" kept-size keep-whole! forget-kept!) (only-in "issue-write" id-of now))
 (export picture-fault give-picture! drop-picture! picture-form! picture-size)
 
 ;;; What a picture is: (kind width height), or #f: none that is taken
@@ -35,11 +35,10 @@
 
 ;;; Where they lie. kind: user (organisations too) or repository; x: its row. Not in a transaction: the file comes first, the old one goes last
 
-(def (folder-of kind) (string-append (data-path) (if (eq? kind 'user) "/avatars" "/repo-avatars")))
+(def (area-of kind) (if (eq? kind 'user) "avatars" "repo-avatars"))
 (def (give-picture! kind x bytes)
-  (let* ((name (hex-encode (sha256 (u8vector-append (string->utf8 (string-append (number->string (id-of x)) "-")) bytes)))) (path (string-append (folder-of kind) "/" name)))
-    (make-folders! (folder-of kind))
-    (unless (file-exists? path) (let (aside (string-append path "." (hex-encode (random-bytes 8)))) (call-with-output-file aside (lambda (o) (write-u8vector bytes o))) (rename-file aside path)))
+  (let (name (hex-encode (sha256 (u8vector-append (string->utf8 (string-append (number->string (id-of x)) "-")) bytes))))
+    (unless (kept-size (area-of kind) name) (keep-whole! (area-of kind) name bytes))
     (now-has! kind x name 1)))
 (def (drop-picture! kind x)                 ; somebody without one gets the one drawn for them
   (now-has! kind x (if (and (eq? kind 'user) (not (eqv? (hash-ref x 'type) 1))) (let (email (text (hash-ref x 'email))) (draw-picture! (if (string=? email "") (hash-ref x 'name) email))) "") 0))
@@ -47,7 +46,7 @@
   (let (old (text (hash-ref x 'avatar)))
     (if (eq? kind 'user) (run! "UPDATE user SET avatar = ?, use_custom_avatar = ?, updated_unix = ? WHERE id = ?" name own (now) (id-of x)) (run! "UPDATE repository SET avatar = ? WHERE id = ?" name (id-of x)))
     (when (and (rx-find "^[0-9a-f-]{1,100}$" old) (not (string=? old name)) (not (value (if (eq? kind 'user) "SELECT id FROM user WHERE avatar = ? LIMIT 1" "SELECT id FROM repository WHERE avatar = ? LIMIT 1") old)))
-      (for-each (lambda (end) (with-catch void (lambda () (let (p (string-append (folder-of kind) end old)) (when (file-exists? p) (delete-file p)))))) '("/" "/resized/64/" "/resized/128/")))))
+      (for-each (lambda (folder) (forget-kept! (area-of kind) (string-append folder old))) '("" "resized/64/" "resized/128/")))))
 
 (set-drawer!
  (lambda (u)

@@ -54,7 +54,7 @@
        (new-folder! aside "sha1" (usual-branch)) (finish-folder! aside #f)
        (let (moved? #f)
          (with-catch
-          (lambda (e) (when moved? (with-catch void (lambda () (remove-folder! place)))) (raise e))
+          (lambda (e) (when moved? (if (unsettled? e) (log-line "error: look whether the database has this repository; if not, its folder has to go: " place) (with-catch void (lambda () (remove-folder! place))))) (raise e))
           (lambda ()
             (in-transaction
              (lambda ()
@@ -66,18 +66,20 @@
                  (rename-file aside place) (set! moved? #t)
                  repo))))))))))
 ;; the work itself: takes minutes. => #f, or why not. until: stop?
-(def (bring! doer repo r service given until say)
-  (with-catch (lambda (e) (if (fault-of-forge? e) (fault-of-forge-words e) (raise e)))
+(def (bring! doer repo r service given stop? say)
+  (let* ((late? (late-after 259200)) (until (lambda () (or (late?) (stop?)))) (words (lambda (why) (if (and why (late?)) "This took more than three days, so it was given up." why))))
+   (with-catch (lambda (e) (cond ((late?) (words #t)) ((fault-of-forge? e) (fault-of-forge-words e)) (else (raise e))))
     (lambda ()
       (drop-items! repo)
       (let* ((token (or (given "token") "")) (f (and (forge? service) (open-forge service r token doer until))) (info (and f (forge-info f))))
         (say "migrate.in_progress.git")
-        (bring-code! doer repo (for-git r service token info) f info given until say)))))
+        (words (bring-code! doer repo (for-git r service token info) f info given until say)))))))
+(def (late-after seconds) (let (end (+ (current-seconds) seconds)) (lambda () (> (current-seconds) end))))
 (def (forge? service) (and (assv service kinds*) #t))
 ;; where git finds it, with what it says who asks. Another host than the one named never gets these
 (def (for-git r service token info)
   (let ((there (or (and info (hash-ref info 'clone)) r)) (token (string-trim (car (string-split (string-append token ",") #\,)))))
-    (let-values (((user password) (cond ((string=? token "") (values (remote-user r) (remote-password r))) ((eqv? service 5) (values token "")) (else (values "oauth2" token)))))
+    (let-values (((user password) (cond ((dialect-for service) (apply values (git-person service r token))) ((string=? token "") (values (remote-user r) (remote-password r))) ((eqv? service 5) (values token "")) (else (values "oauth2" token)))))
       (make-remote (remote-scheme there) user password (remote-host there) (remote-port there) (remote-path there)))))
 (def (bring-code! doer repo r f info given until say)
   (let* ((owner (user-by-id (hash-ref repo 'owner_id))) (found (allowed-remote! r doer #f)) (mirror? (on? (hash-ref repo 'is_mirror))) (interval (or (interval-of (or (given "interval") "")) (usual-interval))) (seconds (seconds-for "MIGRATE" 600))
@@ -113,7 +115,7 @@
 (def (swap-in! repo aside aside-wiki home wiki-home format mirror ready?) ; ready?: nothing else is to come
   (let* ((path (repo-path repo)) (wiki (wiki-path repo)) (old (string-append (repositories) "/.forgerbil-gone-" (hex-encode (random-bytes 12)))) (size (folder-size aside)) (moves []) (move! (lambda (from to) (rename-file from to) (set! moves (cons (cons from to) moves)))))
     (let (new (with-catch
-               (lambda (e) (for-each (lambda (m) (with-catch void (lambda () (rename-file (cdr m) (car m))))) moves) (raise e))
+               (lambda (e) (for-each (lambda (m) (if (unsettled? e) (log-line "error: look whether the database has repository " (id-of repo) " as finished. If not, this folder has to be moved back by hand, from " (cdr m) " to " (car m)) (with-catch void (lambda () (rename-file (cdr m) (car m)))))) moves) (raise e))
                (lambda ()
                  (in-transaction
                   (lambda ()
@@ -145,7 +147,7 @@
                      "Releases" (item "releases") "Comments" (or (item "issues") (item "pull_requests")) "PullRequests" (item "pull_requests") "ReleaseAssets" #f "MigrateToRepoID" 0 "mirror_interval" (or (given "interval") "")])))))
 ;; => the repository's row, with status 1; the work begins
 (def (take-over! doer owner name r service given)
-  (allowed-remote! r doer #f) (when (forge? service) (address-parts r)) (enough-room! owner "size:repos:all")
+  (allowed-remote! r doer #f) (when (forge? service) (address-parts r service)) (enough-room! owner "size:repos:all")
   (let* ((task #f)
          (repo (place-for! doer owner name r service given
                  (lambda (repo)
@@ -175,7 +177,7 @@
 (def (give-up! repo) (let (t (task-of repo)) (when t (run! "UPDATE task SET status = 3, message = 'canceled' WHERE id = ? AND status IN (0, 1)" (id-of t)))))
 ;; for who waits for the answer: => the new row; raises (cons 'why words) when it can't be brought
 (def (take-over-now! doer owner name r service given)
-  (allowed-remote! r doer #f) (when (forge? service) (address-parts r)) (enough-room! owner "size:repos:all")
+  (allowed-remote! r doer #f) (when (forge? service) (address-parts r service)) (enough-room! owner "size:repos:all")
   (let* ((repo (place-for! doer owner name r service given void)) (gone! (lambda () (with-catch (lambda (e) (log-line "error: what was begun of " (repo-link repo) " can't be removed")) (lambda () (run! "UPDATE repository SET status = 0 WHERE id = ?" (id-of repo)) (delete-repo! doer (repo-by-id (id-of repo)))))))
          (why (with-catch (lambda (e) (gone!) (raise e)) (lambda () (bring! doer repo r service given false void)))))
     (when why (gone!) (raise (cons 'why why)))
@@ -196,10 +198,29 @@
 (def (alone key work)                       ; => what work gives, or #f when it is being done already
   (if (with-lock at-once-lock (lambda () (and (not (hash-ref at-once key #f)) (begin (hash-put! at-once key #t) #t))))
     (unwind-protect (work) (with-lock at-once-lock (lambda () (hash-remove! at-once key)))) #f))
+;; one thing at a time for each person: whose other work isn't over puts it aside until then, and the line goes on with others'
+(def put-off (make-hash-table))
+(def (one-each! l who x work)
+  (when (with-lock at-once-lock
+          (lambda () (if (hash-ref at-once who #f) (let (waits (hash-ref put-off who [])) (unless (member x waits) (hash-put! put-off who (append waits [x]))) #f) (begin (hash-put! at-once who #t) #t))))
+    (unwind-protect (work)
+      (let (next (with-lock at-once-lock
+                   (lambda () (hash-remove! at-once who) (let (waits (hash-ref put-off who [])) (and (pair? waits) (begin (if (null? (cdr waits)) (hash-remove! put-off who) (hash-put! put-off who (cdr waits))) (car waits)))))))
+        (when next (put-in-line! l next))))))
+(def (mirrors-at-rest?) (and (andmap (lambda (l) (null? (line-items l))) [takings pulls pushings]) (with-lock at-once-lock (lambda () (zero? (hash-length at-once))))))
 (def (start-mirrors!)
   (for-each (lambda (r) (put-in-line! takings (id-of r))) (rows "SELECT id FROM task WHERE type = 0 AND status IN (0, 1) ORDER BY id")) ; what a stop has interrupted
-  (for-each (lambda (_) (work-on! takings run-taking!) (work-on! pulls pull-mirror!) (work-on! pushings push-mirror!)) (iota 2)))
-(define-task! "update_mirrors" #t "@every 10m"
+  ;; the line of what is to be pushed at once isn't kept: so again whatever has changed since its last push
+  (when (mirrors-on?)
+    (for-each (lambda (r) (put-in-line! pushings (id-of r))) (rows "SELECT p.id FROM push_mirror p JOIN repository r ON r.id = p.repo_id WHERE p.sync_on_commit = 1 AND r.is_archived = 0 AND r.status = 0 AND r.updated_unix >= p.last_update ORDER BY p.id")))
+  ;; begun for somebody who waited for the answer, by this server or by Forgejo. Nobody goes on with it, but it isn't ours to throw away
+  (for-each (lambda (r) (log-line "warning: the repository " (hash-ref r 'owner_name) "/" (hash-ref r 'name) " was being brought here when the server stopped, and nothing goes on with it. An administrator can delete it"))
+            (rows "SELECT r.owner_name, r.name FROM repository r WHERE r.status = 1 AND NOT EXISTS (SELECT 1 FROM task t WHERE t.repo_id = r.id AND t.type = 0) ORDER BY r.id"))
+  (def (work! l n whose work) (for-each (lambda (_) (work-on! l (lambda (id) (one-each! l (cons work (value whose id)) id (lambda () (work id)))))) (iota n)))
+  (work! takings 8 "SELECT doer_id FROM task WHERE id = ?" run-taking!)
+  (work! pulls 4 "SELECT owner_id FROM repository WHERE id = ?" pull-mirror!)
+  (work! pushings 4 "SELECT r.owner_id FROM push_mirror p JOIN repository r ON r.id = p.repo_id WHERE p.id = ?" push-mirror!))
+(define-task! "update_mirrors" #t "@every 10m" there?: mirrors-on?
   (lambda ()
     (when (mirrors-on?)
       (let ((most (lambda (key) (or (string->number (setting (string-append "cron.update_mirrors." key) "50")) 50))))
@@ -229,8 +250,9 @@
                      (when (and w (equal? (remote-host w) (remote-host r)) (equal? (remote-scheme w) (remote-scheme r)))
                        (let-values (((code words) (fetch! wiki (make-remote (remote-scheme w) (remote-user r) (remote-password r) (remote-host w) (remote-port w) (remote-path w)) found #t seconds)))
                          (unless (eqv? code 0) (log-line "error: the wiki of the mirror " full ": " (said code words)))))))
-                 (when (and (on? (hash-ref m 'lfs_enabled)) (lfs-on?)) (bring-lfs! repo owner (lfs-endpoint r (text (hash-ref m 'lfs_endpoint))) false))
+                 (when (and (on? (hash-ref m 'lfs_enabled)) (lfs-on?)) (bring-lfs! repo owner (lfs-endpoint r (text (hash-ref m 'lfs_endpoint))) (late-after (max 1800 seconds)))) ; what is missing then comes with the next round
                  (pulled! owner repo directory changes)
+                 (with-catch (lambda (e) (log-line "error: tags of the mirror " full ": " (call-with-output-string (cut display-exception e <>)))) (lambda () (tags-known! repo))) ; also those that came just before the server stopped: git has them, so they are no change any more
                  (run! "UPDATE mirror SET updated_unix = ?, next_update_unix = ? WHERE id = ?" (now) (next-after (or (value "SELECT \"interval\" FROM mirror WHERE id = ?" (id-of m)) 0)) (id-of m))
                  #t)))))))))
 (def (fetch! directory r found prune? seconds)
@@ -348,7 +370,7 @@
         (git-text path "config" "--unset-all" (string-append "remote." name ".fetch")) ; older Forgejos wrote one: it would bring back what was pushed
         (with-key (and ssh? (or (unseal (secret-key) "pushmirror" "private_key" (id-of m) (or (hash-ref m 'private_key) (u8vector))) (error "the key can't be read")))
           (lambda (key)
-            (when (and code? (not ssh?) (lfs-on?)) (send-lfs! repo owner (lfs-endpoint r "")))
+            (when (and code? (not ssh?) (lfs-on?)) (send-lfs! repo owner (lfs-endpoint r "") (late-after (max 1800 (seconds-for "MIRROR" 300)))))
             (let-values (((code words) (git-away path r found ["push" "-f" "--mirror" "--" name] (seconds-for "MIRROR" 300) key: key)))
               (if (eqv? code 0) #f (string-append "push failed: " (without-persons (string-trim words)))))))))))
 (def (with-key private use)

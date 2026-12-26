@@ -19,7 +19,7 @@
       (let (copy (string-append file ".before-17.0.4-" (number->string (current-seconds))))
         (log-line "forgerbil: this database is of an older Forgejo. Keeping it as " copy)
         (run! "VACUUM INTO ?" copy)))
-    (in-transaction
+    (patiently 7200 (lambda () (in-transaction ; one statement may change every row of a table
      (lambda ()
        (for-each
         (lambda (p)
@@ -28,7 +28,7 @@
             (for-each (cut do! <> file) (cdr p))
             (run! "INSERT INTO forgejo_migration (id, created_unix) VALUES (?, ?)" (car p) (current-seconds))))
         all)
-       (run! "UPDATE forgejo_sem_ver SET version = ?" "17.0.4+gitea-1.22.0")))
+       (run! "UPDATE forgejo_sem_ver SET version = ?" "17.0.4+gitea-1.22.0")))))
     (look-at-tables-again!)
     (log-line "forgerbil: the database is Forgejo 17.0.4's now, " (length names) " changes in " (inexact->exact (ceiling (- (time->seconds (current-time)) at))) " s")))
 (def (do! line file)

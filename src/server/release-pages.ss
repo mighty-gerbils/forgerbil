@@ -104,7 +104,7 @@
                (vector (if (on? (hash-ref r 'is_tag)) (hash-ref r 'tag_name) (text (hash-ref r 'title))) link "" (string-append (number->string (id-of r)) ": " link) (hash-ref r 'created_unix) (display-name u) (cdr (identity u)) (go-text (marked (hash-ref r 'note) rq names)))))
            (rows (string-append "SELECT * FROM release WHERE repo_id = ? AND is_draft = 0" (if releases? " AND is_tag = 0" "") " ORDER BY created_unix DESC, id DESC LIMIT ?") (id-of repo) feed-size))
       atom?)))
-(def feed-size 30)
+(def feed-size 1000)                         ; Forgejo's has no end; each brings its text, rendered
 
 ;;; The form for a new release and for one that is there
 
@@ -217,7 +217,7 @@
               (cond
                ((not kept) (plain 413 "This file is too large.\n")) ((or (not name) (string=? name "") (not (no-nul? name))) (plain 400 "There is no file in this form.\n")) ((not (file-allowed? (types) name (car kept))) (plain 400 "This file extension or type is not allowed to be uploaded.\n"))
                (else (let (a (add-file! u repo #f name kept "")) (set! done? #t) (json-answer 200 (go-map 'uuid (hash-ref a 'uuid)))))))
-            (when (and kept (not done?)) (delete-file (file-path (car kept)))))))))))
+            (when (and kept (not done?)) (drop-kept! (car kept))))))))))
 (def (reads-issues? mode repo) (or (can? mode repo 2 1) (can? mode repo 3 1)))
 (define-raw-form! "releases/attachments" (upload-form writes? types-for-releases))
 (define-raw-form! "issues/attachments" (upload-form reads-issues? types-for-issues))

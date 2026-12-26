@@ -48,18 +48,18 @@
 ;;; Tar
 
 ;; each: (lambda (name size (lambda (most) bytes)) …) for every plain file; what it doesn't read is skipped. A true answer ends it and is the result
-(def (tar-find open each most: (most 1073741824) all?: (all? #f)) ; most: bytes altogether, unpacked; all?: folders and links too, as empty ones
+(def (tar-find open each most: (most 1073741824) all?: (all? #f)) ; most: bytes altogether, unpacked, in two million parts at most; all?: folders and links too, as empty ones
   (call-with-reader* open
     (lambda ((r : Reader))
-      (let ((block (make-u8vector 512)) (sink (make-u8vector 65536)) (left most))
+      (let ((block (make-u8vector 512)) (sink (make-u8vector 65536)) (left most) (parts 2000000) (names 134217728))
         (def (full! b n) (let loop ((at 0)) (if (= at n) #t (let (k (r.read b at n 0)) (if (zero? k) (if (zero? at) #f (bad-archive "it ends too early")) (loop (+ at k)))))))
         (def (spend! n) (set! left (- left n)) (when (< left 0) (bad-archive "it unpacks to too much")))
         (def (skip! n) (spend! n) (let loop ((n n)) (when (> n 0) (let (k (r.read sink 0 (min n 65536) 0)) (when (zero? k) (bad-archive "it ends too early")) (loop (- n k))))))
         (def (text at n) (let (to (let loop ((i at)) (if (or (= i (+ at n)) (zero? (u8vector-ref block i))) i (loop (+ i 1))))) (name-text (subu8vector block at to))))
         (def (number at n) (if (> (u8vector-ref block at) 127) (bad-archive "a file in it is too big") (or (string->number (string-trim (text at n)) 8) 0)))
-        (def (take n) (when (> n 1048576) (bad-archive "a name in it is too long")) (spend! n) (let (b (make-u8vector n)) (when (> n 0) (unless (full! b n) (bad-archive "it ends too early"))) (skip! (modulo (- n) 512)) b))
+        (def (take n) (set! names (- names n)) (when (or (> n 1048576) (< names 0)) (bad-archive "a name in it is too long")) (spend! n) (let (b (make-u8vector n)) (when (> n 0) (unless (full! b n) (bad-archive "it ends too early"))) (skip! (modulo (- n) 512)) b))
         (let loop ((long #f))
-          (spend! 512)
+          (spend! 512) (set! parts (- parts 1)) (when (< parts 0) (bad-archive "it holds too many files"))
           (if (or (not (full! block 512)) (zero? (u8vector-ref block 0))) #f
             (let* ((name (text 0 100)) (size (number 124 12)) (kind (integer->char (u8vector-ref block 156))) (before (if (string-prefix? "ustar" (text 257 6)) (text 345 155) "")) (pad (modulo (- size) 512)))
               (case kind

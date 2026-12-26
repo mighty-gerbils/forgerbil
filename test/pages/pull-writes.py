@@ -68,6 +68,13 @@ def before():
 P = lambda n, a: f"{T}/pulls/{n}/{a}"; C = lambda s: f"{T}/compare/{s}"
 merge = lambda n, style, who=D, **k: post(who, P(n, "merge"), {"do": style, "merge_title_field": "", "merge_message_field": "", **k})
 # numbers: 1-34 are there; 30 clean, 31 clash (WIP), 34 given-up (closed)
+def moved_while_closed(base):
+    """39 was rebased while it was closed: reopening it writes a line for that push, in Forgejo nothing does"""
+    def sql(q): return subprocess.run(["podman", "unshare", "sqlite3", "-cmd", ".timeout 5000", f"{w.SCRATCH}/{w.FOLDER[base]}/data/forgejo.db", q], check=True, capture_output=True, text=True).stdout.split()
+    lines = f"FROM comment WHERE type = 29 AND content LIKE '%\"is_force_push\":true%' AND issue_id = (SELECT issue_id FROM pull_request WHERE base_repo_id = 5 AND \"index\" = 39) AND id > (SELECT max(id) FROM comment WHERE type = 2 AND issue_id = (SELECT issue_id FROM pull_request WHERE base_repo_id = 5 AND \"index\" = 39))"
+    n = len(sql(f"SELECT id {lines}"))
+    if base == w.OURS: sql(f"DELETE {lines}")
+    return (0, None, None, "as meant" if n == (1 if base == w.OURS else 0) else f"{n} lines")
 STEPS = [
   pushing("a branch", ("on", "feature", "o/main"), ("write", "feature.txt", "one\n", "Feature, part 1\n\ncloses #5"), ("write", "feature.txt", "one\ntwo\n", "Feature, part 2, see #6 & #30"), ("push", "feature")),
   post(D, C("main...feature"), {"title": "The *feature*", "content": "Closes #6, see #7.", "label_ids": "1", "assignee_ids": "2", "milestone_id": "1", "allow_maintainer_edit": "on"}),       # 35
@@ -86,7 +93,7 @@ STEPS = [
   post(D, f"{T}/pull/38/target_branch", {"target_branch": "main"}), post(D, f"{T}/pull/38/target_branch", {"target_branch": "same"}), post(D, f"{T}/pull/38/target_branch", {"target_branch": "nowhere"}), post(D, f"{T}/pull/38/target_branch", {"target_branch": ""}), post(D, f"{T}/pull/38/target_branch", {"target_branch": "lower"}), post(N, f"{T}/pull/38/target_branch", {"target_branch": "lower"}),
   post(D, P(39, "comments"), {"content": "", "status": "close"}), pushing("main moves", ("on", "main", "o/main"), ("write", "main.txt", "main 3\n", "On main, a third time"), ("push", "main")),
   merge(37, "rebase", delete_branch_after_merge="on"), pause(1.5), post(D, P(38, "update?style=rebase")), pause(1.2), merge(38, "rebase-merge", merge_title_field="Rebased & merged"), pause(1.5),
-  post(D, P(39, "comments"), {"content": "", "status": "reopen"}), pause(1), post(D, P(39, "comments"), {"content": "", "status": "close"}), pushing("its branch gone", ("push", ":refs/heads/upper")), post(D, P(39, "comments"), {"content": "", "status": "reopen"}),
+  post(D, P(39, "comments"), {"content": "", "status": "reopen"}), pause(1), moved_while_closed, post(D, P(39, "comments"), {"content": "", "status": "close"}), pushing("its branch gone", ("push", ":refs/heads/upper")), post(D, P(39, "comments"), {"content": "", "status": "reopen"}),
   post(D, P(34, "comments"), {"content": "", "status": "reopen"}), pause(1), pushing("a closed branch", ("push", ":refs/heads/given-up")),
   merge(36, "squash", who=R), pause(1.5), post(D, P(31, "delete")), post(D, P(33, "cleanup")), post(D, P(999, "merge")),
 ]

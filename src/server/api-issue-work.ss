@@ -1,7 +1,7 @@
 ;;; api-issue-work.ss: the API's addresses for what an issue waits for, the time spent on it, its whole history, and a search over all
 ;;; repositories (routers/api/v1/repo/{issue_dependency,issue_tracked_time,issue_stopwatch,issue_comment,issue}.go).
 (import :std/string/misc "../text/patterns"
-        "../template/value" "settings" "helpers" "db" "model" "web" "issues" (only-in "issue-view" issue-by-id may-track? tracking-on?) (only-in "issue-write" add-comment! stop-watch! now) "issue-work"
+        "../template/value" "settings" "helpers" "db" "model" "web" "issues" (only-in "issue-view" issue-by-id may-track? tracking-on? telling) (only-in "issue-write" add-comment! stop-watch! now) "issue-work"
         "api" "api-objects" (only-in "api-read" ok listed! row-id id-of the-issue talk in-time known-order words directory-of) (only-in "api-write" nothing refuse writes? writer! issue-answer) (only-in "api-orgs" team-json whole-token!))
 (export #t)
 
@@ -10,25 +10,22 @@
 (def (home c i) (if (eqv? (hash-ref i 'repo_id) (row-id (call-repo c))) (call-repo c) (repo-by-id (hash-ref i 'repo_id))))
 ;; what who asks may do where an issue is, never more than the token allows
 (def (mode-there c repo) (if (eqv? (row-id repo) (row-id (call-repo c))) (call-mode c) (mode-by c (user-by-id (hash-ref repo 'owner_id)) repo)))
-;; the person could, only the token can't: then it is told nothing
-(def (reads-without-token? c i) (let* ((r (home c i)) (owner (and r (user-by-id (hash-ref r 'owner_id))))) (and owner (can? (access-mode (call-user c) owner r) r (unit-of i) 1))))
 (def (reads-it? c i) (let (r (home c i)) (and r (can? (mode-there c r) r (unit-of i) 1))))
 (def (writes-it? c i) (let (r (home c i)) (and r (can? (mode-there c r) r (unit-of i) 2))))
 
 ;;; Dependencies
 
 (def (linked sql i) (rows (string-append "SELECT issue.* FROM issue JOIN issue_dependency d ON " sql " = ? ORDER BY issue.created_unix DESC, issue.id DESC") (row-id i)))
-;; one that who asks may not read is only said to be there; who may close this issue has to know which it is
-(def (hidden-json i repo)
+;; one that who asks may not read is only said to be there, whatever they may do with this issue
+(def (hidden-json)
   (let (t "0001-01-01T00:00:00Z")
-    (vector "id" 0 "url" (if repo (string-append (repo-api-url repo) (if (is-pull? i) "/pulls/" "/issues/") (number->string (hash-ref i 'index))) "") "html_url" (if repo (issue-url repo i) "") "number" (if repo (hash-ref i 'index) 0) "user" null "original_author" "" "original_author_id" 0 "title" (if repo (text (hash-ref i 'name)) "HIDDEN") "body" ""
-      "ref" "" "assets" [] "labels" [] "milestone" null "assignee" null "assignees" null "state" (if (and repo (on? (hash-ref i 'is_closed))) "closed" "open") "is_locked" #f "comments" 0 "created_at" t "updated_at" t "closed_at" null "due_date" null "pull_request" null
-      "repository" (if repo (vector "id" (row-id repo) "name" (hash-ref repo 'name) "owner" (hash-ref repo 'owner_name) "full_name" (string-append (hash-ref repo 'owner_name) "/" (hash-ref repo 'name))) null) "pin_order" 0)))
+    (vector "id" 0 "url" "" "html_url" "" "number" 0 "user" null "original_author" "" "original_author_id" 0 "title" "HIDDEN" "body" ""
+      "ref" "" "assets" [] "labels" [] "milestone" null "assignee" null "assignees" null "state" "open" "is_locked" #f "comments" 0 "created_at" t "updated_at" t "closed_at" null "due_date" null "pull_request" null "repository" null "pin_order" 0)))
 (define-repo-api! "issues/:/dependencies" talk #f
   (lambda (c index)
     (unless (dependencies-on? (call-repo c)) (missing))
     (let* ((i (the-issue c index)) (all (linked "d.dependency_id = issue.id WHERE d.issue_id" i)))
-      (ok (map (lambda (b) (cond ((reads-it? c b) (issue-json c b (home c b))) ((and (writes? c i) (not (reads-without-token? c b))) (hidden-json b (home c b))) (else (hidden-json b #f)))) (part-of all c))))))
+      (ok (map (lambda (b) (if (reads-it? c b) (issue-json c b (home c b)) (hidden-json))) (part-of all c))))))
 (define-repo-api! "issues/:/blocks" talk #f
   (lambda (c index)
     (let* ((i (the-issue c index)) (all (filter (cut reads-it? c <>) (part-of (linked "d.issue_id = issue.id WHERE d.dependency_id" i) c)))) ; hidden ones leave a gap, as in Forgejo
@@ -119,7 +116,7 @@
 (define-api! "GET" "user/stopwatches" ["user"]
   (lambda (c)
     (signed! c)
-    (let-values (((l total) (found-page c "stopwatch" "user_id = ?" [(row-id (call-user c))] "created_unix")))
+    (let-values (((l total) (found-page c "stopwatch" "user_id = ?" [(row-id (call-user c))] "created_unix, id")))
       (paged! c total #f)
       (ok (filter-map (lambda (w)
                         (let* ((i (issue-by-id (hash-ref w 'issue_id))) (r (and i (repo-by-id (hash-ref i 'repo_id)))) (seconds (max 0 (- (now) (hash-ref w 'created_unix)))))
@@ -149,7 +146,7 @@
   (let* ((repo (call-repo c)) (of (cut hash-ref m <>)) (n (lambda (k) (or (of k) 0))) (url (issue-url repo i)) (pull? (is-pull? i)) (type (of 'type)) (content (text (of 'content)))
          (one (lambda (id use) (if (> (n id) 0) (use (n id)) null))) (row-of (lambda (table id) (row (string-append "SELECT * FROM " table " WHERE id = ?") id))) (or-null (lambda (r use) (if r (use r) null)))
          (person (lambda (id) (one id (lambda (id) (or-null (user-by-id id) plain-user))))) (milestone (lambda (id) (one id (lambda (id) (or-null (row-of "milestone" id) milestone-json)))))
-         (issue (lambda (id) (or-null (issue-by-id id) (lambda (x) (if (reads-it? c x) (issue-json c x (home c x)) (hidden-json x #f)))))) ; Forgejo shows it to everybody
+         (issue (lambda (id) (or-null (issue-by-id id) (lambda (x) (if (reads-it? c x) (issue-json c x (home c x)) (hidden-json)))))) ; Forgejo shows it to everybody
          (time (one 'time_id (lambda (id) (or-null (row-of "tracked_time" id) (cut time-json c <> #t))))))
     (vector "id" (of 'id) "type" (if (< -1 type (vector-length comment-types)) (vector-ref comment-types type) "unknown") "html_url" (string-append url "#issuecomment-" (number->string (of 'id))) "pull_request_url" (if pull? url "") "issue_url" (if pull? "" url)
       "user" (plain-user (writer (of 'poster_id))) "body" (if (and (memv type '(13 14 26)) (rx-find "^\\|[0-9]{1,15}$" content)) (seconds->text (string->number (substring content 1 (string-length content)))) content)
@@ -164,10 +161,9 @@
     (let* ((i (the-issue c index)) (found (every-of (append [["issue_id = ?" (row-id i)]] (in-time c "updated_unix"))))
            (l (part-of (apply rows (string-append "SELECT * FROM comment WHERE " (car found) " ORDER BY created_unix, id") (cdr found)) c))
            ;; remarks on code belong to their review, a pending one to its writer; a line from a repository they can't read isn't told
+           (told? (telling (call-repo c) (lambda (r unit) (can? (mode-there c r) r unit 1))))
            (shown (filter (lambda (m)
-                            (let (from (or (hash-ref m 'ref_repo_id) 0))
-                              (and (not (eqv? (hash-ref m 'type) 21))
-                                   (or (not (memv (hash-ref m 'type) '(3 5 6))) (zero? from) (eqv? from (row-id (call-repo c))) (let (r (repo-by-id from)) (and r (can? (mode-there c r) r (if (on? (hash-ref m 'ref_is_pull)) 3 2) 1)))))))
+                            (and (not (eqv? (hash-ref m 'type) 21)) (told? m)))
                           l)))
       (paged! c (length shown) #f) (ok (if (null? shown) null (map (cut timeline-json c <> i) shown))))))
 

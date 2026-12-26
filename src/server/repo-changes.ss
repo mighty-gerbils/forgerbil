@@ -2,22 +2,26 @@
 ;;; watches and stars it; archiving and deleting it (services/repository/repository.go, transfer.go, delete.go, models/repo_transfer.go,
 ;;; models/asymkey/ssh_key_deploy.go, models/repo/topic.go, star.go). Callers have checked who may. What can't be done is raised as
 ;;; `fault-of-repo` (repositories.ss). Rows and folders change together or not at all: folders move last, and back when anything fails.
-(import :std/string/misc "../text/patterns" :std/encoding/hex :std/encoding/json (only-in :std/crypto/random random-bytes)
-        (only-in "issue-view" issue-by-id) "../template/value" "settings" "helpers" "db" (only-in "quota" enough-room!) "reports" "events" "git" "model" "web" "issues" "issue-write" "pushes" (only-in "merges" merging) "orgs" "repositories"
-        (only-in "accounts" key-line-of fingerprint-of) (only-in "files" file-path) (only-in "git" branch-commit))
+(import (only-in "lfs" drop-orphans!) :std/string/misc "../text/patterns" :std/encoding/hex :std/encoding/json (only-in :std/crypto/random random-bytes)
+        (only-in "issue-view" issue-by-id) "../template/value" "settings" "helpers" "db" (only-in "quota" enough-room!) "reports" "events" "git" "model" "web" "issues" "issue-write" "pushes" "holding" "orgs" "repositories"
+        (only-in "accounts" key-line-of fingerprint-of) (only-in "files" uuid? place-of-file) (only-in "storage" forget-kept! forget-below!) (only-in "git" branch-commit))
 (export #t)
 
 ;;; Rows and folders together
 
-;; body gets (move! from to). It runs in a transaction, and no merge or change of files runs beside it.
-(def (with-moves body)
-  (with-lock merging
-    (lambda ()
+;; body gets (move! from to). It runs in a transaction, and no merge or change of files runs beside it in the folders that may move.
+;; places: (lambda () …) => those. A repository may have got another name while we waited for its folder: then we wait for that one
+(def (with-moves places body)
+  (let again ()
+    (let* ((l (places)) (done (holding l (lambda () (and (equal? l (places)) [(moving body)]))))) (if done (car done) (again)))))
+(def (folders-of repo) (let (repo (repo-by-id (id-of repo))) (if repo [(repo-path repo) (wiki-path repo)] [])))
+(def (moving body)
       (let (done [])
         (def (move! from to) (rename-file from to) (set! done (cons (cons from to) done)))
         (def (back! m) (with-catch (lambda (_) (log-line "error: a folder has to be moved back by hand, from " (cdr m) " to " (car m))) (lambda () (rename-file (cdr m) (car m)))))
-        (with-catch (lambda (e) (for-each back! done) (raise e))
-                    (lambda () (in-transaction (lambda () (body move!)))))))))
+        (def (left! m) (log-line "error: look whether the change is in the database. If not, this folder has to be moved back by hand, from " (cdr m) " to " (car m)))
+        (with-catch (lambda (e) (for-each (if (unsettled? e) left! back!) done) (raise e))
+                    (lambda () (in-transaction (lambda () (body move!)))))))
 (def (as-now repo) (or (repo-by-id (id-of repo)) (fault! 'gone (hash-ref repo 'name)))) ; as it is now: somebody may have been faster
 (def (wiki-path repo) (let (p (repo-path repo)) (string-append (substring p 0 (- (string-length p) 4)) ".wiki.git")))
 (def (check-place! owner name)              ; nothing by this name, neither rows nor folders
@@ -37,7 +41,7 @@
 ;;; Name, description, website, visibility. changes: ((name . text) (description . text) (website . text) (template . #t or #f) (private . #t or #f)), those that are to change
 
 (def (change-repo! doer repo changes)       ; => its row afterwards
-  (let (new (with-moves
+  (let (new (with-moves (lambda () (folders-of repo))
              (lambda (move!)
                (let* ((repo (as-now repo)) (id (id-of repo)) (given (lambda (k now) (let (p (assq k changes)) (if p (cdr p) now)))) (was? (and (on? (hash-ref repo 'is_private)) #t)))
                  (rename-rows! doer repo (given 'name (hash-ref repo 'name)))
@@ -166,7 +170,7 @@
 ;;; Giving it away. At once when who gives it could make it there themselves, else when the other side says yes
 
 (def (transfer! doer repo to teams)         ; teams: of an organisation it goes to => its row, and #t when it is there already
-  (let (done? (with-moves
+  (let (done? (with-moves (lambda () (folders-of repo))
                (lambda (move!)
                  (let (repo (as-now repo))
                    (check-teams! to teams) (enough-room! to "size:repos:all") (when (blocked? doer (id-of to)) (fault! 'blocked (hash-ref to 'name)))
@@ -188,7 +192,7 @@
               (if (organization? to) (map (cut hash-ref <> 'uid) (rows "SELECT DISTINCT team_user.uid FROM team_user JOIN team ON team.id = team_user.team_id WHERE team.org_id = ? AND (team.authorize = 4 OR team.can_create_org_repo = 1) ORDER BY team_user.uid" (id-of to))) [(id-of to)]))
     (post! doer repo to 'offer)))
 (def (accept-transfer! u repo)              ; => its row at the new place
-  (let (new (with-moves
+  (let (new (with-moves (lambda () (folders-of repo))
              (lambda (move!)
                (let* ((repo (as-now repo)) (t (transfer-of repo)))
                  (unless (and t (may-accept? u t)) (fault! 'gone (hash-ref repo 'name)))
@@ -205,6 +209,8 @@
     (run! "UPDATE repository SET owner_id = ?, owner_name = ?, status = 0, updated_unix = ? WHERE id = ?" (id-of to) (hash-ref to 'name) (now) id)
     (run! "DELETE FROM collaboration WHERE repo_id = ? AND (user_id = ? OR user_id IN (SELECT uid FROM org_user WHERE org_id = ?) OR user_id IN (SELECT block_id FROM forgejo_blocked_user WHERE user_id = ?))" id (id-of to) (id-of to) (id-of to))
     (when org? (forget-teams! id))
+    ;; its runners belong to who gave it away: they would be told the new owner's secrets
+    (run! "UPDATE action_runner SET deleted = ? WHERE repo_id = ? AND (deleted IS NULL OR deleted = 0)" (now) id) (run! "DELETE FROM action_runner_token WHERE repo_id = ?" id)
     (let (new (repo-by-id id))
       (when (organization? to)
         (for-each (lambda (t) (unless (has-repo? t new) (give-repo! t id))) (append (rows "SELECT * FROM team WHERE org_id = ? AND includes_all_repositories = 1 ORDER BY CASE WHEN authorize = 4 THEN 0 ELSE 1 END, lower_name" (id-of to)) teams)))
@@ -244,13 +250,14 @@
           "notification" "project" "protected_branch" "protected_tag" "push_mirror" "release" "renamed_branch" "repo_archive_download_count" "repo_archiver" "repo_indexer_status" "repo_topic" "repo_transfer" "repo_unit" "star" "task" "watch" "webhook" "issue"))
    '("lfs_meta_object WHERE repository_id = ?" "issue_index WHERE group_id = ?" "action_run_index WHERE group_id = ?" "repo_redirect WHERE redirect_repo_id = ?" "repository WHERE id = ?")))
 
-(def (delete-repo! doer repo)
+(def (delete-repo! doer repo) (patiently 300 (lambda () (delete-repo-now! doer repo)))) ; a big one has many rows
+(def (delete-repo-now! doer repo)
   (close-pulls-from! doer repo)
-  (let* ((id (id-of repo)) (files []) (aside (string-append (repositories) "/.forgerbil-gone-" (hex-encode (random-bytes 12)))) (aside-wiki (string-append aside "-wiki")))
-    (with-moves
+  (let* ((id (id-of repo)) (files []) (large []) (aside (string-append (repositories) "/.forgerbil-gone-" (hex-encode (random-bytes 12)))) (aside-wiki (string-append aside "-wiki")))
+    (with-moves (lambda () (folders-of repo))
      (lambda (move!)
        (let ((repo (as-now repo)) (keys (map (cut hash-ref <> 'key_id) (rows "SELECT key_id FROM deploy_key WHERE repo_id = ?" id))))
-         (keep-repo! id) (set! files (files-of repo))
+         (keep-repo! id) (set! files (files-of repo)) (set! large (map (cut hash-ref <> 'oid) (rows "SELECT oid FROM lfs_meta_object WHERE repository_id = ?" id)))
          (tell! doer repo 'repository "deleted") ; before its own hooks go
          (run! "UPDATE user SET num_stars = num_stars - 1 WHERE id IN (SELECT uid FROM star WHERE repo_id = ?)" id)
          (run! "UPDATE user SET num_repos = num_repos - 1 WHERE id = ?" (hash-ref repo 'owner_id))
@@ -262,29 +269,32 @@
          (for-each forget-key! keys)
          (when (in-the-way? (repo-path repo)) (move! (repo-path repo) aside)) (when (in-the-way? (wiki-path repo)) (move! (wiki-path repo) aside-wiki))
          (forget-folder! (repo-path repo)))))
-    (for-each (lambda (path) (with-catch (lambda (_) (log-line "error: could not be removed: " path)) (lambda () (remove-folder! path)))) (append [aside aside-wiki] files))))
+    (for-each (lambda (path) (with-catch (lambda (_) (log-line "error: could not be removed: " path)) (lambda () (remove-folder! path)))) [aside aside-wiki])
+    (for-each (lambda (f) ((if (string=? (car f) "repo-archive") forget-below! forget-kept!) (car f) (cdr f))) files)
+    (after-commit! (lambda () (with-catch (lambda (e) (log-line "error: LFS files of a deleted repository were left: " (call-with-output-string (cut display-exception e <>)))) (lambda () (drop-orphans! large)))))))
 ;; its branches go: pull requests from them into other repositories can't be merged any more
 (def (close-pulls-from! doer repo)
   (for-each (lambda (r) (let (i (issue-by-id (hash-ref r 'issue_id))) (when i (in-transaction (lambda () (set-closed! doer (repo-by-id (hash-ref i 'repo_id)) i #t))))))
             (rows "SELECT p.issue_id FROM pull_request p JOIN issue i ON i.id = p.issue_id WHERE p.head_repo_id = ? AND p.base_repo_id <> ? AND p.has_merged = 0 AND i.is_closed = 0 ORDER BY p.id" (id-of repo) (id-of repo))))
-(def (storage section folder) (setting (string-append section ".PATH") (string-append (data-path) "/" folder)))
 (def (plain-path? s) (and (not (string=? s "")) (andmap (lambda (n) (not (member n '("" "." "..")))) (string-split s #\/))))
-(def (files-of repo)                        ; outside of its folder: what belongs to nothing else
-  (let* ((id (id-of repo)) (under (lambda (folder names) (map (cut string-append folder "/" <>) (filter plain-path? (map text names))))) (column (lambda (k sql . values*) (map (cut hash-ref <> k) (apply rows sql values*)))))
+(def (files-of repo)                        ; outside of its folder: what belongs to nothing else, ((area . name) …). LFS files aren't here: somebody may be getting one just now (drop-orphans!)
+  (let* ((id (id-of repo)) (under (lambda (area names) (map (cut cons area <>) (filter plain-path? (map text names))))) (column (lambda (k sql . values*) (map (cut hash-ref <> k) (apply rows sql values*)))))
     (append
-     (filter-map (lambda (u) (with-catch (lambda (_) #f) (lambda () (file-path u))))
+     (filter-map (lambda (u) (and (uuid? u) (cons "attachments" (place-of-file u))))
                  (column 'uuid "SELECT uuid FROM attachment WHERE repo_id = ? OR issue_id IN (SELECT id FROM issue WHERE repo_id = ?) OR release_id IN (SELECT id FROM release WHERE repo_id = ?)" id id id))
-     [(string-append (storage "repo-archive" "repo-archive") "/" (number->string id))]
-     (under (string-append (data-path) "/repo-avatars") (let (a (text (hash-ref repo 'avatar))) (if (rx-find "^[0-9a-f-]+$" a) [a] [])))
-     (under (storage "storage.actions_log" "actions_log") (column 'log_filename "SELECT log_filename FROM action_task WHERE repo_id = ? AND log_in_storage = 1" id))
-     (under (storage "storage.artifacts" "actions_artifacts") (column 'storage_path "SELECT storage_path FROM action_artifact WHERE repo_id = ?" id))
-     (under (storage "lfs" "lfs") (filter-map (lambda (o) (and (rx-find "^[0-9a-f]{64}$" o) (string-append (substring o 0 2) "/" (substring o 2 4) "/" (substring o 4 64))))
-                                              (column 'oid "SELECT oid FROM lfs_meta_object WHERE repository_id = ? AND oid NOT IN (SELECT oid FROM lfs_meta_object WHERE repository_id <> ?)" id id))))))
+     [(cons "repo-archive" (number->string id))]
+     (under "repo-avatars" (let (a (text (hash-ref repo 'avatar))) (if (rx-find "^[0-9a-f-]+$" a) [a] [])))
+     (under "actions_log" (column 'log_filename "SELECT log_filename FROM action_task WHERE repo_id = ? AND log_in_storage = 1" id))
+     (under "actions_artifacts" (column 'storage_path "SELECT storage_path FROM action_artifact WHERE repo_id = ?" id)))))
 
-(def (delete-wiki! repo) (with-lock merging (lambda () (when (in-the-way? (wiki-path repo)) (remove-folder! (wiki-path repo))))) (run! "DELETE FROM repo_unit WHERE repo_id = ? AND type = 5" (id-of repo)))
+(def (delete-wiki! repo)                    ; the row and the folder together, then what was moved aside goes
+  (let ((aside (string-append (repositories) "/.forgerbil-gone-" (hex-encode (random-bytes 12)) "-wiki")) (moved? #f))
+    (with-moves (lambda () [(wiki-path repo)]) (lambda (move!) (let (path (wiki-path repo)) (run! "DELETE FROM repo_unit WHERE repo_id = ? AND type = 5" (id-of repo)) (when (in-the-way? path) (move! path aside) (set! moved? #t)))))
+    (forget-folder! (wiki-path repo))
+    (when moved? (with-catch (lambda (_) (log-line "error: could not be removed: " aside)) (lambda () (remove-folder! aside))))))
 (def (rename-wiki-branch! repo (to (usual-branch)))
   (let ((path (wiki-path repo)) (from (let (b (text (hash-ref repo 'wiki_branch))) (if (string=? b "") (usual-branch) b))))
-    (with-lock merging
+    (holding [path]
       (lambda ()
         (when (and (in-the-way? path) (not (string=? from to)) (branch-commit path from) (not (branch-commit path to)))
           (surely! (git-text path "branch" "-m" from to) "rename the wiki's branch") (surely! (git-text path "symbolic-ref" "HEAD" (string-append "refs/heads/" to)) "name the wiki's branch"))

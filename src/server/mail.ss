@@ -2,7 +2,7 @@
 ;;; in a thread of their own. What can't be sent is tried twice more, minutes apart, then only said in the log.
 (import :std/error :std/io :std/net/ssl :std/net/smtp :std/os/process :std/string/misc "../text/patterns" :std/encoding/hex :std/encoding/base64 (only-in :std/crypto/random random-bytes)
         "../template/value" "../template/render" "settings" "locale" "helpers" "git" "model" "smtp" (only-in "web" log-line))
-(export mail-on? mail-confirmed? start-mail! send-mail! mail-user! display-name-of letter-name written spoken-for by-language mail-new-user! mail-limited? mail-limit! friendly-minutes mail-date plain-text letter)
+(export mail-templates mail-on? mail-confirmed? start-mail! after-mails last-tries! unsent-mails send-mail! mail-user! display-name-of letter-name written spoken-for by-language mail-new-user! mail-limited? mail-limit! friendly-minutes mail-date plain-text letter)
 
 (def (of name (default "")) (setting (string-append "mailer." name) default))
 (def (mail-on?) (setting-on? "mailer.ENABLED" #f))
@@ -66,7 +66,7 @@
     (for-each (lambda (h) (when (or (string-index (cdr h) #\return) (string-index (cdr h) #\newline)) (error "a header of a mail in two lines" (car h)))) head)
     (string->utf8
      (string-append (string-concatenate (map (lambda (h) (string-append (car h) ": " (cdr h) "\r\n")) head))
-                    (if (setting-on? "mailer.SEND_AS_PLAIN_TEXT" #f) (part "text/plain" text)
+                    (if (setting-on? "mailer.SEND_AS_PLAIN_TEXT" (not (setting-on? "mailer.ENABLE_HTML_ALTERNATIVE" #t))) (part "text/plain" text)
                       (string-append "Content-Type: multipart/alternative;\r\n boundary=" mark "\r\n\r\n--" mark "\r\n" (part "text/plain" text) "--" mark "\r\n" (part "text/html" (quoted-printable body)) "--" mark "--\r\n"))))))
 (def (override) (settings-under "mailer.override_header."))
 
@@ -103,22 +103,31 @@
   (when (mail-on?)
     (let* ((how (protocol)) (known? (member how '("smtp" "smtps" "smtp+starttls" "sendmail" "dummy"))))
       (cond ((not known?) (log-line "error: no mail is sent: PROTOCOL = " how " isn't ported")) ((not (safe-address? (cdr (from)))) (log-line "error: no mail is sent: FROM in app.ini's [mailer] isn't an address"))
-            (else (set! sender (spawn (lambda () (let loop () (apply deliver! (thread-receive)) (loop))))) (log-line "forgerbil: mail by " how (if (string-prefix? "smtp" how) (string-append " to " (car (server)) ":" (port)) "")))))))
+            (else (set! sender (spawn (lambda () (let loop () (let (x (thread-receive)) (if (procedure? x) (x) (apply deliver! x))) (loop))))) (log-line "forgerbil: mail by " how (if (string-prefix? "smtp" how) (string-append " to " (car (server)) ":" (port)) "")))))))
 ;; info: what the log says about it, never the content
 (def (send-mail! to subject body info (name #f) (headers []))
   (cond ((not sender) (log-line "error: a mail can't be sent (" info "): there is no way to")) ((not (safe-address? (cdr (address-parts to)))) (log-line "error: a mail can't be sent (" info "): not an address"))
-        (else (thread-send sender [(cdr (address-parts to)) (letter to subject body name headers) info 2]))))
+        (else (let (bytes (letter to subject body name headers)) (set! unsent (+ unsent 1)) (thread-send sender [(cdr (address-parts to)) bytes info 2])))))
+(def unsent 0)                              ; how many are neither sent nor given up
+(def (unsent-mails) unsent)
+(def (after-mails thunk) (if sender (thread-send sender thunk) (thunk))) ; when those before were tried
+;; what waits for another try gets its last one now: the server is about to end
+(def later-ones [])
+(def (last-tries!) (let (l (reverse later-ones)) (set! later-ones []) (for-each (lambda (x) (thread-send sender [(car x) (cadr x) (caddr x) 0])) l)))
 (def (deliver! to bytes info tries)
   (with-catch
    (lambda (e)
      (log-line "error: a mail wasn't sent (" info (if (> tries 0) "), it is tried again: " "), for good: ") (rx-replace* "#u8\\([^)]*\\)?" (call-with-output-string (cut display-exception e <>)) "…")) ; what was being sent may be a password
-     (when (> tries 0) (spawn (lambda () (thread-sleep! (if (= tries 2) 60 600)) (thread-send sender [to bytes info (- tries 1)])))))
+     (if (<= tries 0) (set! unsent (- unsent 1))
+       (let (x [to bytes info (- tries 1)])
+         (set! later-ones (cons x later-ones))
+         (spawn (lambda () (thread-sleep! (if (= tries 2) 60 600)) (when (memq x later-ones) (set! later-ones (filter (lambda (y) (not (eq? x y))) later-ones)) (thread-send sender x)))))))
    (lambda ()
      (let* ((how (protocol)) (envelope (of "ENVELOPE_FROM")) (sent-by (cond ((string=? envelope "") (cdr (from))) ((string=? envelope "<>") "") (else (cdr (address-parts envelope))))))
        (cond ((string=? how "dummy") (log-line "a mail to " to ":\n" (utf8->string bytes))) ((string=? how "sendmail") (by-program! sent-by to bytes)) (else (by-smtp! how sent-by to bytes)))
-       (log-line "mail sent: " info)))))
+       (set! unsent (- unsent 1)) (log-line "mail sent: " info)))))
 (def (by-smtp! how sent-by to bytes)
-  (let* ((host (car (server))) (address (string-append "dns:" host ":" (port))) (domain (if (setting-on? "mailer.ENABLE_HELO" #t) (of "HELO_HOSTNAME" (##host-name)) "localhost")) (near? (member host '("localhost" "127.0.0.1" "::1"))) (password (secret-setting "mailer.PASSWD" "mailer.PASSWORD"))
+  (let* ((host (car (server))) (address (string-append "dns:" host ":" (port))) (domain (if (setting-on? "mailer.ENABLE_HELO" (not (setting-on? "mailer.DISABLE_HELO" #f))) (of "HELO_HOSTNAME" (##host-name)) "localhost")) (near? (member host '("localhost" "127.0.0.1" "::1"))) (password (secret-setting "mailer.PASSWD" "mailer.PASSWORD"))
          (context (if (or (setting-on? "mailer.FORCE_TRUST_SERVER_CERT" #f) (setting-on? "mailer.SKIP_VERIFY" #f)) (insecure-client-ssl-context) (default-client-ssl-context))))
     (when (setting-on? "mailer.USE_CLIENT_CERT" #f) (error "USE_CLIENT_CERT isn't ported"))
     (using (smtp (cond ((string=? how "smtps") (smtps-connect address host domain: domain context: context))
@@ -177,5 +186,6 @@
 ;; One mail of a kind to somebody, then none for three minutes
 (def limits (make-hash-table-string)) (def limit-lock (make-mutex 'mails))
 (def (mail-limited? key) (with-lock limit-lock (lambda () (let (at (hash-get limits key)) (and at (< (- (current-seconds) at) 180))))))
+(def limits-swept 0)
 (def (mail-limit! key (on? #t))
-  (with-lock limit-lock (lambda () (for-each (lambda (p) (when (>= (- (current-seconds) (cdr p)) 180) (hash-remove! limits (car p)))) (hash->list limits)) (if on? (hash-put! limits key (current-seconds)) (hash-remove! limits key)))))
+  (with-lock limit-lock (lambda () (when (or (> (- (current-seconds) limits-swept) 30) (< (hash-length limits) 100)) (set! limits-swept (current-seconds)) (for-each (lambda (p) (when (>= (- (current-seconds) (cdr p)) 180) (hash-remove! limits (car p)))) (hash->list limits))) (if on? (hash-put! limits key (current-seconds)) (hash-remove! limits key)))))

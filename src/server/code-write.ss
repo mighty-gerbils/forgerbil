@@ -2,7 +2,7 @@
 ;;; branch.go, services/release/release.go). Commits are made of git's objects in the bare repository, with an index of
 ;;; their own in /tmp; then the branch moves, if it is still where it was. Callers check who may.
 (import (only-in "lfs" lfs-on? into-lfs! pointed-to lock-on) :std/string/misc "../text/patterns" :std/encoding/hex (only-in :std/crypto/random random-bytes)
-        "../template/value" "settings" "locale" "helpers" "db" "events" "git" "model" "protection" "web" "repo" "issues" "issue-write" "pulls" "pushes" "merges" "will-sign" (only-in "signatures" trust-model))
+        "../template/value" "settings" "locale" "helpers" "db" "events" "git" "model" "protection" "web" "repo" "issues" "issue-write" "pulls" "pushes" "holding" "merges" "will-sign" (only-in "signatures" trust-model))
 (export #t)
 
 ;; a name git takes for a branch ("heads") or a tag ("tags")
@@ -128,7 +128,7 @@
           (values id #f))))))
 ;; a fork's branch moved on to where the same one is in what it was made from; fork-state (repo.ss) has said that it may. => #t, a text (what a rule says) or moved
 (def (sync-fork! u repo branch)
-  (with-lock merging
+  (holding [(repo-path repo)]
     (lambda ()
       (let* ((directory (repo-path repo)) (base (row "SELECT * FROM repository WHERE id = ?" (hash-ref repo 'fork_id))) (there (and base (repo-path base))) (old (branch-commit directory branch)) (new (and there (branch-commit there branch))))
         (cond ((not (and old new (git-text directory "fetch" "--no-tags" "--no-write-fetch-head" "--quiet" "--end-of-options" there (string-append "refs/heads/" branch)) (equal? (merge-base directory old new) old))) 'moved)
@@ -174,15 +174,20 @@
           ((and there (not (may-push? u repo there))) (string-append "not allowed to push to protected branch " to))
           ((and (not named) (rule-for (id-of repo) from)) "branch protected") ((and named (rule-called (id-of repo) to)) (string-append "there is a rule for " to " already")) (else #f))))
 ;; => #t, or why not: there, gone, name, failed, or a text: what a rule says
-(def (rename-branch! u repo from to admin?)
-  (let* ((directory (repo-path repo)) (id (id-of repo)) (here (branch-commit directory from)) (home? (string=? from (text (hash-ref repo 'default_branch)))))
-    (cond
-     ((or (string=? from to) (branch-commit directory to)) 'there) ((not here) 'gone) ((not (good-ref? directory "heads" to)) 'name) ((rename-refusal u repo from to admin?) => values)
-     (else
-      (with-lock merging
-        (lambda ()
+(def (rename-branch! u seen from to admin?)
+  (holding [(repo-path seen)]               ; first, then it is looked at as it is now: its default branch may be another
+    (lambda ()
+      (let* ((repo (repo-by-id (id-of seen))) (directory (repo-path seen)) (id (id-of seen)) (here? (and repo (string=? (repo-path repo) directory))) (here (and here? (branch-commit directory from))) (home? (and repo (string=? from (text (hash-ref repo 'default_branch))))) (renamed? #f))
+        (cond
+         ((not here?) 'gone) ((or (string=? from to) (branch-commit directory to)) 'there) ((not here) 'gone) ((not (good-ref? directory "heads" to)) 'name) ((rename-refusal u repo from to admin?) => values)
+         (else
           (with-catch
-           (lambda (e) (if (eq? e 'failed) 'failed (raise e)))
+           (lambda (e)
+             (when renamed?                 ; git doesn't go back with the rows
+               (if (unsettled? e) (log-line "error: look whether the database has the branch " from " of " (repo-link repo) " as " to ". If not, it has to be renamed back by hand")
+                 (with-catch (lambda (_) (log-line "error: the branch " to " of " (repo-link repo) " couldn't be named " from " again, as the database has it"))
+                   (lambda () (unless (git-text directory "branch" "-m" "--" to from) (error "git refuses")) (when home? (git-text directory "symbolic-ref" "HEAD" (string-append "refs/heads/" from)))))))
+             (if (eq? e 'failed) 'failed (raise e)))
            (lambda ()
              (in-transaction
               (lambda ()
@@ -194,8 +199,10 @@
                 (insert! "renamed_branch" 'repo_id id 'from from 'to to 'created_unix (now))
                 (feed! u repo 'code 17 "" 0 (string-append "refs/heads/" from)) (feed! u repo 'code 5 "" 0 (string-append "refs/heads/" to))
                 (unless (git-text directory "branch" "-m" "--" from to) (raise 'failed))   ; last: what is above is undone when git refuses
+                (set! renamed? #t)
                 (when home? (git-text directory "symbolic-ref" "HEAD" (string-append "refs/heads/" to)))
-                (tell! u repo 'delete (string-append "refs/heads/" from)) (tell! u repo 'create (string-append "refs/heads/" to) here)
+                (let (repo (repo-by-id id))   ; with its new default branch
+                  (tell! u repo 'delete (string-append "refs/heads/" from)) (tell! u repo 'create (string-append "refs/heads/" to) here))
                 #t))))))))))
 
 ;;; Tags

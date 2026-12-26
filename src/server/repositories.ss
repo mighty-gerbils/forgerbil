@@ -3,7 +3,7 @@
 ;;; a big fork must not hold its lock. Then, in one transaction, the rows are written and the folder takes its place.
 ;;; Callers check who may; the limits, the names and what is there already are looked at here.
 (import "../text/lists" (only-in "lfs" copy-lfs!) :std/string/misc "../text/patterns" :std/encoding/hex (only-in :std/crypto/random random-bytes) (only-in :std/crypto/digest sha256)
-        "../template/value" "settings" "locale" "helpers" "db" (only-in "quota" enough-room!) "events" "git" (only-in "git-hooks" copy-git-hooks!) "model" "web" "repo" "glob" "expand" "sealed" "factors" "issues" "issue-write" "issue-sets" (only-in "pulls" branch-commit ref-name?) "pushes" "merges" "will-sign" (only-in "signatures" trust-model) "code-write" "orgs")
+        "../template/value" "settings" "locale" "helpers" "db" (only-in "storage" away? kept-whole keep-whole! trouble-words) (only-in "quota" enough-room!) "events" "git" (only-in "git-hooks" copy-git-hooks!) "model" "web" "repo" "glob" "expand" "sealed" "factors" "issues" "issue-write" "issue-sets" (only-in "pulls" branch-commit ref-name?) "pushes" "merges" "will-sign" (only-in "signatures" trust-model) "code-write" "orgs")
 (export #t)
 
 ;; why one can't be made. kind: limit exists files reserved pattern chars option forked template; what: the name or number meant
@@ -153,7 +153,8 @@
 (def (put-in-place! doer owner name aside write (new? #t)) ; new?: is it told in the feeds
   (let ((place (folder-of owner name)) (moved? #f) (size (folder-size aside)))
     (let (repo (with-catch
-                (lambda (e) (when moved? (with-catch (lambda (_) (log-line "error: a folder without its repository was left: " place)) (lambda () (remove-folder! place)))) (raise e))
+                (lambda (e) (when (and moved? (unsettled? e)) (log-line "error: look whether the database has this repository; if not, its folder has to go: " place) (set! moved? #f))
+                            (when moved? (with-catch (lambda (_) (log-line "error: a folder without its repository was left: " place)) (lambda () (remove-folder! place)))) (raise e))
                 (lambda ()
                   (in-transaction
                    (lambda ()
@@ -202,6 +203,12 @@
 
 (def (make-from-template! doer owner name template given)
   (when (actions-user? doer) (fault! 'limit 0)) ; a workflow makes none
+  ;; whoever reads a template may copy what they can read. Its webhooks have addresses and secrets in them that open other doors, its
+  ;; git hooks run on this machine with what is pushed to the copy: for its administrators
+  (let* ((mode (mode-of doer (id-of template))) (runs-it? (at-least? mode 3)))
+    (when (and (given "webhooks") (not runs-it?)) (fault! 'template "only its administrators can take its webhooks along"))
+    (when (and (given "hooks") (not (or runs-it? (may-edit-hooks? doer)))) (fault! 'template "only its administrators can take its git hooks along"))
+    (when (and (given "labels") (not (or runs-it? (can? mode template 2 1) (can? mode template 3 1)))) (fault! 'template "you can't see its labels")))
   (enough-room! owner "size:repos:all")
   (check-repo-name! name)
   (unless (or (on? (hash-ref doer 'is_admin)) (room-for-repo? owner)) (fault! 'limit (most-repos owner)))
@@ -216,7 +223,7 @@
          (parameterize ((more-environment (cons (string-append "GIT_ALTERNATE_OBJECT_DIRECTORIES=" (absolute directory) "/objects") (more-environment))))
            (first-commit! owner (or (hash-ref template 'trust_model) 0) aside (commit-tree (read-commit directory start)) (template-lines aside directory start (template-words owner name (of "description") template)) (identity owner) branch)
            (surely! (git-text aside "repack" "-a" "-d" "-q") "copy the template's files")))
-       (when (given "hooks") (copy-git-hooks! directory aside)) ; anybody may take them along, only who may write hooks changes them
+       (when (given "hooks") (copy-git-hooks! directory aside))
        (finish-folder! aside (shown? private? owner))
        (let (repo (put-in-place! doer owner name aside
                     (lambda ()
@@ -228,9 +235,11 @@
                         (when (given "webhooks") (copy-hooks! "repo_id = ?" [from] id #f))
                         (when (given "avatar") (copy-picture! template id))
                         (when (given "labels") (for-each (lambda (l) (new-label! repo (hash-ref l 'name) (text (hash-ref l 'description)) (hash-ref l 'color) (on? (hash-ref l 'exclusive)))) (rows "SELECT * FROM label WHERE repo_id = ? ORDER BY name" from)))
-                        (when (given "protected") (copy-rows! "protected_branch" from id))
+                        (when (given "protected") (copy-rows! "protected_branch" from id) (unless (at-least? (mode-of doer from) 3) (forget-lists! id)))
                         repo))))
          (announced! doer (if start (branches-known! repo doer) repo)))))))
+(def (forget-lists! id)                     ; who was named by the rules isn't told to who couldn't see them
+  (run! (string-append "UPDATE protected_branch SET " (joined (map (cut string-append <> " = ?") '("whitelist_user_i_ds" "whitelist_team_i_ds" "merge_whitelist_user_i_ds" "merge_whitelist_team_i_ds" "approvals_whitelist_user_i_ds" "approvals_whitelist_team_i_ds")) ", ") " WHERE repo_id = ?") "[]" "[]" "[]" "[]" "[]" "[]" id))
 (def (absolute path) (path-expand path))
 (def (template-words owner name description template)
   (let* ((there (string-split (zoned-time (now) "+0000") #\-)) (month (cadr there)) (day (substring (caddr there) 0 2)) (link (lambda (o n) (string-append "/" (path-escape o) "/" (path-escape n)))) (https (lambda (o n) (string-append (app-url) (path-escape o) "/" (path-escape n) ".git")))
@@ -261,11 +270,10 @@
   (for-each (lambda (r) (insert! "repo_topic" 'repo_id id 'topic_id (hash-ref r 'topic_id)) (run! "UPDATE topic SET repo_count = repo_count + 1, updated_unix = ? WHERE id = ?" (now) (hash-ref r 'topic_id))) (rows "SELECT topic_id FROM repo_topic WHERE repo_id = ? ORDER BY topic_id" from))
   (run! "UPDATE repository SET topics = ? WHERE id = ?" (go-json (map (cut hash-ref <> 'name) (rows "SELECT topic.name FROM topic JOIN repo_topic ON repo_topic.topic_id = topic.id WHERE repo_topic.repo_id = ? ORDER BY topic.name" id))) id))
 (def (copy-picture! template id)            ; pictures are kept by what they are and whose
-  (let* ((name (text (hash-ref template 'avatar))) (folder (string-append (data-path) "/repo-avatars/")) (path (string-append folder name)))
-    (when (and (rx-find "^[0-9a-f-]+$" name) (file? path))
-      (let* ((bytes (read-file-bytes path)) (new (picture-name id bytes)))
-        (call-with-output-file (string-append folder new) (lambda (out) (write-subu8vector bytes 0 (u8vector-length bytes) out)))
-        (run! "UPDATE repository SET avatar = ? WHERE id = ?" new id)))))
+  (let* ((name (text (hash-ref template 'avatar)))
+         (copy! (lambda () (let (bytes (kept-whole "repo-avatars" name)) (when bytes (let (new (picture-name id bytes)) (keep-whole! "repo-avatars" new bytes) (run! "UPDATE repository SET avatar = ? WHERE id = ?" new id)))))))
+    (when (rx-find "^[0-9a-f-]+$" name)     ; S3 isn't asked before the transaction is over
+      (if (away? "repo-avatars") (after-commit! (lambda () (with-catch (lambda (e) (log-line "error: a picture couldn't be copied: " (trouble-words e))) copy!))) (copy!)))))
 (def (picture-name id bytes) (hex-encode (sha256 (u8vector-append (string->utf8 (string-append (number->string id) "-")) bytes))))
 (def (copy-rows! table from id)             ; the same for another repository
   (for-each

@@ -6,7 +6,7 @@
 (export #t)
 
 (def actions-ui "forgejo-actions-local")
-(def (ui-object id icon words) (new-object 'UI 'UIIdentifier id 'Icon (lambda (ctx size) (html (icon-svg icon size "img"))) 'Label (lambda _ (tr words))))
+(def (ui-object id icon words) (new-object 'UI 'UIIdentifier id 'Icon (lambda (size) (html (icon-svg icon size "img"))) 'Label (lambda _ (tr words))))
 (def (icon-svg name size class) (go-text (svg name size class)))
 (def (uis) (list (ui-object actions-ui "gitea-forgejo" "settings.authorized_integration.ui.forgejo_actions_local") (ui-object "generic" "octicon-cloud" "settings.authorized_integration.ui.generic")))
 (def (used? r) (> (hash-ref r 'updated_unix) (hash-ref r 'created_unix)))
@@ -31,7 +31,7 @@
 (def (page-of fields to was) (min 100000 (let ((to (number-of fields to)) (was (number-of fields was))) (cond ((> to 0) to) ((> was 0) was) (else 1)))))
 (def (found-repos u q but page more)        ; => repositories, pages
   (let*-values (((condition values*) (theirs u q but)) ((condition) (string-append condition more)) ((total) (apply value (string-append "SELECT count(*) FROM repository WHERE " condition) values*)))
-    (values (map (lambda (r) (small-repo r (user-by-id (hash-ref r 'owner_id)))) (apply rows (string-append "SELECT repository.* FROM repository WHERE " condition " ORDER BY repository.name LIMIT 10 OFFSET ?") (append values* [(* 10 (- page 1))])))
+    (values (map (lambda (r) (small-repo r (user-by-id (hash-ref r 'owner_id)))) (apply rows (string-append "SELECT repository.* FROM repository WHERE " condition " ORDER BY repository.name, repository.id LIMIT 10 OFFSET ?") (append values* [(* 10 (- page 1))])))
             (pagination total 10 page 3))))
 (def (named-or-bad names u) (or (repos-named names u) (raise (bad "getSelectedRepos\n"))))
 (def (form-page rq u ui new? fields)

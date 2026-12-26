@@ -72,19 +72,22 @@
                   ((and (char=? (string-ref t i) #\:) (or (= (+ i 1) (string-length t)) (char=? (string-ref t (+ i 1)) #\space))) i)
                   ((and (char=? (string-ref t i) #\#) (> i 0) (char=? (string-ref t (- i 1)) #\space)) #f)
                   (else (loop (+ i 1))))))))
+  ;; a text over many lines is put together and read from its start for each: so many characters are read at most
+  (def steps 0)
+  (def (again t) (set! steps (+ steps (string-length t))) (when (> steps 50000000) (bad at)) t)
   (def (scalar! t n)   ; its first line is read; n: the indent of what holds it
     (case (string-ref t 0)
       ((#\| #\>) (block! t n))
       ((#\" #\') (let loop ((t t))
-                   (cond ((quote-end t) => (lambda (e) (unquote-word (upto t (+ e 1)))))
+                   (cond ((quote-end (again t)) => (lambda (e) (unquote-word (upto t (+ e 1)))))
                          ((< at size) (let (l (trim (raw at))) (set! at (+ at 1)) (loop (if (blank? l) (str t "\n") (if (ends? t "\n") (str t l) (str (trim-end t) " " l))))))
                          (else (bad at)))))
       ((#\[ #\{) (let loop ((t (trim (no-comment t))))   ; until every bracket is closed
-                   (cond ((closed? t) (flow t (lambda () (bad at))))
+                   (cond ((closed? (again t)) (flow t (lambda () (bad at))))
                          ((< at size) (let (l (raw at)) (set! at (+ at 1)) (loop (str t " " (trim (no-comment l))))))
                          (else (bad at)))))
       (else (let loop ((t (trim (no-comment t))))   ; a plain one goes on while the lines are further in
-              (if (and (more? (+ n 1)) (not (key-end (trim (raw at))))) (let (l (trim (no-comment (raw at)))) (set! at (+ at 1)) (loop (str t " " l))) (plain t))))))
+              (if (and (more? (+ n 1)) (not (key-end (trim (raw at))))) (let (l (trim (no-comment (raw at)))) (set! at (+ at 1)) (loop (again (str t " " l)))) (plain t))))))
   (def (block! t n)
     (let* ((folded? (char=? (string-ref t 0) #\>)) (flags (string->list (trim (no-comment (from t 1))))) (digit (find char-numeric? flags)))
       (let read ((acc []) (in (and digit (+ n (string->number (string digit))))))

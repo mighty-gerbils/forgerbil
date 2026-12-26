@@ -1,7 +1,7 @@
 ;;; releases.ss: releases and the files that belong to them (services/release, services/attachment). A release is a row about a
 ;;; tag; a tag without one is a row too, with is_tag. A draft's tag is made when it is published.
 (import :std/error :std/io :std/net/http/server :std/net/url :std/string/misc "../text/patterns"
-        "../template/value" "settings" "locale" "helpers" "db" "files" "events" "git" "model" "protection" "multipart" "web" "repo" "issues" "issue-write" "pulls" "pushes" "code-write"
+        "../template/value" "settings" "locale" "helpers" "db" "storage" "files" "events" "git" "model" "protection" "multipart" "web" "repo" "issues" "issue-write" "pulls" "pushes" "code-write"
         (only-in "api" git-caller git-allowed? who-asks check-account! has-scope? mode-by call-user call-scope))
 (export #t)
 
@@ -60,19 +60,18 @@
      ((not (if repo (can? mode repo unit (if draft? 2 1)) (and u (eqv? (hash-ref a 'uploader_id) (id-of u))))) (not-found rq))
      ((not (string=? url "")) (redirect url))
      (else
-      (let (path (file-path (hash-ref a 'uuid)))
+      (let* ((place (place-of-file (hash-ref a 'uuid))) (away (sent-on rq "attachments" place name)) (size (if away 0 (kept-size "attachments" place))))
         (cond
-         ((not (file-exists? path)) (not-found rq))
+         (away (run! "UPDATE attachment SET download_count = download_count + 1 WHERE id = ?" (id-of a)) away)
+         ((not size) (not-found rq))
          (else
           (run! "UPDATE attachment SET download_count = download_count + 1 WHERE id = ?" (id-of a))
-          (let* ((size (file-size path)) (first (call-with-file-reader path (lambda ((r : Reader)) (let* ((b (make-u8vector 8000)) (n (r.read b 0 8000 (min size 8000)))) (subu8vector b 0 n)))))
-                 (headers (append (raw-headers name first) [(cons "Content-Disposition" (named-inline name)) '("Access-Control-Expose-Headers" . "Content-Disposition") '("Cache-Control" . "private, max-age=300") (cons "Etag" tag)])))
+          (let* ((first (first-bytes-of (hash-ref a 'uuid) 8000))
+                 (headers (append (raw-headers name first) ['("Access-Control-Expose-Headers" . "Content-Disposition") '("Cache-Control" . "private, max-age=300") (cons "Etag" tag)])))
             (cond
              ((member tag (map string-trim (string-split mark #\,))) (make-answer 304 [(cons "Etag" tag)] (u8vector)))
-             ((or (<= size 65536) (equal? (rq-method rq) "HEAD")) (make-answer 200 headers (if (<= size 65536) (read-file-bytes path) (u8vector))))
-             (else
-              (make-answer 200 headers
-                (lambda (req res) (stream! rq res headers (lambda (take) (call-with-file-reader path (cut drain <> take)))))))))))))))) 
+             ((<= size 65536) (make-answer 200 headers (if (<= size 8000) first (or (kept-part "attachments" place 0 size) (u8vector)))))
+             (else (kept-answer rq 200 "attachments" place 0 size headers)))))))))))
 
 ;; /owner/name/releases/download/<tag>/<file>, the tag "latest" being the latest release's unless one is called so
 (def (download-page rq repo mode names)

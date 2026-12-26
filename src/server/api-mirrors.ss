@@ -10,16 +10,16 @@
 (define-repo-change! "POST" "mirror-sync" code 1
   (lambda (c)
     (let (repo (call-repo c)) (unless (can? (call-mode c) repo 1 2) (stop 403 "Must have write access")) (on!) (unless (mirror-of repo) (stop 400 "Repository is not a mirror")) (pull-later! repo) (nothing 200))))
-(define-admin! "POST" "push_mirrors-sync"
+(define-admin! "POST" "push_mirrors-sync" visitors: 403
   (lambda (c repo)
     (on!) (for-each (lambda (m) (unless (push-mirror! (id-of m)) (stop 422 (string-append "error occurred when syncing push mirror " (hash-ref m 'remote_name))))) (push-mirrors-of repo)) (nothing 200)))
-(define-admin! "GET" "push_mirrors"
+(define-admin! "GET" "push_mirrors" visitors: 403
   (lambda (c repo)
     (on!)
     (let-values (((l total) (found-page c "push_mirror" "repo_id = ?" [(id-of repo)] "id"))) (paged! c total #f) (ok (map (cut push-mirror-json <> repo) l)))))
-(define-admin! "GET" "push_mirrors/:" (lambda (c repo name) (on!) (ok (push-mirror-json (or (push-mirror-by repo "remote_name" name) (missing)) repo))))
-(define-admin! "DELETE" "push_mirrors/:" (lambda (c repo name) (on!) (remove-push-mirror! repo (or (push-mirror-by repo "remote_name" name) (missing))) (nothing 204)))
-(define-admin! "POST" "push_mirrors"
+(define-admin! "GET" "push_mirrors/:" visitors: 403 (lambda (c repo name) (on!) (ok (push-mirror-json (or (push-mirror-by repo "remote_name" name) (missing)) repo))))
+(define-admin! "DELETE" "push_mirrors/:" visitors: 403 (lambda (c repo name) (on!) (remove-push-mirror! repo (or (push-mirror-by repo "remote_name" name) (missing))) (nothing 204)))
+(define-admin! "POST" "push_mirrors" visitors: 403
   (lambda (c repo)
     (on!) (when (new-pushes-off?) (stop 403 "the site administrator has disabled the creation of new push mirrors"))
     (let* ((given (body c '(("remote_address" text) ("remote_username" text) ("remote_password" text) ("interval" text) ("sync_on_commit" yes) ("use_ssh" yes) ("branch_filter" text)))) (of (cut given <> "")) (ssh? (given "use_ssh" #f))
@@ -53,7 +53,7 @@
       (set-units! repo on off (and (on? (hash-ref repo 'close_issues_via_commit_in_any_branch)) #t)))))
 (define-api! "POST" "repos/migrate" ["repository"]
   (lambda (c)
-    (signed! c) (whole-token! c)
+    (signed! c) (whole-token! c) (when (actions-user? (call-user c)) (stop 403 "A job's token makes no repositories."))
     (let* ((given (body c (append '(("clone_addr" text #t) ("uid" number) ("repo_owner" text) ("repo_name" text #t) ("service" text) ("auth_username" text) ("auth_password" text) ("auth_token" text) ("lfs_endpoint" text) ("description" text) ("mirror_interval" text))
                                   (map (lambda (k) [k 'yes]) '("mirror" "lfs" "private" "wiki" "milestones" "labels" "issues" "pull_requests" "releases")))))
            (of (cut given <> "")) (me (call-user c)) (name (of "repo_name")) (service (string-downcase (of "service"))) (mirror? (given "mirror" #f))
@@ -65,7 +65,6 @@
       (when (setting-on? "repository.DISABLE_MIGRATIONS" #f) (stop 403 "the site administrator has disabled migrations"))
       (when (and mirror? (new-pulls-off?)) (stop 403 "the site administrator has disabled the creation of new pull mirrors"))
       (when (and (given "lfs" #f) (lfs-on?)) (try-address (lambda () (check-endpoint! (of "lfs_endpoint") me)) (lambda (kind host) (stop 422 (tr-text "repo.migrate.invalid_lfs_endpoint")))))
-      (when (and (member service '("onedev" "codebase" "pagure" "bitbucketdc")) (or (ormap (cut given <> #f) '("milestones" "labels" "issues" "pull_requests" "releases")))) (stop 501 "Issues, pull requests and releases of this service can't be brought along on this server: only the code and the wiki, as \"git\"."))
       (when (and mirror? (not (string=? (of "mirror_interval") "")) (not (interval-of (of "mirror_interval")))) (stop 422 (string-append "interval " (of "mirror_interval") " is set below Minimum Interval of " (go-duration (least-interval)))))
       (try-address
        (lambda ()

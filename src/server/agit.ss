@@ -2,7 +2,7 @@
 ;;; agit.go, cmd/hook.go). git's proc-receive hook, tools/hooks/proc-receive, sends what is to move here with the push's own name, after
 ;;; protection.ss has let the push in; it is asked again for each. A SECURITY BOUNDARY: whoever reads a repository gets this far.
 ;;; Stricter than Forgejo: a pull request that is closed or merged isn't changed any more.
-(import :std/string/misc "../text/patterns" :std/encoding/base64 "../template/value" "settings" "helpers" "db" "git" "model" "protection" "web" (only-in "issues" issue-link) "issue-view" "issue-write" "pulls" "pushes" "merges")
+(import :std/string/misc "../text/patterns" :std/encoding/base64 "../template/value" "settings" "helpers" "db" "events" "git" "model" "protection" "web" (only-in "issues" issue-link) "issue-view" "issue-write" "pulls" "pushes" "merges" "holding")
 (export receive-answer)
 
 ;;; What the hook sends: the push's name in a line, then two lists of git's packets as they were: "old new ref", and the push's options
@@ -28,7 +28,7 @@
           (map (lambda (command)
                  (let (m (rx-find "^([0-9a-f]{40,64}) ([0-9a-f]{40,64}) (refs/.+)$" command))
                    (unless m (raise (plain 400 "This command can't be read.\n")))
-                   (with-lock merging (lambda () (received! p (cadddr m) (none-as-false (cadr m)) (none-as-false (caddr m)) (cadr m) options)))))
+                   (holding [(repo-path (push-repo p))] (lambda () (received! p (cadddr m) (none-as-false (cadr m)) (none-as-false (caddr m)) (cadr m) options)))))
                commands))))))
 (def (not-this-push) (plain 404 "Not found.\n"))
 (def (packet . words) (let (s (string-append (string-concatenate words) "\n")) (string-append (hex4 (+ 4 (u8vector-length (string->utf8 s)))) s)))
@@ -76,7 +76,7 @@
     (cond
      ((not (commit-id directory new)) (refused ref "This is not a commit")) ((equal? now new) (refused ref "The new commit is the same as the old commit"))
      ((and ahead? (not force?)) (refused ref "Updates were rejected because the tip of your current branch is behind its remote counterpart. If this is intentional, set the `force-push` option by adding `-o force-push=true` to your `git push` command."))
-     ((not (apply git-text directory "update-ref" to new (if now [now] []))) (refused ref "The pull request changed meanwhile"))
+     ((not (move-head! u pr new)) (refused ref "The pull request changed meanwhile"))
      (else
-      (being-looked-at! pr) (later (lambda () (head-moved! u (pull-row (id-of pr)) now new)))
+      (later (lambda () (look-at-pull! (pull-row (id-of pr))) (tell! u repo 'issue (issue-by-id (hash-ref pr 'issue_id)) "synchronized")))
       (string-append (told repo (issue-by-id (hash-ref pr 'issue_id))) (accepted ref to (or now old-word) new ahead?))))))

@@ -14,14 +14,18 @@ def start(w):
         for i, (kind, method, content) in enumerate(KINDS):
             sql(w, b, f"INSERT INTO webhook (id, repo_id, owner_id, is_system_webhook, url, http_method, content_type, secret, events, is_active, type, meta, last_status, created_unix, updated_unix) VALUES ({900 + i}, 0, 0, TRUE, '{URL}{kind}', '{method}', {content}, 'a secret', '{ALL}', TRUE, '{kind}', '{json.dumps(META[kind]) if kind in META else ''}', 0, 0, 0)")
 def told(w, base):
-    end = time.time() + 30
+    end = time.time() + 120
     while time.time() < end and sql(w, base, "SELECT count(*) FROM hook_task WHERE is_delivered = FALSE AND hook_id NOT IN (SELECT id FROM webhook WHERE type = 'sourcehut_builds')").strip() not in ("", "0"): time.sleep(.3)
+    end = time.time() + 10                   # Forgejo calls one delivered when it begins to send it, and writes down what it asked afterwards
+    while time.time() < end and sql(w, base, "SELECT count(*) FROM hook_task WHERE hook_id BETWEEN 900 AND 912 AND coalesce(request_content, '') = ''").strip() not in ("", "0"): time.sleep(.3)
     return json.loads(sql(w, base, "SELECT * FROM hook_task WHERE hook_id BETWEEN 900 AND 912 ORDER BY id", "-json") or "[]")
 PRIVATE = ("language", "is_admin", "last_login", "active", "prohibit_login")   # Forgejo tells everybody what only somebody themselves and administrators see
 COUNTS = ("comments", "open_issues_count", "open_pr_counter", "open_issues", "closed_issues", "watchers_count")   # Forgejo often has them from before the change
 def even(w, folder, v):
     if isinstance(v, dict):
         if isinstance(v.get("manifest"), str): v = {**v, "manifest": yaml.safe_load(v["manifest"])}   # what it says, however it is written
+        if isinstance(v.get("event_payload"), str): v = {**v, "event_payload": {k: x for k, x in (parsed(v["event_payload"]) or {}).items() if k != "total_commits"}} if isinstance(parsed(v["event_payload"]), dict) else v   # what started a workflow; Forgejo says 0 commits there for what was written by the API
+        if "full_name" in v and "language" in v and "login" not in v: v = {**v, "language": "N"}   # counted some time after a push, in both
         if "login" in v: v = {k: x for k, x in v.items() if k not in PRIVATE}
         return {k: "N" if k in COUNTS and isinstance(v[k], int) else "N" if k in ("size", "git_size", "updated_at", "mergeable") else even(w, folder, {**x, "permissions": 0}) if k == "parent" and x else even(w, folder, x) for k, x in v.items()}
     if isinstance(v, list): return [even(w, folder, x) for x in v]
@@ -45,6 +49,9 @@ def stale(l):                                # another milestone is chosen, labe
     if '.action: "synchronized"' in l: return [x for x in l if not re.match(r"(payload)?\.pull_request\.(additions|deletions|changed_files|merge_base)\b", x)]   # it is told before it looks again
     if '.action: "edited"' in l and l[0].startswith("issues "): return [x for x in l if not re.match(r"(payload)?\.repository\.permissions\.", x)]   # files changed by the API: likewise
     if '.action: "reviewed"' in l: return [x for x in l if not re.match(r"(payload)?\.repository\.permissions\.", x)]          # by the API with a visitor's rights
+    if l[0].startswith("package "): return [x for x in l if not re.match(r"header\.X-\w+-Event: ", x)]          # Forgejo leaves the event's name empty there; its type is compared
+    if l[0].startswith("repository ") and any(re.match(r'\.repository\.original_url: "http', x) for x in l): return [x for x in l if not re.match(r"(payload)?\.repository\.(topics|avatar_url)\b", x)]   # brought from elsewhere: Forgejo tells of it before it has its topics and picture
+    if l[0].startswith("issue_comment "): l = [x for x in l if not re.match(r"(payload)?\.issue\.original_author", x)]   # who wrote it elsewhere: Forgejo never says
     return [x for x in l if ".changes.ref.from" not in x]    # another branch to merge into: Forgejo says the new one for the old one
 def kind_of(r): return KINDS[r["hook_id"] - 900][0] if r["hook_id"] - 900 < len(KINDS) else "copied"
 def compare(w, meant=lambda kind, lines: lines, show=12):

@@ -134,7 +134,7 @@
   (let-values (((v unit)
                 (let loop ((v (abs n)) (units '("b" "kib" "mib" "gib" "tib" "pib" "eib")))
                   (if (and (>= v 1024) (pair? (cdr units))) (loop (/ v 1024) (cdr units)) (values v (car units))))))
-    (let* ((tenths (floor (+ (* v 10) 1/2))) (number (if (< tenths 100) (fixed-1 tenths) (number->string (round (/ tenths 10))))) (number (written-number (if (< n 0) (string-append "-" number) number)))
+    (let* ((tenths (floor (+ (* v 10) 1/2))) (number (if (< v 10) (fixed-1 tenths) (number->string (floor (+ v 1/2))))) (number (written-number (if (< n 0) (string-append "-" number) number)))
            (unit (tr-text (string-append "munits.data." unit))))
       (new-object 'ReadableSize 'PrettyNumber number 'TranslatedUnit unit 'String (string-append number " " unit)))))
 (def (size-text n) (let (o (size-of n)) (string-append (field o 'PrettyNumber []) " " (field o 'TranslatedUnit []))))

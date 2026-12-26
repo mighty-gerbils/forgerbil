@@ -65,13 +65,22 @@ is_("the header isn't written down", "0", db("SELECT count(*) FROM hook_task WHE
 for x in ids.values(): api("all", "DELETE", f"repos/drew/talk/hooks/{x}")
 is_("their deliveries go with them", "0", db("SELECT count(*) FROM hook_task WHERE hook_id <> " + str(gone)))
 
+# many that never answer don't keep the others waiting
+quiet(30); silent = [hook(AT + "slow", at="repos/drew/sample", events=["issues"]) for _ in range(40)]; quick = hook(AT + "ok/quick", at="repos/drew/sample", events=["issues"])
+for i in range(3):                           # the first time nobody knows which they are
+    n = paths().count("/ok/quick"); api("all", "POST", "repos/drew/sample/issues", {"title": f"tell all {i}"}); t0 = time.time()
+    while paths().count("/ok/quick") == n and time.time() - t0 < 60: time.sleep(.1)
+    is_(f"told in time {i}", True, time.time() - t0 < (30 if i == 0 else 8))
+for x in (*silent, quick): api("all", "DELETE", f"repos/drew/sample/hooks/{x}")
+quiet(30)
+
 # what others would like to know: robin's own fields, a private fork, what robin can't read
 hook(AT + "ok/all", events=["issues", "issue_comment", "push", "create", "release", "pull_request", "repository", "fork"]); listen_from = len(came()); page("robin", "/drew/talk/issues/2/comments", {"content": "by robin"}); api("robin-all", "PATCH", "user/settings", {"hide_email": True}); page("robin", "/drew/talk/issues/new", {"title": "Robin's issue", "content": ""}); quiet()
 t = "\n".join(r["body"] for r in came()[listen_from:]); is_("what only robin sees isn't told", [], [x for x in ("robin@", '"last_login": "20', '"is_admin": true', "passwd", "\"language\": \"en") if x in t.replace("robin@example.test\",\n      \"avatar", "") and x != "robin@"]); is_("something was told", True, "Robin's issue" in t)
 is_("a private repository tells nobody else", 0, sum("secret" in json.dumps(r) for r in came())); n = len(came()); api("all", "POST", "repos/drew/secret/issues", {"title": "hush"}); quiet(); is_("not even who has other hooks", n, len(came()))
 
 # gone, switched off and waiting
-slow = hook(AT + "slow"); last = [say(f"remark {i}") for i in range(3)]; time.sleep(.5); api("all", "DELETE", f"repos/drew/talk/hooks/{slow}"); time.sleep(4); n = paths().count("/slow"); time.sleep(3); is_("a removed hook is told no more", (True, n), (n <= 2, paths().count("/slow")))
+before = paths().count("/slow"); slow = hook(AT + "slow"); last = [say(f"remark {i}") for i in range(3)]; time.sleep(.5); api("all", "DELETE", f"repos/drew/talk/hooks/{slow}"); time.sleep(4); n = paths().count("/slow") - before; time.sleep(3); is_("a removed hook is told no more", (True, n), (n <= 2, paths().count("/slow") - before))
 off = hook(AT + "ok/off", active=False); say("off"); quiet(); is_("one switched off is told nothing", ("0", 0), (db(f"SELECT count(*) FROM hook_task WHERE hook_id = {off}"), paths().count("/ok/off")))
 page("drew", f"{H}/{off}/test", {}); quiet(5); is_("nor by the button", 0, paths().count("/ok/off"))
 keep = hook(AT + "ok/kept"); db(f"INSERT INTO hook_task (hook_id, uuid, payload_content, payload_version, event_type, is_delivered, delivered, is_succeed, request_content, response_content) VALUES ({keep}, '0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a', '{{}}', 2, 'push', FALSE, 1, FALSE, '', ''), ({keep}, '0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0b', '{{}}', 2, 'push', TRUE, 1, TRUE, '', 'x')", True)
