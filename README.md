@@ -131,7 +131,7 @@ For a Forgejo **installed without a container**, the same rules apply (tried the
 - `FORGERBIL_CONFIG` says where `app.ini` is;
 - a PostgreSQL that `app.ini` looks for at `localhost` is only found with `--network host` instead of `-p`; `-e FORGERBIL_LISTEN=inet4:127.0.0.1:3000` then keeps the pages behind the proxy;
 - the same goes for a mail server at `localhost` (`[mailer]`), and `PROTOCOL = sendmail` or `smtp+unix` doesn't work from the container: there is no sendmail in it;
-- the server runs as the user who owns the files: `--user UID:GID`, and with rootless podman `--userns keep-id:uid=UID,gid=GID`.
+- the server runs as the user who owns the files: `--user UID:GID`, and with rootless podman `--userns keep-id:uid=UID,gid=GID` as well. When UID isn't 1000, git over SSH needs to know that user: mount a file with the line `gitea:x:UID:GID::/:/bin/sh` (the name in `RUN_USER`) with `-v FILE:/etc/passwd:ro`.
 
 Use the ports Forgejo had (the first number of each `-p`), and the proxy in front needs no change: addresses, links, access tokens, SSH keys and the host key stay the same, so git asks nobody anything. People sign in once more. Settings given as `FORGEJO__section__KEY` in the environment count before those in `app.ini`, as with Forgejo.
 
@@ -154,9 +154,9 @@ If SSH keys were added or removed in between and Forgejo uses OpenSSH (its usual
 
 **Never run both on the same data at once.** Take care that no service manager starts the other one again.
 
-### What git.cons.io still needs
+### Moving git.cons.io
 
-Its SSH server (Forgejo's built-in one, as user `gitea`) is the case that swaps without a change. Whether anything else is missing, `tools/swap-check.sh` on a copy of its database will tell.
+[docs/migrate-git.cons.io.md](docs/migrate-git.cons.io.md) is the whole move as a list of steps: checks, a trial on a copy, the swap, and two ways back. It fits any Forgejo that was installed without a container, with PostgreSQL on the same machine.
 
 ## Speed
 
