@@ -47,7 +47,9 @@
 
 You need Linux, `podman` and `git`; everything is built in containers.
 
-**1. Build.** Gerbil from source first (needed once; half an hour with `--build-arg JOBS=16`, longer with the usual 8), then the program and its image. The pages are taken out of Forgejo's own image.
+**1. Get the image.** For x86-64 it is a file of each [release](https://git.cons.io/mighty-gerbils/forgerbil/releases): `podman load < forgerbil-…-linux-amd64.tar.gz`, and go on with 2.
+
+Or build it. Gerbil from source first (needed once; half an hour with `--build-arg JOBS=16`, longer with the usual 8), then the program and its image. The pages are taken out of Forgejo's own image.
 
 ```sh
 git clone https://git.cons.io/mighty-gerbils/forgerbil.git && cd forgerbil

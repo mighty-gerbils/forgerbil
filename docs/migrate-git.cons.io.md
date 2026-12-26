@@ -67,21 +67,17 @@ Stop here and ask Drew if:
 podman --version        # 4.4 or newer, for the service file in C2
 ```
 
-Building needs half an hour or more, several GB of memory and much disk, so better not on this server. On another Linux computer:
+The image that passed all tests is a file of the [release v0.1.0](https://git.cons.io/mighty-gerbils/forgerbil/releases/tag/v0.1.0), for x86-64:
 
 ```sh
-git clone https://git.cons.io/mighty-gerbils/forgerbil.git && cd forgerbil
-podman build -t localhost/forgerbil-gerbil -f Containerfile.gerbil .
-tools/image.sh
-podman save localhost/forgerbil:latest | gzip > forgerbil.tar.gz      # about 65 MB
-```
-
-Or ask Drew for that file: he has the image that passed all tests. On the server:
-
-```sh
-podman load < forgerbil.tar.gz
+cd /root; U=https://git.cons.io/mighty-gerbils/forgerbil/releases/download/v0.1.0
+curl -fLO "$U/forgerbil-v0.1.0-linux-amd64.tar.gz"; curl -fLO "$U/sha256sums.txt"
+sha256sum -c sha256sums.txt                                        # both files: OK
+podman load < forgerbil-v0.1.0-linux-amd64.tar.gz
 podman image exists localhost/forgerbil:latest && echo there
 ```
+
+`sha256sums.txt` names this playbook too: get it with `curl -fLO "$U/migrate-git.cons.io.md"` first. To build the image yourself instead, see [Try it](../README.md#try-it) in the README; that takes half an hour or more and several GB of memory, so not on this server.
 
 ### A4. The user for SSH
 
