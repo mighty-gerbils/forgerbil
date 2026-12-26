@@ -122,5 +122,10 @@ sh("mv drew/found.git drew/found.aside"); run("sync_repo_branches", True); is_("
 others = "for r in */*.git; do [ $r = drew/found.git ] || git -C $r for-each-ref; done"; o = sh(others); run("reinit_missing_repos"); is_("it gets an empty one", ("true", ""), (sh("git -C drew/found.git rev-parse --is-bare-repository").strip(), sh("git -C drew/found.git for-each-ref"))); is_("the others are as they were", o, sh(others)); is_("nothing is left aside", "", sh("ls -a | grep forgerbil-new"))
 is_("its page lives", 200, page(None, "/" + R)[0]); sh("rm -rf drew/found.git; mv drew/found.aside drew/found.git"); is_("and with its own again", 200, page(None, f"/{R}/src/branch/main/f.txt")[0])
 is_("nobody but the disk is missing: nothing is made", "", (sh("mkdir ../aside; mv * ../aside/"), run("reinit_missing_repos"), sh("find . -name '*.git'"))[2]); sh("mv ../aside/* .; rmdir ../aside"); is_("which is said", "1", db("SELECT count(*) FROM notice WHERE description LIKE 'Task reinit_missing_repos%'"))
+
+# the footer says which program this is, in every language, and to whom the version is a link; the API goes on giving Forgejo's number, which programs go by
+foot = lambda who, path="/": " ".join(re.sub(r"<[^>]+>", " ", re.search(r'(?s)<footer.*?<div class="left-links"[^>]*>(.*?)</div>', page(who, path)[1])[1]).split())
+is_("the footer", True, bool(re.fullmatch(r"Powered by Forgerbil \( ?Forgejo 17\.0\.4 ?\) Page: \d+ms Template: \d+ms", foot(None)))); is_("an administrator's leads on", True, 'href="/admin/config">17.0.4</a>)' in page("drew", "/")[1]); is_("a visitor's doesn't", False, "/admin/config" in page(None, "/")[1])
+is_("in German", True, "Forgerbil" in foot(None, "/?lang=de-DE") and "Forgejo 17.0.4" in foot(None)); page(None, "/?lang=en-US"); is_("the API's version", "17.0.4+gitea-1.22.0", json.loads(api("all", "GET", "version", None, False)[1])["version"])
 is_("the server lives", 200, page(None, "/" + R)[0])
 done()

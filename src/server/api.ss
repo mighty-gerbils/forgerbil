@@ -34,7 +34,7 @@
          (asked (if (setting-on? "security.DISABLE_QUERY_AUTH_TOKEN" #f) "" (let (t (query rq "token")) (if (string=? t "") (query rq "access_token") t))))
          (bearer (cond ((not (string=? asked "")) asked) ((and (= (length words) 2) (member (string-downcase (car words)) '("token" "bearer"))) (cadr words)) (else #f))))
     (cond
-     (bearer (let (t (token-row bearer)) (or (if t (by-token rq t) (or (by-task rq bearer) (by-grant rq bearer) (integration-callers rq bearer))) (refused))))
+     (bearer (or (by-bearer rq bearer) (refused)))
      ((and (pair? words) (string=? (string-downcase (car words)) "basic") (>= (string-length h) 6))
       (let (c (by-basic rq h)) (if (call? c) c (case c ((tries) (stop 429 "Too many wrong passwords. Try again in ten minutes.")) ((factor) (stop 401 "This account has a second factor: a token is needed, or the right one-time code in X-Forgejo-OTP.")) (else (refused))))))
      ((and (null? words) (proxied-caller rq #t)) => identity)
@@ -48,6 +48,8 @@
 (def integration-callers (lambda (rq token) #f)) (def (set-integration-callers! f) (set! integration-callers f))
 (def (by-task-number rq id) (let (u (task-callers id)) (and u (make-call rq u task-scopes 'all 'token #f #f 0 []))))
 (def (by-task rq token) (let (u (task-callers token)) (and u (make-call rq u task-scopes 'all 'token #f #f 0 []))))
+;; a token by itself, whatever kind it is => a call, or #f
+(def (by-bearer rq token) (let (t (token-row token)) (if t (by-token rq t) (or (by-task rq token) (by-grant rq token) (integration-callers rq token)))))
 (def (refused) (stop 401 "The token or the password is not right.\n"))
 ;; a token an application was given for somebody (oauth.ss); it reaches as far as its grant's scopes
 (def (by-grant rq token)                    ; => a call, or #f
@@ -72,11 +74,13 @@
 ;; a password isn't enough for who has a second factor: a one-time code has to come with it (X-Forgejo-OTP), and who has security keys needs a token
 (def (second-factor-fault rq u)             ; => #f, or why not
   (cond ((not-asked-here? u) #f) ((has-security-key? u) 'factor) ((not (has-codes? u)) #f)         (else (let (said (or (header rq "X-Forgejo-OTP") (header rq "X-Gitea-OTP") "")) (cond ((string=? said "") 'factor) (else (case (tried (code-tries u) (lambda () (code-right? u said))) ((many) 'tries) ((#f) 'factor) (else #f))))))))
-;; who git over HTTP is for: the same names, passwords and tokens, but only as "Basic". => a call, or #f: nobody, or not right
+;; who git over HTTP is for: the same names, passwords and tokens, as "Basic", and tokens as "token …" and "Bearer …". => a call, or #f: nobody, or not right
 (def (git-caller rq)
-  (let (h (string-trim (or (header rq "Authorization") "")))
-    (if (string=? h "") (let (c (proxied-caller rq #f)) (and c (not (barred? (call-user c))) c))
-     (and (>= (string-length h) 6) (string=? (string-downcase (substring h 0 6)) "basic ") (let (c (by-basic rq h)) (and (call? c) (not (barred? (call-user c))) (not (and (eq? (call-how c) 'password) (second-factor? (call-user c)))) c))))))
+  (let* ((h (string-trim (or (header rq "Authorization") ""))) (words (filter (lambda (w) (not (string=? w ""))) (string-split h #\space))))
+    (cond
+     ((null? words) (let (c (proxied-caller rq #f)) (and c (not (barred? (call-user c))) c)))
+     ((and (= (length words) 2) (member (string-downcase (car words)) '("token" "bearer"))) (let (c (by-bearer rq (cadr words))) (and c (not (barred? (call-user c))) c)))
+     (else (and (>= (string-length h) 6) (string=? (string-downcase (substring h 0 6)) "basic ") (let (c (by-basic rq h)) (and (call? c) (not (barred? (call-user c))) (not (and (eq? (call-how c) 'password) (second-factor? (call-user c)))) c)))))))
 ;; a token's owner may have been shut out since
 (def (barred? u) (or (not (on? (hash-ref u 'is_active))) (on? (hash-ref u 'prohibit_login)) (on? (hash-ref u 'must_change_password)) (lacks-second-factor? u)))
 (def (git-allowed? c push?) (or (not (call-scope c)) (has-scope? (call-scope c) push? "repository")))

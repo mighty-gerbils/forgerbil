@@ -2,7 +2,7 @@
 
 [Forgejo](https://forgejo.org) in [Gerbil Scheme](https://git.cons.io/mighty-gerbils/gerbil): a port of Forgejo 17.0.4's server, for one container on Alpine, with SQLite or PostgreSQL.
 
-- **The same pages.** Forgejo's own templates, styles and scripts, unchanged. Gerbil runs Go's templates, with html/template's escaping by context.
+- **The same pages.** Forgejo's own templates, styles and scripts, unchanged but for the footer, which says that this is Forgerbil. Gerbil runs Go's templates, with html/template's escaping by context.
 - **The same data.** Forgejo 17's own tables, repository folders and `app.ini`. Stop one server, start the other on the same volume.
 - **Made to be swapped in.** Its first job is to replace the Forgejo at [git.cons.io](https://git.cons.io): see [Replacing a Forgejo](#replacing-a-forgejo).
 - **Checked against the original.** The tests do the same things to Forgejo and to Forgerbil and compare pages, API answers and database rows.

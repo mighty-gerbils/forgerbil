@@ -4,7 +4,7 @@ A port of Forgejo 17.0.4's server to Gerbil, for one container on Alpine, with S
 
 ## Decided with Drew (2026-12-22)
 
-1. **Pages:** Forgejo's own templates, styles and scripts, unchanged. `src/template/` runs Go's templates.
+1. **Pages:** Forgejo's own templates, styles and scripts, unchanged but for those in `templates/`: the footer says Forgerbil (Drew, 2026-12-26). The version stays Forgejo's. `src/template/` runs Go's templates.
 2. **Data:** Forgejo 17's own tables and repository folders. Either server can be started on the same volume, not both at once.
 3. **Order:** first the core (sign-in, repositories, code, git over HTTP and SSH, issues, pull requests), then the REST API, then the rest.
 
@@ -112,7 +112,7 @@ Everything is built in the image `localhost/forgerbil-gerbil` (`Containerfile.ge
 
 ## Where we are (2026-12-26)
 
-v0.2.0 is out and takes the place of v0.1.0, which has holes and is for trying only. The playbook for moving git.cons.io is `docs/migrate-git.cons.io.md`; what its trial (part B) finds goes first.
+v0.2.1 is out. v0.1.0 has holes and is for trying only. The playbook for moving git.cons.io is `docs/migrate-git.cons.io.md`; what its trial (part B) finds goes first.
 
 Missing:
 
@@ -124,7 +124,7 @@ Slow still: the page of a pull request with 9,000 commits takes some ten seconds
 
 Never tried: real data of git.cons.io, its proxy and mail server; podman run by root; the service file of the playbook under systemd; a real slapd (only the one made up in `elsewhere.py`).
 
-To do in Gerbil, one pull request each: places, replacing and splitting over rx; a request body that streams in `:std/net/http/client`; punycode; Org; PNG; TOTP, HKDF, XChaCha20-Poly1305; signatures checked by a public key; JWT; bcrypt; an LDAP client; an IMAP client and a reader of mails; TrueType. CBOR is the package `:clan/cbor` (gerbil-cbor#1, gerbil-directory#8): once merged, ours can go. With a Gerbil that has #1665, #1735, #1736 and #1754, `smtp.ss` and `text-subst` can go.
+To do in Gerbil, one pull request each: places, replacing and splitting over rx; a request body that streams in `:std/net/http/client`; punycode; Org; PNG; TOTP, HKDF, XChaCha20-Poly1305; signatures checked by a public key; JWT; bcrypt; an LDAP client; an IMAP client and a reader of mails; TrueType. CBOR is the package `:clan/cbor` (gerbil-cbor#1, gerbil-directory#8): once merged, ours can go. With a Gerbil that has #1665, #1735, #1736 and #1754, `smtp.ss` and `text-subst` can go. Markdown in linear time (#1766, #1767) and `\|` in tables (#1782) are merged in v0.19.1-staging: with that Gerbil look which of our own ways round them in `markup` can go.
 
 ## Not there yet, and what differs
 
@@ -182,7 +182,7 @@ Known differences in commits: a file shown alone stops at 20,000 lines; words ar
 
 ## Rules
 
-- What any Gerbil program could use isn't ours: make it an `:std` module and open a pull request to mighty-gerbils/gerbil (its branch v0.19-staging), one each.
+- What any Gerbil program could use isn't ours: make it an `:std` module and open a pull request to mighty-gerbils/gerbil (its branch v0.19.1-staging), one each.
 - A page asks for something we don't have yet: say so (`unported`, or a refusal), never pretend.
 - A password alone is never enough for an account with a second factor: `sign-in!` in `signing` then gives a cookie that isn't a session, the API wants `X-Forgejo-OTP` (codes) or a token (keys), git a token. Whatever takes a password asks `needs-second-factor?` in `web`.
 - A request may take an hour (a big push or clone), a silent connection a minute: `hour` in `main`.

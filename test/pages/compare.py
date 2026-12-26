@@ -50,11 +50,13 @@ def fetch(o, base, path):
     except urllib.error.HTTPError as e: r = e
     except Outside as e: return 303, "text/plain", str(e).encode()
     return r.status, r.headers.get("Content-Type"), r.read()
+FOOTER = re.compile(r'(?s)(<footer class="page-footer".*?<div class="left-links"[^>]*>)(.*?)</div>')   # ours says Forgerbil (templates/base): what counts is which parts are there
+def footer(m): return m[1] + " ".join(str(x) for x in ('forgerbil"' in m[2] or '(<a' not in m[2] and 'https://forgejo.org"' in m[2], "17.0.4" in m[2], "/admin/config" in m[2], m[2].count("<strong>"))) + "</div>"
 def pieces(kind, body):
     if "+xml" in (kind or ""):               # feeds: white space in the Markdown in them doesn't count
         return re.sub(r"\s+", "", re.sub(r"localhost:301[789]", "HOST", html.unescape(re.sub("<(pubDate|updated)>.*?</", "<", body.decode("utf8", "replace"), count=1)))).replace("><", ">\n<").split("\n")
     if "html" not in (kind or ""): return body.decode("utf8", "replace").splitlines()
-    p = Pieces(); p.feed(body.decode("utf8", "replace").replace("%!s(<nil>)", "").replace("%!s(&lt;nil&gt;)", "")); p.close()
+    p = Pieces(); p.feed(FOOTER.sub(footer, body.decode("utf8", "replace")).replace("%!s(<nil>)", "").replace("%!s(&lt;nil&gt;)", "")); p.close()
     return [re.sub(r"\b\d+ms\b", "Nms", re.sub(r"localhost:301[789]", "HOST", x)) for x in p.out]
 
 def issue_pages():
