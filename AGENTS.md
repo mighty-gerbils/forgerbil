@@ -101,7 +101,24 @@ Everything is built in the image `localhost/forgerbil-gerbil` (`Containerfile.ge
 - `test/template/`: 2,291 cases against real Go (`compare.ss`), and every template compiles (`check-all.ss`).
 - `FORGERBIL_MISSING=1` (on in dev) logs each field a page asked for and didn't get.
 
-## Not there yet (2026-12-24)
+## Where we are (2026-12-25)
+
+Release v0.1.0 is out, with its image and `docs/migrate-git.cons.io.md`, the playbook for moving git.cons.io. Its trial (part B) comes next, and what it finds goes first. Work on the rest is paused.
+
+Missing, the larger things first:
+
+- files kept in S3 or MinIO; going out through a proxy (`[proxy]`, `webhook.PROXY_URL`); an index for searching all code; federation;
+- signing in with OpenID 2, Twitter or PAM; issues from OneDev, Codebase, Pagure, Bitbucket;
+- the commands `dump`, `doctor`, `manager`, `admin auth`;
+- the addresses `lastcommit/…` and `/admin/monitor/stacktrace/cancel/…`;
+- `.rss` and `.atom` of a pull request's comments (`/issues/N.rss` with a pull request's number and `/pulls/N.rss` are 404s; an issue's are there);
+- `src/branch/…` in an empty repository should show the "empty" page (`repo.ss`).
+
+Never tried: real data of git.cons.io, its proxy and mail server; podman run by root; the service file of the playbook under systemd; a real slapd (only the one made up in `elsewhere.py`).
+
+To do in Gerbil, one pull request each: places, replacing and splitting over rx; a request body that streams in `:std/net/http/client`; punycode; Org; PNG; TOTP, HKDF, XChaCha20-Poly1305; signatures checked by a public key; JWT; bcrypt; an LDAP client; an IMAP client and a reader of mails; TrueType. CBOR is the package `:clan/cbor` (gerbil-cbor#1, gerbil-directory#8): once merged, ours can go. With a Gerbil that has #1665, #1735, #1736 and #1754, `smtp.ss` and `text-subst` can go.
+
+## Not there yet, and what differs
 
 An address that isn't known is a 404, though Forgejo's pages link to some. Missing: bringing issues here from OneDev, Codebase, Pagure or Bitbucket (code comes from anywhere), signing in with OpenID 2, Twitter (OAuth 1) or PAM.
 The API lacks the same, and answers 501 to issues from one of those four. Also not there: files kept in S3, an index of all code, `[proxy]` (going out through a proxy).
