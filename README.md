@@ -82,6 +82,8 @@ TLS, rate limits and a firewall aren't its work: before it faces the internet, p
 
 ## Replacing a Forgejo
 
+> **Not with v0.1.0 yet:** a review found faults that let a stranger bring the server down. They are being repaired. Until the next release only try it on a copy, not open to the internet.
+
 There is nothing to convert by hand: Forgerbil opens the database, repositories and `app.ini` that are there. Stop Forgejo, start Forgerbil in its place; to go back, do the reverse. Forgejo carries on with what was written in between.
 
 ### Before

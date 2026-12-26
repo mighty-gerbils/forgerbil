@@ -2,13 +2,17 @@
 
 For Ober. Step by step, with a way back at every point.
 
+> **HOLD (2026-12-25): don't do part C, the swap, with v0.1.0.** A review after the release found faults that let a stranger bring the server down, and some that weaken branch protection. They are being repaired; the swap waits for the next release. Parts A and B, the trial, are fine, with one exception:
+>
+> **In the trial never mount a real folder.** If `app.ini` names a folder that isn't below `$DATA`, don't use `-v FOLDER:FOLDER` in part B: the trial would write to the live files. Wait for the next version of this file, which copies such folders first.
+
 **What happens:** Forgejo stops, Forgerbil starts in its place, on the same database, the same repositories and the same `app.ini`, at the same ports. The proxy isn't touched. Addresses, accounts, passwords, tokens, SSH keys and the host key stay. Everybody signs in once more.
 
 | Part | When | The site is |
 |---|---|---|
 | A. Look and prepare | any day | up |
 | B. Trial on a copy | any day | up |
-| C. The swap | an announced hour | down for as long as a last copy of the data takes, then seconds |
+| C. The swap | **not with v0.1.0**, then an announced hour | down for as long as a last copy of the data takes, then seconds |
 | D. Going back | if needed | down for minutes |
 
 **What was tried:** all of this on a stand-in: Forgejo 16.0.7 without a container's folders, PostgreSQL on `localhost`, a user `gitea` with a number of its own, Forgejo's own SSH server; the trial, the swap and both ways back. **What was not:** your data, your proxy, your mail server, and podman run by root (the stand-in's was rootless). Part B is there to find out. Don't skip it.
@@ -57,7 +61,7 @@ echo "$RUID:$RGID"; du -sh "$DATA"; df -h "$DATA" "$BACKUP"
 
 Stop here and ask Drew if:
 
-- `ROOT`, `APP_DATA_PATH` or any other path in `app.ini` is **not** below `$DATA`. Each such folder needs a `-v FOLDER:FOLDER` (and a `Volume=` line) of its own in every command below;
+- `ROOT`, `APP_DATA_PATH` or any other path in `app.ini` is **not** below `$DATA`. Wait for the next version of this file: see HOLD above;
 - `HOST` under `[database]` is a path (a socket) and not `localhost` or `127.0.0.1` with a port;
 - `PROTOCOL` under `[server]` isn't `http`, or `START_SSH_SERVER` isn't `true`.
 
@@ -71,9 +75,9 @@ The image that passed all tests is a file of the [release v0.1.0](https://git.co
 
 ```sh
 cd /root; U=https://git.cons.io/mighty-gerbils/forgerbil/releases/download/v0.1.0
-curl -fLO "$U/forgerbil-v0.1.0-linux-amd64.tar.gz"; curl -fLO "$U/sha256sums.txt"
+curl -fLO "$U/forgerbil-v0.1.0-trial-only-linux-amd64.tar.gz"; curl -fLO "$U/sha256sums.txt"
 sha256sum -c sha256sums.txt                                        # both files: OK
-podman load < forgerbil-v0.1.0-linux-amd64.tar.gz
+podman load < forgerbil-v0.1.0-trial-only-linux-amd64.tar.gz
 podman image exists localhost/forgerbil:latest && echo there
 ```
 
@@ -221,7 +225,7 @@ rm -rf "$BACKUP/trial" "$BACKUP/trial.dump"
 
 ---
 
-## C. The swap
+## C. The swap (not with v0.1.0: see HOLD at the top)
 
 ### C1. Announce it, and copy ahead
 
