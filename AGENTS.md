@@ -112,7 +112,7 @@ Everything is built in the image `localhost/forgerbil-gerbil` (`Containerfile.ge
 
 ## Where we are (2026-12-26)
 
-v0.2.1 is out. v0.1.0 has holes and is for trying only. The playbook for moving git.cons.io is `docs/migrate-git.cons.io.md`; what its trial (part B) finds goes first.
+v0.2.2 is out. v0.1.0 has holes and is for trying only. The playbook for moving git.cons.io is `docs/migrate-git.cons.io.md`; what its trial (part B) finds goes first.
 
 Missing:
 

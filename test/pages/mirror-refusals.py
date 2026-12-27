@@ -32,5 +32,29 @@ is_("nobody but its owner converts it", True, api("robin-all", "POST", "repos/dr
 is_("another's task isn't told", True, page("robin", "/user/task/1")[0] == 404)
 is_("a hidden one brought by its owner stays hidden from others", True, api("robin-all", "POST", "repos/migrate", {"clone_addr": IN + "/drew/secret.git", "repo_name": "stolen"}) in (400, 422)); is_("nothing is left of it", "0", db("SELECT count(*) FROM repository WHERE lower_name IN ('stolen', 'bad')"))
 is_("deleted while it is a mirror", 204, api("all", "DELETE", "repos/drew/took")); is_("its rows too", "0", db("SELECT count(*) FROM mirror WHERE repo_id NOT IN (SELECT id FROM repository)"))
+# over SSH, with a key made for the mirror: to this same server, in the image only
+if mode == "image":
+    KNOWN = "cat .ssh/known_hosts 2>/dev/null"
+    def pushed(name, want, ssh=None):        # waits until the mirror has been tried again; => what went wrong
+        api("all", "POST", "repos/drew/sample/push_mirrors-sync")
+        for _ in range(100):
+            time.sleep(.3); e = db(f"SELECT last_error FROM push_mirror WHERE id = {ssh}"); at = [sh(f"git -C drew/{r}.git rev-parse refs/heads/main") for r in ("sample", name)]
+            if (at[0] == at[1]) if want else e: break
+        return at[0] == at[1], e
+    def mirror(name, address):
+        api("all", "POST", "user/repos", {"name": name}); c, t = api("all", "POST", "repos/drew/sample/push_mirrors", {"remote_address": address, "interval": "8h", "use_ssh": True, "sync_on_commit": True}, False); is_(f"{name}: a mirror over SSH", 200, c); m = json.loads(t)
+        return m.get("public_key", ""), db(f"SELECT id FROM push_mirror WHERE remote_name = '{m.get('remote_name')}'")
+    key, m = mirror("by-ssh", "ssh://git@localhost:2222/drew/by-ssh.git"); is_("it has a key", True, key.startswith("ssh-ed25519 "))
+    r = pushed("by-ssh", False, m); is_("nothing without the key there", (False, True), (r[0], "denied" in r[1].lower()))
+    is_("the key is let in", 201, api("all", "POST", "repos/drew/by-ssh/keys", {"title": "mirror", "key": key.strip(), "read_only": False})); is_("it pushes", (True, ""), pushed("by-ssh", True, m)); is_("the server's key is kept with the data", True, "localhost" in sh(KNOWN, "git"))
+    git("clone", "-q", url("drew/sample", "drew"), "s2"); git("-C", "s2", "commit", "-q", "--allow-empty", "-m", "x"); is_("a push here", True, git("-C", "s2", "push", "-q", "origin", "HEAD:main"))
+    for _ in range(100):
+        if len({sh(f"git -C drew/{x}.git rev-parse refs/heads/main") for x in ("sample", "by-ssh")}) == 1: break
+        time.sleep(.3)
+    else: is_("goes on by itself", True, False)
+    key2, m2 = mirror("by-ssh2", "ssh://localhost:2222/drew/by-ssh2.git"); api("all", "POST", "repos/drew/by-ssh2/keys", {"title": "mirror", "key": key2.strip(), "read_only": False}); is_("an address without a name", (True, ""), pushed("by-ssh2", True, m2))
+    sh("ssh-keygen -q -t ed25519 -N '' -f /tmp/other-$$ && sed -E \"s#(ssh-|ecdsa-).*#$(cut -d' ' -f1,2 /tmp/other-$$.pub)#\" .ssh/known_hosts > k && cat k > .ssh/known_hosts; rm -f k /tmp/other-$$ /tmp/other-$$.pub", "git")
+    git("-C", "s2", "commit", "-q", "--allow-empty", "-m", "y"); git("-C", "s2", "push", "-q", "origin", "HEAD:main"); r = pushed("by-ssh", False, m); is_("nothing to a server with another key", (False, True), (r[0], "verification failed" in r[1].lower()))
+    is_("the private key isn't left in /tmp", "", subprocess.run(["podman", "exec", "forgerbil-dev", "sh", "-c", "ls /tmp | grep forgerbil-key"], capture_output=True, text=True).stdout)
 start("[repository]\nDISABLE_MIGRATIONS = true\n[mirror]\nENABLED = false\n"); is_("switched off", True, (api("all", "POST", "repos/migrate", {"clone_addr": "https://example.test/x", "repo_name": "bad"}), page("drew", "/repo/migrate")[0], api("all", "GET", "repos/drew/sample/push_mirrors")) in ((403, 403, 400), (403, 403, 404), (403, 403, 403)))
 done()
