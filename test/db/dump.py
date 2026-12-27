@@ -72,13 +72,14 @@ is_("something was written meanwhile", True, said.count(201) > 5); is_("nobody w
 if V: print("the slowest page took", round(slow[0], 2), "s;", said.count(201), "commits")
 def lacked(said): return [l.strip()[2:] for l in said.partition("but it LACKS:\n")[2].split("\n") if l.startswith("  - ")]
 for k in kinds:                              # what was deleted between the rows and the folders is said, with a 1: that and nothing else may be lacking
-    l = lacked(got[k][2]); other = [x for x in l if not ((m := re.match(r"repos/(drew/while-\d+-\d+)\.git, which was there", x)) and m[1] in gone)]
+    l = lacked(got[k][2]); other = [x for x in l if not ((m := re.match(r"repos/(drew/while-\d+-\d+)\.git(, which was there|: it was deleted or moved while)", x)) and m[1] in gone)]
     is_(f"{k}: done", (1 if l else 0, "600", []), (got[k][0], on_disk(f"stat -c %a out/live.{k}"), other if l or not got[k][0] else got[k][2][-300:]))
 is_("nothing half done stays", sorted("live." + k for k in kinds), sorted(on_disk("ls -A out").split()))
 UN = {"tar.gz": "tar xzf", "zip": "unzip -q", "tar.zst": "tar --zstd -xf", "tar.xz": "tar xJf", "tar": "tar xf"}
 for k in kinds:                              # each by the programs people have; branches lead to what is there, rows name repositories that are there
     d = f"{BACK}/{k}"; r = run("podman", "unshare", "sh", "-c", f"mkdir {d} && cd {d} && {UN[k]} {ROOT}/out/live.{k}"); is_(f"{k}: unpacks", (0, b""), (r.returncode, r.stderr[:300]))
-    bad = run("podman", "unshare", "sh", "-c", f"cd {d}/repos && for r in */*.git; do git -c safe.directory='*' -C $r fsck --connectivity-only --no-dangling 2>&1 | grep -E 'missing|broken|error|fatal|invalid' | head -2; done"); is_(f"{k}: the repositories are whole", b"", bad.stdout[:400])
+    half = " ".join(f"-e {m[1]}" for x in lacked(got[k][2]) if (m := re.match(r"repos/(drew/while-\d+-\d+\.git): it was deleted or moved", x)))   # said to be in part only
+    bad = run("podman", "unshare", "sh", "-c", f"cd {d}/repos && for r in $(ls -d */*.git | grep -vxF -e none {half}); do git -c safe.directory='*' -C $r fsck --connectivity-only --no-dangling 2>&1 | grep -E 'missing|broken|error|fatal|invalid' | head -2; done"); is_(f"{k}: the repositories are whole", b"", bad.stdout[:400])
 if not PG:
     for k in kinds: f = f"{BACK}/{k}/data/forgejo.db"; o = lambda s: run("podman", "unshare", "sqlite3", f, s).stdout.decode().strip(); is_(f"{k}: one moment", ("ok", "0", o("SELECT max_index FROM issue_index WHERE group_id = (SELECT id FROM repository WHERE lower_name = 'sample' AND owner_name = 'drew')")), (o("PRAGMA integrity_check"), o("SELECT count(*) FROM issue WHERE repo_id NOT IN (SELECT id FROM repository)"), o("SELECT max(\"index\") FROM issue WHERE repo_id = (SELECT id FROM repository WHERE lower_name = 'sample' AND owner_name = 'drew')")))
 

@@ -243,8 +243,14 @@
            (cond ((string-prefix? ".forgerbil-" owner)) ; one that is being made or deleted
                  ((not (folder? path)) (entry! d name path))
                  (else (folder! d name (file-info path))
-                       (for-each (lambda (n) (let ((p (string-append path "/" n)) (to (string-append name "/" n))) (if (and (folder? p) (file-exists? (string-append p "/HEAD")) (folder? (string-append p "/objects"))) (add-repository! d to p) (entry! d to p)))) (listed d name path))))))
+                       (for-each (lambda (n) (let ((p (string-append path "/" n)) (to (string-append name "/" n))) (if (and (folder? p) (file-exists? (string-append p "/HEAD")) (folder? (string-append p "/objects"))) (whole-repository! d to p) (entry! d to p)))) (listed d name path))))))
        (listed d "repos" root)))))
+;; its folder has to be the same one afterwards: one deleted, renamed or given away meanwhile is here in part only
+(def (whole-repository! d name path)
+  (let* ((which (lambda () (let (i (info path #t)) (and i (cons (file-info-device i) (file-info-inode i)))))) (before (which)))
+    (when before ; when it is gone already, it is said at the end
+      (add-repository! d name path)
+      (unless (equal? before (which)) ((work-lack d) name ": it was deleted or moved while it was read, so what is here of it isn't whole")))))
 (def (add-repository! d name path)
   (let ((in (lambda (n) (string-append path "/" n))) (to (lambda (n) (string-append name "/" n))))
     (folder! d name (file-info path))
