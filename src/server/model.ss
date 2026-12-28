@@ -7,7 +7,7 @@
 (def (user-by-name name) (row "SELECT * FROM user WHERE lower_name = ?" (string-downcase name)))
 ;; who workflows act as (id -2): no row of the database. What one may do is its task's: that has 'task_repo_id and 'task_reads_only besides (action-tasks.ss)
 (def actions-user
-  (let (u (hash (id -2) (lower_name "forgejo-actions") (name "forgejo-actions") (full_name "Forgejo Actions") (email "noreply@forgejo.org") (type 4) (is_active 1) (email_notifications_preference "disabled")))
+  (let (u (hash (id -2) (lower_name "forgejo-actions") (name "forgejo-actions") (full_name "Forgerbil Actions") (email "noreply@forgejo.org") (type 4) (is_active 1) (email_notifications_preference "disabled")))
     (for-each (lambda (k) (hash-put! u k "")) '(passwd passwd_hash_algo login_name location website pronouns rands salt language description avatar avatar_email diff_view_style theme))
     (for-each (lambda (k) (hash-put! u k 0)) '(keep_email_private must_change_password login_type login_source created_unix updated_unix last_login_unix last_repo_visibility is_admin is_restricted allow_git_hook allow_import_local allow_create_organization prohibit_login use_custom_avatar num_followers num_following num_stars num_repos num_teams num_members visibility repo_admin_change_team_access keep_activity_private keep_pronouns_private enable_repo_unit_hints max_repo_creation))
     u))
@@ -19,11 +19,12 @@
 (def (user-by-id id) (if (eqv? id -2) actions-user (row "SELECT * FROM user WHERE id = ?" id)))
 (def (actions-user? u) (and u (eqv? (hash-ref u 'id) -2)))
 (def (no-reply) (setting "service.NO_REPLY_ADDRESS" (string-append "noreply." (setting "server.DOMAIN" "localhost"))))
-(def (owner-of-address email)               ; an account's row: a confirmed address, or the one that stands for a hidden one
-  (let ((e (string-downcase email)) (hidden (string-append "@" (no-reply))))
+;; an account's row: the address that stands for a hidden one is of who has that name, whoever else may have got hold of it (by a new name, or before this was looked at)
+(def (owner-of-address email)
+  (let ((e (string-downcase email)) (hidden (string-append "@" (string-downcase (no-reply)))))
     (and (not (string=? e ""))
-         (or (row "SELECT u.* FROM user u JOIN email_address e ON e.uid = u.id WHERE e.lower_email = ? AND e.is_activated = 1" e)
-             (and (string-suffix? hidden e) (user-by-name (substring e 0 (- (string-length e) (string-length hidden)))))))))
+         (or (and (string-suffix? hidden e) (user-by-name (substring e 0 (- (string-length e) (string-length hidden)))))
+             (row "SELECT u.* FROM user u JOIN email_address e ON e.uid = u.id WHERE e.lower_email = ? AND e.is_activated = 1" e)))))
 (def (repo-by-id id) (and id (> id 0) (row "SELECT * FROM repository WHERE id = ?" id)))
 (def (repo-by-name owner name) (row "SELECT * FROM repository WHERE owner_id = ? AND lower_name = ?" (hash-ref owner 'id) (string-downcase name)))
 

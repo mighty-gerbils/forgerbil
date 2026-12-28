@@ -1,7 +1,7 @@
 ;;; api-hooks.ss: the API's addresses for webhooks of a repository, an organisation, one's own account and, for administrators, of
 ;;; everybody (routers/api/v1/{repo,org,user,admin}/hook.go, utils/hook.go).
 (import "../text/lists" :std/string/misc "../text/patterns"
-        "../template/value" "settings" "helpers" "db" "model" "git-hooks" "glob" "web" "api" "api-objects" (except-in "api-read" words) (only-in "api-write" nothing) (only-in "api-repo-settings" define-admin!) (only-in "api-orgs" define-org! owner! whole-token!)
+        "../template/value" "settings" "helpers" "db" "model" "git-hooks" "glob" "web" "api" "api-objects" (except-in "api-read" words) (only-in "api-write" nothing) (only-in "api-repo-settings" define-admin!) (only-in "api-orgs" define-org! owner!)
         (only-in "git" branch-commit) "webhooks" (only-in "hook-sender" web-address?) (only-in "hook-pages" check-hook-types slack-channel? meta-of))
 (export #t)
 
@@ -68,6 +68,7 @@
     (ok (git-hook-json (hook-of directory (git-hook-name h))))))
 (define-git-hook! "DELETE" "/:" (lambda (c directory h) (set-hook! directory (git-hook-name h) "") (nothing 204)))
 
+;; those of an organisation or a person tell of all their repositories, so a token for public ones or some has nothing to do with them.
 ;; define!: (method pattern (lambda (c id …))); whose: of what it is given
 (def (define-hooks! define! whose)
   (def (define-one! method pattern f) (define! method pattern (lambda args (when (webhooks-off?) (stop 403 "webhooks disabled by administrator")) (apply f args))))
@@ -75,8 +76,8 @@
   (define-one! "GET" "hooks" (lambda (c x) (listed c (let (w (whose c x)) (if (equal? w '(default)) '(system) w))))) (define-one! "POST" "hooks" (lambda (c x) (created c (whose c x))))
   (define-one! "GET" "hooks/:" (lambda (c x id) (ok (hook-json (the-hook (whose c x) id))))) (define-one! "PATCH" "hooks/:" (lambda (c x id) (changed-hook c (whose c x) id))) (define-one! "DELETE" "hooks/:" (lambda (c x id) (dropped (whose c x) id))))
 (define-hooks! define-admin! (lambda (c repo) (cons 'repo (id-of* repo))))
-(define-hooks! (lambda (method pattern f) (define-org! method (string-append "/" pattern) (lambda (c org . rest) (owner! c org) (apply f c org rest)))) (lambda (c org) (cons 'owner (id-of* org))))
-(define-hooks! (lambda (method pattern f) (define-api! method (string-append "user/" pattern) ["user"] (lambda (c . rest) (signed! c) (whole-token! c) (apply f c #f rest)))) (lambda (c _) (cons 'owner (id-of* (call-user c)))))
+(define-hooks! (lambda (method pattern f) (define-org! method (string-append "/" pattern) (lambda (c org . rest) (owner! c org) (private-too! c) (apply f c org rest)))) (lambda (c org) (cons 'owner (id-of* org))))
+(define-hooks! (lambda (method pattern f) (define-api! method (string-append "user/" pattern) ["user"] (lambda (c . rest) (signed! c) (private-too! c) (apply f c #f rest)))) (lambda (c _) (cons 'owner (id-of* (call-user c)))))
 (define-hooks! (lambda (method pattern f) (define-api! method (string-append "admin/" pattern) ["admin"] (lambda (c . rest) (signed! c) (unless (site-admin? c) (stop 403 "user should be the site admin")) (apply f c #f rest)))) (lambda (c _) '(default)))
 
 (define-admin! "POST" "hooks/:/tests"

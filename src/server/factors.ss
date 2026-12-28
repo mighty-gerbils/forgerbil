@@ -1,7 +1,7 @@
 ;;; factors.ss: second factors as rows: one-time codes with their scratch code (models/auth/twofactor.go), security keys (webauthn.go).
 ;;; Which account it is, callers know; what they may do with it, too. A code counts once.
 (import :std/string/misc (only-in :std/crypto/random random-bytes) :std/encoding/base32 "../template/value" "settings" "helpers" "db" "model" "password" "sealed" "webauthn" (only-in "web" log-line))
-(export secret-key codes-of keys-of-user right-step code-right? use-code! renew-scratch! use-scratch! new-code-secret enroll! disable-codes! key-named key-known? add-security-key! use-security-key! own-security-key delete-security-key!)
+(export secret-key codes-of keys-of-user right-step use-code! renew-scratch! use-scratch! new-code-secret enroll! disable-codes! key-named key-known? add-security-key! use-security-key! own-security-key delete-security-key!)
 
 (def (id-of r) (hash-ref r 'id))
 (def (secret-key) (let (s (secret-setting "security.SECRET_KEY")) (if (string=? s "") "!#@FDEWREWR&*(" s)))
@@ -16,9 +16,7 @@
 (def (secret-of t)
   (or (with-catch false (lambda () (unseal (secret-key) "totp" "secret" (id-of t) (hash-ref t 'secret))))
       (begin (log-line "error: the one-time codes of account " (hash-ref t 'uid) " can't be checked: its secret was encrypted with another SECRET_KEY") #f)))
-;; for the API, whose programs send the same code more than once in its half minute
-(def (code-right? u said) (let* ((t (codes-of u)) (secret (and t (secret-of t)))) (and secret (right-step secret (string-trim said)) #t)))
-;; at a page: a code that was taken, or an older one, isn't again. Forgejo keeps only the last one; the step is remembered here
+;; a code that was taken, or an older one, isn't again: at a page, by mail and by the API alike. Forgejo keeps only the last one; the step is remembered here
 (def used-steps (make-hash-table-eqv))      ; two_factor.id => step
 (def (use-code! u said)
   (in-transaction
@@ -41,10 +39,11 @@
        (and t (not (string=? said "")) (not (string=? hash "")) (same? hash (scratch-hash said (text (hash-ref t 'scratch_salt)))) (begin (renew-scratch! t) #t))))))
 
 (def (new-code-secret) (base32-encode (random-bytes 40) padding: #f))
-(def (enroll! u secret)                     ; in a transaction; in the place of what was there. => the scratch code
+(def (enroll! u secret said)                ; in a transaction; in the place of what was there. said: the code that showed it, which is used up. => the scratch code
   (disable-codes! u)
-  (let*-values (((said salt hash) (new-scratch)) ((at) (current-seconds)) ((id) (begin (run! "INSERT INTO two_factor (uid, secret, scratch_salt, scratch_hash, last_used_passcode, created_unix, updated_unix) VALUES (?, ?, ?, ?, ?, ?, ?)" (id-of u) (u8vector 0) salt hash "" at at) (last-id))))
-    (run! "UPDATE two_factor SET secret = ? WHERE id = ?" (seal (secret-key) "totp" "secret" id secret) id) said))
+  (let*-values (((scratch salt hash) (new-scratch)) ((at) (current-seconds)) ((id) (begin (run! "INSERT INTO two_factor (uid, secret, scratch_salt, scratch_hash, last_used_passcode, created_unix, updated_unix) VALUES (?, ?, ?, ?, ?, ?, ?)" (id-of u) (u8vector 0) salt hash said at at) (last-id))))
+    (let (step (right-step secret said)) (when step (hash-put! used-steps id step)))
+    (run! "UPDATE two_factor SET secret = ? WHERE id = ?" (seal (secret-key) "totp" "secret" id secret) id) scratch))
 (def (disable-codes! u) (let (t (codes-of u)) (when t (hash-remove! used-steps (id-of t)) (run! "DELETE FROM two_factor WHERE id = ?" (id-of t)))))
 
 ;;; Security keys

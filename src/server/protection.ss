@@ -190,7 +190,7 @@
          ((or (not repo) (not user) (null? changes) (not (andmap values changes)) (not (or (string=? folder "") (rx-find "^tmp_objdir-incoming-[A-Za-z0-9]+$" folder)))) "This push can't be read.")
          ((on? (hash-ref repo 'is_archived)) "You may no longer push to this repository.")
          ((ormap (lambda (s) (rx-find "^option (repo\\.private|repo\\.template)(=|$)" s)) (cddr l)) "Whether a repository is private or a template can't be set by pushing here: use its settings.")
-         ((and (not (wiki? (push-repo p))) (ormap (lambda (c) (none-as-false (cadr c))) changes) (not (room-for? (hash-ref repo 'owner_id) "size:repos:all"))) "Quota exceeded")
+         ((and (ormap (lambda (c) (none-as-false (cadr c))) changes) (not (room-for? (hash-ref repo 'owner_id) (if (wiki? (push-repo p)) "size:assets:wiki" "size:repos:all")))) "Quota exceeded")
          (else
           (parameterize ((more-environment (if (string=? folder "") [] [(string-append "GIT_OBJECT_DIRECTORY=" directory "/objects/" folder) (string-append "GIT_ALTERNATE_OBJECT_DIRECTORIES=" directory "/objects")])))
             (or (ormap (lambda (c) (ref-refusal user repo directory (push-key? p) (caddr c) (none-as-false (car c)) (none-as-false (cadr c)))) changes) "ok"))))))))
@@ -200,7 +200,7 @@
     (cond
      ;; git would show one commit in the place of another wherever it is asked: our own git never looks at these, a clone's may
      ((and new (below "refs/replace/")) "Refs below refs/replace/ aren't taken here: they would show one commit in the place of another.")
-     ((wiki? repo) (cond ((below "refs/for/") "Pull requests are not supported on the wiki.") ((below "refs/pull/") (string-append "Invalid ref: " ref)) (writes? #f) (else (not-to here u)))) ; rules are for the code
+     ((wiki? repo) (cond ((below "refs/for/") "Pull requests are not supported on the wiki.") ((below "refs/pull/") (string-append "Invalid ref: " ref)) ((not writes?) (not-to here u)) ((or key? (writes-by-right? u repo)) #f) (else (guest-refusal repo directory ref old new)))) ; rules are for the code
      ((below "refs/heads/")
       => (lambda (branch)
            (let (rule (rule-for (hash-ref repo 'id) branch))
@@ -213,8 +213,17 @@
      ((below "refs/for/") => (lambda (rest) (agit-refusal u repo directory key? ref rest new)))
      ((below "refs/pull/") (pull-refusal u repo directory key? ref new writes?))
      ((not writes?) (not-to here u))
-     ((below "refs/tags/") => (lambda (name) (and (not (may-tag? (hash-ref u 'id) repo name)) (string-append "Tag " name " is protected"))))
+     ;; a deploy key is nobody: u is only whose repository it is, so no list has it
+     ((below "refs/tags/") => (lambda (name) (and (not (may-tag? (if key? 0 (hash-ref u 'id)) repo name)) (string-append "Tag " name " is protected"))))
      (else #f))))
+;; who writes a wiki only because everybody may does by git what the pages let them do: add to its branch
+(def (writes-by-right? u repo) (let (owner (user-by-id (hash-ref repo 'owner_id))) (and owner (can? (access-mode* u owner repo) repo 5 2))))
+(def (guest-refusal repo directory ref old new)
+  (let (home (string-append "refs/heads/" (wiki-branch repo)))
+    (cond ((not (string=? ref home)) (string-append "Of this wiki you can only push to " home "."))
+          ((not new) "The branch of a wiki can't be deleted.")
+          ((and old (not (string=? "" (string-trim (surely-git directory "rev-list" "--max-count=1" old (string-append "^" new) "--"))))) "What this wiki was before can't be rewritten: pull first, then push without force.")
+          (else #f))))
 (def (not-to here u) (string-append "User '" (hash-ref u 'name) "' is not allowed to push to repository '" here "'."))
 
 ;;; AGit: pull requests made by pushing to refs/for/<branch>/<topic>, without a fork; agit.ss does it, after this was asked. Who may read

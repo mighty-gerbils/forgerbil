@@ -58,6 +58,9 @@ tricks = {"another text": c.replace(b"by drew", b"by d.ew"), "another author": c
   "another header after it": head + b"\nx-odd yes\n\n" + body, "encoding": head + b"\nencoding latin1\n\n" + body}
 ids = {n: made(b) for n, b in tricks.items()}; is_("they arrive", True, there(*ids.values()))
 for n, i in ids.items(): is_(f"{n} doesn't count", True, no(i))
+# headers count in git's own order: a second author or committer, or a tree further down, is told by nobody
+plain = content(bare); first = re.search(rb"author .*\n", plain)[0]; last = re.search(rb"committer .*\n", plain)[0]; ghost = lambda k: k + b" Robin <robin@example.test> 1766300000 +0000\n"; twice = made(plain.replace(first, first + ghost(b"author")).replace(last, last + ghost(b"committer") + b"tree " + b"1" * 40 + b"\n" + b"parent " + b"2" * 40 + b"\n"))
+is_("nobody can push it", False, there(twice)); subprocess.run(["podman", "unshare", "git", "-C", f"{ROOT}/git/repositories/drew/talk.git", "hash-object", "-t", "commit", "-w", "--stdin", "--literally"], input=content(twice), check=True, capture_output=True, env=ENV); x = json.loads(api("all", "GET", REPO + "git/commits/" + twice, None, False)[1]); is_("what git says", ["drew@example.test", "drew@example.test", False, False], [x["commit"]["author"]["email"], x["commit"]["committer"]["email"], x["commit"]["tree"]["sha"] == "1" * 40, "2" * 40 in [p["sha"] for p in x["parents"]]])
 # a bit here and there, in signature and text; none of them right, none breaks the page
 raw = base64.b64decode(b"".join(l.strip() for l in sig.split(b"\n ")[1:] if l.strip() and not l.strip().startswith((b"-", b"="))) + b"===") if sig else b""
 def armour(b): t = base64.b64encode(b); return b"gpgsig -----BEGIN PGP SIGNATURE-----\n \n" + b"".join(b" " + t[i:i + 64] + b"\n" for i in range(0, len(t), 64)) + b" -----END PGP SIGNATURE-----\n"
@@ -96,6 +99,10 @@ if mode == "image":
     sc = content(s1); ss = re.search(rb"gpgsig (?:.*\n)(?: .*\n?)*", sc.split(b"\n\n", 1)[0] + b"\n")[0]; plain_ = sc.replace(ss, b"").decode()
     for ns in ("file", "localhost", "Git"): i = made(sc.replace(ss, b"gpgsig " + ssign("ed", plain_, ns).strip().replace("\n", "\n ").encode() + b"\n")); there(i); is_(f"made for {ns}", True, no(i))
     i = made(sc.replace(b"by ed", b"by eD")); there(i); is_("another text", True, no(i))
+    # right, but by somebody who has no part in the repository: said as with GPG
+    page("kim", KEYS, {"type": "ssh", "title": "kims", "content": spub("kims")}); mark = run("ssh-keygen", "-l", "-f", f"{H}/kims.pub").split()[1]; word = re.search(r"\b[0-9a-f]{64}\b", page("kim", KEYS + "?verify_ssh=" + urllib.parse.quote(mark, safe=""))[1])[0]
+    page("kim", KEYS, {"type": "verify_ssh", "title": "none", "content": spub("kims"), "fingerprint": mark, "signature": ssign("kims", word)}); k1 = commit("kims", who="kim"); there(k1); is_("kim's counts", (True, "kim"), said(k1))
+    trust = lambda i: "Signed by untrusted user" in page("drew", "/drew/talk/commit/" + i)[1]; is_("but kim isn't trusted here, drew is", (True, False), (trust(k1), trust(s1)))
 
 # a rule
 is_("a rule", 201, api("all", "POST", REPO + "branch_protections", {"rule_name": "strict*", "enable_push": True, "require_signed_commits": True}))

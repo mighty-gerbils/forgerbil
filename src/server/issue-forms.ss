@@ -62,10 +62,12 @@
               (if (pair? ready) (apply json-error ready)
                 (let (r (set-closed! u repo i close?)) (if (memq r '(#t same)) (go-to done) (refused r i))))))))))))
 
+;; a locked one is changed only by who may write: neither its title, text and comments by who wrote them, nor reactions
+(def (shut-out? mode repo i) (and (on? (hash-ref i 'is_locked)) (not (write? mode repo i))))
 (define-action! "title"
   (lambda (rq u repo o mode directory i form rest)
     (let (title (string-trim (form-value form "title")))
-      (cond ((not (or (mine? u i) (write? mode repo i))) (forbidden))
+      (cond ((or (not (or (mine? u i) (write? mode repo i))) (shut-out? mode repo i)) (forbidden))
             ((string=? title "") (plain 400 "Title cannot be empty or spaces\n"))
             ((longer? title 255) (plain 400 "Title cannot be longer than 255 characters\n"))
             ((string=? title (text (hash-ref i 'name))) (json-answer 200 (go-map 'title title)))
@@ -77,7 +79,7 @@
     (json-answer 200 (go-map 'content shown 'contentVersion version 'attachments (html (fragment rq "repo/issue/view_content/attachments" (go-map 'ctxData (rq-data rq) 'Attachments attachments 'RenderedContent shown)))))))
 (define-action! "content"
   (lambda (rq u repo o mode directory i form rest)
-    (cond ((not (or (mine? u i) (write? mode repo i))) (forbidden)) ((too-long? (form-value form "content")) (too-long-error))
+    (cond ((not (or (mine? u i) (write? mode repo i))) (forbidden)) ((shut-out? mode repo i) (json-error "discussion.locked")) ((too-long? (form-value form "content")) (too-long-error))
           ((rewrite! u repo i (form-value form "content") (whole (form-value form "content_version"))) => (lambda (i) (changed-files! u repo i 0 form) (text-answer rq (text (hash-ref i 'content)) (hash-ref i 'content_version) (attachments-of (id-of i) 0))))
           (else (json-error (if (pull? i) "repo.pulls.edit.already_changed" "repo.issues.edit.already_changed"))))))
 
@@ -119,18 +121,18 @@
   (blocked? u (hash-ref i 'poster_id) (value "SELECT owner_id FROM repository WHERE id = ?" (hash-ref i 'repo_id)) (if (> comment 0) (value "SELECT poster_id FROM comment WHERE id = ?" comment) (hash-ref i 'poster_id))))
 (def (allowed-reactions) (map string-trim (string-split (setting "ui.REACTIONS" (joined known-reactions ",")) #\,)))
 (def known-reactions '("+1" "-1" "laugh" "hooray" "confused" "heart" "rocket" "eyes"))
-(def (reaction-answer rq u i comment form rest link)
+(def (reaction-answer rq u repo mode i comment form rest link)
   (let ((kind (form-value form "content")) (action (if (= (length rest) 1) (car rest) "")))
     (cond
      ((not (member action '("react" "unreact"))) (not-found rq))
-     ((not (member kind (allowed-reactions))) (plain 400 "No such reaction.\n"))
+     ((not (member kind (allowed-reactions))) (plain 400 "No such reaction.\n")) ((shut-out? mode repo i) (forbidden))
      ((and (string=? action "react") (reaction-blocked? u i comment)) (forbidden))
      (else
       (react! u i comment kind (string=? action "react"))
       (if (not (value "SELECT id FROM reaction WHERE issue_id = ? AND comment_id = ? LIMIT 1" (id-of i) comment)) (json-answer 200 (go-map 'empty #t 'html ""))
         (json-answer 200 (go-map 'html (html (fragment rq "repo/issue/view_content/reactions" (go-map 'ctxData (rq-data rq) 'ActionURL (string-append link "/reactions") 'Reactions (field (reactions-of (id-of i) comment) 'GroupByType [])))))))))))
 (define-action! "reactions"
-  (lambda (rq u repo o mode directory i form rest) (reaction-answer rq u i 0 form rest (issue-link repo (hash-ref i 'index) #f))))
+  (lambda (rq u repo o mode directory i form rest) (reaction-answer rq u repo mode i 0 form rest (issue-link repo (hash-ref i 'index) #f))))
 
 ;;; Many issues at once: POST /issues/action with issue_ids
 
@@ -189,8 +191,8 @@
   (let* ((c (and (rx-find "^[1-9][0-9]{0,14}$" (car rest)) (row "SELECT * FROM comment WHERE id = ?" (string->number (car rest))))) (i (and c (issue-by-id (hash-ref c 'issue_id)))) (mine? (and c (eqv? (id-of u) (hash-ref c 'poster_id)))))
     (cond
      ((not (and i (eqv? (hash-ref i 'repo_id) (id-of repo)) (can? mode repo (if (pull? i) 3 2) 1) (or mine? (not (pending-comment? c))))) (not-found rq))
-     ((and (pair? (cdr rest)) (string=? (cadr rest) "reactions")) (if (memv (hash-ref c 'type) '(0 21 22)) (reaction-answer rq u i (id-of c) form (cddr rest) (string-append (repo-link repo) "/comments/" (number->string (id-of c)))) (make-answer 204 [] (u8vector))))
-     ((not (or mine? (write? mode repo i))) (forbidden))
+     ((and (pair? (cdr rest)) (string=? (cadr rest) "reactions")) (if (memv (hash-ref c 'type) '(0 21 22)) (reaction-answer rq u repo mode i (id-of c) form (cddr rest) (string-append (repo-link repo) "/comments/" (number->string (id-of c)))) (make-answer 204 [] (u8vector))))
+     ((not (or mine? (write? mode repo i))) (forbidden)) ((shut-out? mode repo i) (json-error "discussion.locked"))
      ((not (memv (hash-ref c 'type) '(0 21 22))) (make-answer 204 [] (u8vector)))
      ((and (null? (cdr rest)) (too-long? (form-value form "content"))) (too-long-error))
      ((null? (cdr rest))

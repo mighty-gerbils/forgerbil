@@ -292,7 +292,7 @@
 (def (target-form rq u repo o mode directory rest form)
   (let* ((i (and (= (length rest) 2) (string=? (cadr rest) "target_branch") (rx-find "^[1-9][0-9]{0,14}$" (car rest)) (issue-row repo (string->number (car rest))))) (branch (string-trim (form-value form "target_branch"))))
     (cond
-     ((not (and i (pull? i) (can? mode repo 3 1))) (not-found rq)) ((not (or (mine? u i) (write? mode repo i))) (forbidden)) ((string=? branch "") (plain 204 ""))
+     ((not (and i (pull? i) (can? mode repo 3 1))) (not-found rq)) ((or (not (or (mine? u i) (write? mode repo i))) (shut-out? mode repo i)) (forbidden)) ((string=? branch "") (plain 204 ""))
      (else
       (let* ((r (set-target! u (row "SELECT * FROM pull_request WHERE issue_id = ?" (id-of i)) branch)) (failed (lambda (status words (why words)) (flash! rq "error" words) (json-answer status (go-map 'error why 'user_error words)))))
         (case r

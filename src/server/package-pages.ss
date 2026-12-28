@@ -75,8 +75,10 @@
                (cond
                 ((not v) (not-found rq))
                 ((string=? action "link")
-                 (let* ((id (whole (form-value f "repo_id") 0)) (r (and (> id 0) (find (lambda (r) (eqv? (id-of r) id)) (linkable me owner)))))
-                   (if (or r (zero? id)) (begin (run! "UPDATE package SET repo_id = ? WHERE id = ?" id (id-of p)) (flash! rq "success" (tr-text "packages.settings.link.success"))) (flash! rq "error" (tr-text "packages.settings.link.error")))
+                 ;; the page doesn't tell of a repository who is here can't see: then nothing chosen leaves it as it is
+                 (let* ((was (or (hash-ref p 'repo_id) 0)) (hidden? (and (> was 0) (repo-by-id was) (not (repository-seen me p)))) (asked (whole (form-value f "repo_id") 0)) (id (if (and hidden? (zero? asked)) was asked))
+                        (r (and (> id 0) (find (lambda (r) (and (eqv? (id-of r) id) (can? (access-mode me owner r) r 9 2))) (linkable me owner)))))
+                   (if (or r (zero? id) (and (= id was) (or (not hidden?) (zero? asked)))) (begin (run! "UPDATE package SET repo_id = ? WHERE id = ?" id (id-of p)) (flash! rq "success" (tr-text "packages.settings.link.success"))) (flash! rq "error" (tr-text "packages.settings.link.error")))
                    (redirect link)))
                 ((string=? action "delete")
                  (remove-version! me owner v) (flash! rq "success" (tr-text "packages.settings.delete.success"))

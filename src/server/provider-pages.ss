@@ -153,7 +153,8 @@
 
 (def (new-account rq s cfg p)
   (let* ((name (their-name p)) (email (somebody-email p)) (fault (sign-up-fault name email any-domain?: #t prefix?: #f)) (linking (string-downcase (oauth-setting "ACCOUNT_LINKING" "login")))
-         (there (and fault (string=? linking "auto") (or (row "SELECT * FROM user WHERE lower_name = ? AND type = 0" (string-downcase name)) (row "SELECT * FROM user WHERE lower(email) = ? AND type = 0" (string-downcase email))))))
+         (sure? (not (member (hash-ref (somebody-raw p) "email_verified" #t) '(#f "false")))) ; an address the service itself doesn't vouch for shows nobody's account
+         (there (and fault (string=? linking "auto") (or sure? (not (string=? (string-downcase (oauth-setting "USERNAME" "nickname")) "email"))) (or (row "SELECT * FROM user WHERE lower_name = ? AND type = 0" (string-downcase name)) (and sure? (row "SELECT * FROM user WHERE lower(email) = ? AND type = 0" (string-downcase email)))))))
     (cond
      ((and fault (whose s p)) => (cut come-in rq s cfg <> p)) ; another browser of theirs was faster
      (there (link-and-enter rq there s cfg p #t)) ; app.ini says that a name is enough

@@ -185,7 +185,8 @@
 (def (offer! doer repo to teams)
   (let ((id (id-of repo)) (at (now)))
     ;; who is to decide has to see it
-    (unless (or (organization? to) (value "SELECT id FROM access WHERE repo_id = ? AND user_id = ? AND mode > 0" id (id-of to)) (not (hides? repo))) (set-collaborator! repo (id-of to) 1))
+    (unless (or (organization? to) (value "SELECT id FROM access WHERE repo_id = ? AND user_id = ? AND mode > 0" id (id-of to)) (not (hides? repo)))
+      (set-collaborator! repo (id-of to) 1) (run! "UPDATE collaboration SET created_unix = ? WHERE repo_id = ? AND user_id = ?" at id (id-of to))) ; the same second as the offer's: so drop-transfer! knows it
     (run! "UPDATE repository SET status = 2 WHERE id = ?" id)
     (insert! "repo_transfer" 'doer_id (id-of doer) 'recipient_id (id-of to) 'repo_id id 'team_i_ds (go-json (map id-of teams)) 'created_unix at 'updated_unix at)
     (for-each (lambda (uid) (insert! "notification" 'user_id uid 'repo_id id 'status 1 'source 4 'issue_id 0 'comment_id 0 'created_unix at 'updated_unix at))
@@ -201,7 +202,11 @@
                    (give-away! (or (user-by-id (hash-ref t 'doer_id)) u) repo to (filter (lambda (t) (and t (eqv? (hash-ref t 'org_id) (id-of to)))) (map team-by-id ids)) move!))
                  (repo-by-id (id-of repo))))))
     (mark-shown! (id-of new)) new))
-(def (drop-transfer! repo) (run! "UPDATE repository SET status = 0 WHERE id = ?" (id-of repo)) (run! "DELETE FROM repo_transfer WHERE repo_id = ?" (id-of repo))) ; refused or taken back; in a transaction
+;; refused or taken back; in a transaction. Who was let in only to decide has nothing to see there any more (Forgejo leaves them in)
+(def (drop-transfer! repo)
+  (let (l (rows "SELECT c.user_id FROM collaboration c JOIN repo_transfer t ON t.repo_id = c.repo_id AND t.recipient_id = c.user_id WHERE t.repo_id = ? AND c.mode = 1 AND c.created_unix = t.created_unix" (id-of repo)))
+    (for-each (lambda (r) (remove-collaborator! repo (hash-ref r 'user_id))) l))
+  (run! "UPDATE repository SET status = 0 WHERE id = ?" (id-of repo)) (run! "DELETE FROM repo_transfer WHERE repo_id = ?" (id-of repo)))
 
 (def (give-away! doer repo to teams move!)
   (let* ((id (id-of repo)) (old (user-by-id (hash-ref repo 'owner_id))) (org? (organization? old)) (watchers (map (cut hash-ref <> 'user_id) (rows "SELECT user_id FROM watch WHERE repo_id = ?" id))))

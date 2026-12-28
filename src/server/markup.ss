@@ -2,7 +2,7 @@
 ;;; Not yet: colours in code, and links for @names, #numbers and commit ids.
 (import "../text/lists" (only-in :std/net/uri uri-decode) :std/text/markup/md (only-in :std/text/markup/base/ast markup-container? markup-container-children markup-container-children-set! markup-soft-break? markup-document? markup-document-footnotes markup-link? markup-link-destination markup-image? markup-image-destination markup-node-attributes markup-attribute-value markup-textual-text markup-textual-text-set!) :std/text/markup/xml :std/text/markup/html "../text/patterns" "../text/bounded" :std/string/misc
         (only-in "db" in-one?) (only-in "colours" block-tokens) "../template/value" "settings" "locale" "helpers" "sanitize" "org")
-(export markdown->html org-text->html html-text->html (struct-out links) emoji-html title-html with-aliases emoji-of references-in mentions-in reading (struct-out names))
+(export markdown->html org-text->html html-text->html (struct-out links) emoji-html title-html with-aliases emoji-of references-in mentions-in reading reading-within (struct-out names))
 
 ;; base: /owner/repo; branch: "branch/main", "" or, for pages of its wiki, wiki; folder: where the file is; file?: a file of the repository
 (defstruct links (base branch folder file?) final: #t)
@@ -434,7 +434,7 @@
 ;; people and commits already asked for in the text being made, and so many different ones at most: each commit is a question to git
 (def asked (make-parameter #f))
 (def (new-asked) (cons (make-hash-table-string) (make-hash-table-string)))
-(def most-people 1000) (def most-commits 500)
+(def most-people 1000) (def most-commits (make-parameter 500))
 (def (ask-once table most ask name)
   (let (known (hash-ref table name 'unknown))
     (cond ((not (eq? known 'unknown)) known) ((>= (hash-length table) most) #f) (else (still-time!) (let (answer (and (ask name) #t)) (hash-put! table name answer) answer)))))
@@ -538,7 +538,7 @@
             ((issue) (and (names-base names) (link-to (string-append (names-base names) (number 0)) "ref-issue" [(XMLText word)])))
             ((other) (link-to (string-append (names-site names) (substring word 0 i) (number i)) "ref-issue" [(XMLText word)]))
             ((user) (let (n (substring word 1 (string-length word))) (and (ask-once (car known) most-people (names-user? names) n) (link-to (string-append (names-site names) n) "mention" [(XMLText word)]))))
-            (else (and (rx-find "[0-9]" word) (ask-once (cdr known) most-commits (names-commit? names) word) (link-to (string-append (names-commits names) "/commit/" word) #f [(element "code" [["class" . "nohighlight"]] [(XMLText (short-id word))])]))))))
+            (else (and (rx-find "[0-9]" word) (ask-once (cdr known) (most-commits) (names-commit? names) word) (link-to (string-append (names-commits names) "/commit/" word) #f [(element "code" [["class" . "nohighlight"]] [(XMLText (short-id word))])]))))))
       ;; the pattern's next match from a place on => (begin from . to) or #f. What it found before still holds, but if it begins earlier
       (def (match-of slot at)
         (let (m (vector-ref slot 2))
@@ -580,6 +580,8 @@
 (def readings (make-parameter #f))
 (def (reading texts thunk)
   (let (t (make-hash-table-string)) (for-each (lambda (s) (when (string? s) (hash-put! t s (words-of s)))) texts) (parameterize ((readings t)) (thunk))))
+;; the same with a box of seconds for all of them
+(def (reading-within left texts thunk) (parameterize ((for-page left)) (reading texts thunk)))
 (def (read-words s)
   (let (h (parameterize ((only-words #t)) (markdown->html s (make-links "" "" "" #f))))
     (if (not h) ""
@@ -613,17 +615,25 @@
 ;;; A commit's message: its links, and the rest as a link to the commit (modules/templates/util_render.go)
 
 (def (metas-names metas) (and (hash-table? metas) (hash-get metas 'names)))
+;; Whoever pushes writes them, as long as they like, and a list shows fifty: only so much of each is shown, and what is longer than anybody writes, or takes
+;; too long, comes without links
+(def longest-subject 2000) (def longest-body 65536) (def longest-linked 20000) ; characters
+(def (cut-off s most) (if (> (string-length s) most) (string-append (substring s 0 most) "…") s))
 (def (message-html s names link)
+  (def (plain) (html->string [(if link (link-to link "default-link muted" [(XMLText s)]) (XMLText s))]))
+  (if (> (string-length s) longest-linked) (plain)
+    (with-catch (lambda (_) (plain)) (lambda () (parameterize ((most-seconds (if (in-one?) 1 2)) (most-commits 20)) (in-time (lambda () (linked-message s names link))))))))
+(def (linked-message s names link)
   (let ((nodes (with-references s names (if link (cons url-pattern link-patterns) text-patterns)))
         (linked (lambda (n) (cond ((XMLText? n) (link-to link "default-link muted" [n])) ((equal? (and (element? n "span") (attribute n "class")) "issue-keyword") (element "span" (attributes n) [(link-to link "default-link muted" (XMLElement-children n))])) (else n)))))
     (html->string (if link (map linked nodes) nodes))))
 (def (with-code s) (html (rx-replace* "`([^`]+)`" s "<code class=\"inline-code-block\">\\1</code>")))
 (def (head-of s) (let (i (string-index s #\newline)) (if i (substring s 0 i) s)))
-(define-helper! "RenderCommitMessage" (lambda (ctx message (metas #f)) (with-code (message-html (head-of (string-trim (go-text message))) (metas-names metas) #f))))
-(define-helper! "RenderCommitMessageLinkSubject" (lambda (ctx message link (metas #f)) (with-code (message-html (string-trim (head-of (string-trim (go-text message)))) (metas-names metas) (go-text link)))))
+(define-helper! "RenderCommitMessage" (lambda (ctx message (metas #f)) (with-code (message-html (cut-off (head-of (string-trim (go-text message))) longest-subject) (metas-names metas) #f))))
+(define-helper! "RenderCommitMessageLinkSubject" (lambda (ctx message link (metas #f)) (with-code (message-html (cut-off (string-trim (head-of (string-trim (go-text message)))) longest-subject) (metas-names metas) (go-text link)))))
 (define-helper! "RenderCommitBody"
   (lambda (ctx message (metas #f))
-    (let* ((s (string-trim (go-text message))) (i (string-index s #\newline))) (html (if i (message-html (string-trim-left* (substring s i (string-length s))) (metas-names metas) #f) "")))))
+    (let* ((s (string-trim (go-text message))) (i (string-index s #\newline))) (html (if i (message-html (string-trim-left* (cut-off (substring s i (string-length s)) longest-body)) (metas-names metas) #f) "")))))
 (def (string-trim-left* s) (rx-replace "^\\s+" s ""))
 
 ;;; Titles and names: text with emoji, and `code`

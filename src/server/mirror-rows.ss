@@ -40,9 +40,10 @@
     (if (and (u8vector? sealed) (> (u8vector-length sealed) 0)) (let (s (unseal (secret-key) "pullmirror" "remote_address_auth" (hash-ref m 'id) sealed)) (and s (parse-remote s))) (remote-of-config directory "origin"))))
 (def (seal-remote id r) (seal (secret-key) "pullmirror" "remote_address_auth" id (remote->url r 'all)))
 
+(def (shown-endpoint s) (let (r (and (not (string=? s "")) (parse-remote s))) (if (and r (remote-user r)) (remote->url r #f) s))) ; without the name and password in it
 (def (mirror-object m directory)
   (new-object 'Mirror 'ID (hash-ref m 'id) 'UpdatedUnix (or (hash-ref m 'updated_unix) 0) 'NextUpdateUnix (or (hash-ref m 'next_update_unix) 0) 'Interval (go-duration (or (hash-ref m 'interval) 0)) 'EnablePrune (on? (hash-ref m 'enable_prune))
-    'LFS (on? (hash-ref m 'lfs_enabled)) 'LFSEndpoint (text (hash-ref m 'lfs_endpoint)) 'Remote (delay (mirror-remote m directory))))
+    'LFS (on? (hash-ref m 'lfs_enabled)) 'LFSEndpoint (shown-endpoint (text (hash-ref m 'lfs_endpoint))) 'Remote (delay (mirror-remote m directory))))
 (define-helper! "MirrorRemoteAddress"
   (lambda (ctx m)
     (let* ((r (force (hash-ref (object-fields m) 'Remote))) (person? (and r (not (member (remote-scheme r) '("ssh" "file"))))))

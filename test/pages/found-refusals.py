@@ -124,8 +124,20 @@ is_("its page lives", 200, page(None, "/" + R)[0]); sh("rm -rf drew/found.git; m
 is_("nobody but the disk is missing: nothing is made", "", (sh("mkdir ../aside; mv * ../aside/"), run("reinit_missing_repos"), sh("find . -name '*.git'"))[2]); sh("mv ../aside/* .; rmdir ../aside"); is_("which is said", "1", db("SELECT count(*) FROM notice WHERE description LIKE 'Task reinit_missing_repos%'"))
 
 # the footer says which program this is, in every language, and to whom the version is a link; the API goes on giving Forgejo's number, which programs go by
-foot = lambda who, path="/": " ".join(re.sub(r"<[^>]+>", " ", re.search(r'(?s)<footer.*?<div class="left-links"[^>]*>(.*?)</div>', page(who, path)[1])[1]).split())
-is_("the footer", True, bool(re.fullmatch(r"Powered by Forgerbil \( ?Forgejo 17\.0\.4 ?\) Page: \d+ms Template: \d+ms", foot(None)))); is_("an administrator's leads on", True, 'href="/admin/config">17.0.4</a>)' in page("drew", "/")[1]); is_("a visitor's doesn't", False, "/admin/config" in page(None, "/")[1])
-is_("in German", True, "Forgerbil" in foot(None, "/?lang=de-DE") and "Forgejo 17.0.4" in foot(None)); page(None, "/?lang=en-US"); is_("the API's version", "17.0.4+gitea-1.22.0", json.loads(api("all", "GET", "version", None, False)[1])["version"])
+def sent(path, lang="en-US"):               # as it comes: compare.py has every other answer say Forgejo
+    try: r = urllib.request.urlopen(urllib.request.Request(B + path, headers={"Accept-Language": lang}), timeout=30)
+    except urllib.error.HTTPError as e: r = e
+    return r.as_sent().decode()
+foot = lambda path="/", lang="en-US": " ".join(re.sub(r"<[^>]+>", " ", re.search(r'(?s)<footer.*?<div class="left-links"[^>]*>(.*?)</div>', sent(path, lang))[1]).split())
+is_("the footer", True, bool(re.fullmatch(r"Powered by Forgerbil \( ?Forgejo 17\.0\.4 ?\) Page: \d+ms Template: \d+ms", foot()))); is_("an administrator's leads on", True, 'href="/admin/config">17.0.4</a>)' in page("drew", "/")[1]); is_("a visitor's doesn't", False, "/admin/config" in page(None, "/")[1])
+is_("in German", True, "Forgerbil" in foot(lang="de-DE") and "Forgejo 17.0.4" in foot(lang="de-DE")); is_("the API's version", "17.0.4+gitea-1.22.0", json.loads(api("all", "GET", "version", None, False)[1])["version"])
+# what is said of this program names it, in the pages of the image (tools/names.sh); what other programs go by stays Forgejo's
+if mode == "image":
+    rest = lambda path, lang="en-US": re.sub(r"(?s)<footer.*?</footer>", "", re.sub(r"X-Forgejo-\w+|Forgejo Runner", "", sent(path, lang)))
+    is_("the first page promises nothing for Forgejo", (False, 0), ("forgejo.org/download" in sent("/"), rest("/").count("stackable middle")))
+    for l in ("en-US", "de-DE", "ru-RU", "zh-CN"): is_("words in " + l, [], [k for k in ("Forgejo",) if k in re.sub(r'content="[^"]*"|(?s:<title>.*?</title>)', "", rest("/user/login", l))])
+    said = lambda path: subprocess.run(["podman", "exec", "forgerbil-dev", "sh", "-c", f"cd /usr/share/forgerbil && {path}"], capture_output=True, text=True).stdout
+    is_("words that go on saying Forgejo", ["config.app_ver", "enable_update_checker_helper_forgejo", "license_desc", "settings.web_hook_name_forgejo"], sorted(re.findall(r"(?m)^(\S+?)\s*=", re.sub(r"Forgejo[ -]?[Rr]unner", "", said("grep Forgejo options/locale/locale_en-US.ini | sed 's/Forgejo.[Rr]unner//g' | grep Forgejo")))))
+    is_("the API's description", (True, False), ("Forgerbil API" in sent("/swagger.v1.json"), '"Forgejo API"' in sent("/swagger.v1.json"))); is_("logo and icons", [True] * 3, [b"gerbil" in x for x in (said("cat public/assets/img/logo.svg").encode(), said("cat templates/status/500.tmpl").encode(), said("cat public/assets/img/README.md").lower().encode())])
 is_("the server lives", 200, page(None, "/" + R)[0])
 done()

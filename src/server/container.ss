@@ -99,8 +99,9 @@
          (id-of owner) name (append (if tag [(string-downcase tag)] []) (if digest [digest] []))))
 (def (blob-of owner name digest) (find (lambda (f) (let (b (blob-by-id (hash-ref f 'blob_id))) (and b (blob-there? b)))) (files-where owner name digest #f #f)))
 (def (manifest-of owner name reference) (let (l (cond ((digest? reference) (files-where owner name reference #f #t)) ((reference? reference) (files-where owner name #f reference #t)) (else []))) (and (pair? l) (car l))))
+;; a layer's type is what somebody wrote into a manifest: never one that a browser would open as a page
 (def (send-blob at f)
-  (let* ((b (blob-by-id (hash-ref f 'blob_id))) (about (lambda (k) (property of-file (id-of f) k))) (digest (or (about "container.digest") (sha-name b))) (kind (or (about "container.mediatype") "application/octet-stream")) (kind (if (rx-find "^[A-Za-z0-9.+*/;= _-]+$" kind) kind "application/octet-stream")))
+  (let* ((b (blob-by-id (hash-ref f 'blob_id))) (about (lambda (k) (property of-file (id-of f) k))) (digest (or (about "container.digest") (sha-name b))) (kind (or (about "container.mediatype") "application/octet-stream")) (kind (if (and (rx-find "^application/[A-Za-z0-9.+;= _-]+$" kind) (not (rx-find "(?i)html|xml|script|pdf" kind))) kind "application/octet-stream")))
     (give at f kind #f version-header (cons "Docker-Content-Digest" digest) (cons "ETag" (string-append "\"" digest "\"")))))
 
 (def (catalogue rq c)

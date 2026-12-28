@@ -9,7 +9,7 @@ P = lambda n, x: f"{T}/pulls/{n}/{x}"
 def push(name, *what, who="robin", repo="drew/talk"):   # and what the server says to who pushes
     def step(base):
         r = p.git(base, "push", p.remote(base, who, repo), *what, check=False); pause()(base)
-        said = [re.sub(r"https?://[^/ ]+/", "HOST/", l).rstrip() for l in r.stderr.splitlines()]
+        said = [re.sub(r"https?://[^/ ]+/", "HOST/", l).rstrip() for l in r.stderr.replace("remote: Forgerbil:", "remote: Forgejo:").splitlines()]
         return (0, None, None, f"{r.returncode}\n" + "\n".join(l for l in said if re.match(r"remote: *\S|.*(\[|->)", l) and "Processed" not in l and "Processing" not in l))
     step.__doc__ = f"push {name}: {' '.join(what)}"; return step
 def tree(repo, ref, who="drew"):             # what is there now

@@ -31,7 +31,7 @@ STEPS = [
   *[whole(who, "/drew/talk/attachments/{}", "SELECT uuid FROM attachment ORDER BY id LIMIT 1") for who in (N, D)], *[whole(D, "/drew/talk/attachments/" + x) for x in ("none", "0" * 36)],
   *[api(who, "GET", f"/teams/{n}/activities/feeds{q}") for who in (D, R, K) for n in range(1, 5) for q in ("", "?limit=2&page=2", "?date=2026-12-23")],
   # settings
-  *[get(N, a, FRAME) for a in ("/drew", "/user/login", "/api/v1/version", "/assets/img/logo.svg", "/robots.txt", "/manifest.json")], get(N, S + "/commits/branch/main?page=2"), get(N, T + "/commits/branch/main"), get(N, T + "/commits/branch/main?page=2"),
+  *[get(N, a, FRAME) for a in ("/drew", "/user/login", "/api/v1/version", "/assets/img/forgejo.svg", "/robots.txt", "/manifest.json")], get(N, S + "/commits/branch/main?page=2"), get(N, T + "/commits/branch/main"), get(N, T + "/commits/branch/main?page=2"),
 ]
 PG = bool(os.environ.get("FORGERBIL_PG"))
 def line(a, b, name):                        # Forgejo goes on calling a commit as the address does, also in what it calls a permalink; the port says its id

@@ -11,14 +11,15 @@
 (def (short*! given . limits) (for-each (lambda (p) (let (v (given (car p))) (when (and v (> (string-length v) (cadr p))) (stop 422 (string-append "[" (car p) "]: MaxSize"))))) limits))
 (def (all-of-it! c) (signed! c) (unless (or (symbol? (call-only c)) (member (rq-method (call-rq c)) '("GET" "HEAD"))) (stop 403 "This token is for some repositories only.")))
 (def (define-own! method pattern handler) (define-api! method (string-append "user/" pattern) ["user"] (lambda (c . rest) (all-of-it! c) (apply handler c rest))))
+(def (define-private! method pattern handler) (define-own! method pattern (lambda (c . rest) (own-too! c) (apply handler c rest))))
 
 ;;; Addresses
 
 (def (own-email-json e) (vector "email" (hash-ref e 'email) "verified" (flag? (hash-ref e 'is_activated)) "primary" (flag? (hash-ref e 'is_primary)) "user_id" 0 "username" ""))
 (def (own-emails c) (map own-email-json (emails-of (call-user c))))
 (def (emails-sent c) (or ((body c '(("emails" texts))) "emails") []))
-(define-own! "GET" "emails" (lambda (c) (ok (own-emails c))))
-(define-own! "POST" "emails"
+(define-private! "GET" "emails" (lambda (c) (ok (own-emails c))))
+(define-private! "POST" "emails"
   (lambda (c)
     (let (l (emails-sent c))
       (when (null? l) (stop 422 "Email list empty")) (when (> (length l) 50) (stop 422 "[emails]: MaxSize"))
@@ -30,7 +31,7 @@
               (lambda () (add-email! (call-user c) s))))
           l)))
       (json 201 (own-emails c)))))
-(define-own! "DELETE" "emails"
+(define-private! "DELETE" "emails"
   (lambda (c)
     (let (l (emails-sent c))
       (in-transaction
@@ -48,8 +49,8 @@
                       ("enable_repo_unit_hints" "enable_repo_unit_hints" yes) ("hide_email" "keep_email_private" yes) ("hide_pronouns" "keep_pronouns_private" yes) ("hide_activity" "keep_activity_private" yes)))
 (def (settings-json u)
   (list->vector (append-all (map (lambda (f) (let (v (hash-ref u (string->symbol (cadr f)))) [(car f) (if (eq? (caddr f) 'yes) (flag? v) (text v))])) setting-fields))))
-(define-own! "GET" "settings" (lambda (c) (ok (settings-json (call-user c)))))
-(define-own! "PATCH" "settings"
+(define-private! "GET" "settings" (lambda (c) (ok (settings-json (call-user c)))))
+(define-private! "PATCH" "settings"
   (lambda (c)
     (let* ((given (body c (map (lambda (f) [(car f) (caddr f)]) setting-fields))) (u (call-user c)) (one! (lambda (name fits?) (let (s (given name)) (when (and s (not (string=? s "")) (not (fits? s))) (stop 422 (string-append "[" name "]: unknown"))))))
            (columns (append-all (map (lambda (f) (let (v (given (car f) 'not)) (cond ((eq? v 'not) []) ((eq? (caddr f) 'yes) [(cadr f) (if v 1 0)]) (else [(cadr f) v])))) setting-fields))))
@@ -88,17 +89,17 @@
   (let (given (body c '(("name" text #t) ("confidential_client" yes) ("redirect_uris" texts #t))))
     (short*! given '("name" 255)) (when (string=? (given "name") "") (stop 422 "[Name]: Required"))
     (let (uris (given "redirect_uris")) (when (or (null? uris) (> (length uris) 50) (not (andmap good-redirect? uris))) (stop 422 "[RedirectURIs]: Url")) [(given "name") uris (and (given "confidential_client") #t)])))
-(define-own! "GET" "applications/oauth2"
+(define-private! "GET" "applications/oauth2"
   (lambda (c)
     (let-values (((l total) (found-page c "oauth2_application" "oauth2_application.uid = ?" [(row-id (call-user c))] "oauth2_application.id DESC"))) (paged! c total #f) (ok (map (cut app-json <> "") l)))))
-(define-own! "POST" "applications/oauth2"
+(define-private! "POST" "applications/oauth2"
   (lambda (c)
     (unless (oauth-on?) (missing))
     (let (l (app-given c)) (let-values (((a secret) (in-transaction (lambda () (let (a (apply new-app! (row-id (call-user c)) l)) (values a (new-secret! a))))))) (json 201 (app-json a secret))))))
-(define-own! "GET" "applications/oauth2/:" (lambda (c id) (ok (app-json (the-app c id) ""))))
-(define-own! "PATCH" "applications/oauth2/:"
+(define-private! "GET" "applications/oauth2/:" (lambda (c id) (ok (app-json (the-app c id) ""))))
+(define-private! "PATCH" "applications/oauth2/:"
   (lambda (c id) (let ((a (the-app c id)) (l (app-given c))) (let-values (((a secret) (in-transaction (lambda () (let (a (apply change-app! a l)) (values a (new-secret! a))))))) (ok (app-json a secret))))))
-(define-own! "DELETE" "applications/oauth2/:" (lambda (c id) (let (a (the-app c id)) (in-transaction (lambda () (delete-app! a))) (done))))
+(define-private! "DELETE" "applications/oauth2/:" (lambda (c id) (let (a (the-app c id)) (in-transaction (lambda () (delete-app! a))) (done))))
 
 ;;; Access tokens. Only who sends their password makes or deletes one
 
@@ -211,18 +212,18 @@
         ((no-email) (stop 404 (string-append "None of the emails attached to the GPG key could be found. It may still be added if you provide a valid signature " token)))
         (else (stop 422 (string-append "The provided GPG key, signature and token do not match or token is out of date. Provide a valid signature " token)))))))
 (def (its-gpg-keys! c) (when (feature-off? (call-user c) "manage_gpg_keys") (missing)))
-(define-own! "GET" "gpg_key_token" (lambda (c) (make-answer 200 '(("Content-Type" . "text/plain;charset=utf-8") ("Cache-Control" . "max-age=0, private, must-revalidate") ("X-Content-Type-Options" . "nosniff")) (string->utf8 (text-to-sign (call-user c))))))
-(define-own! "POST" "gpg_keys"
+(define-private! "GET" "gpg_key_token" (lambda (c) (make-answer 200 '(("Content-Type" . "text/plain;charset=utf-8") ("Cache-Control" . "max-age=0, private, must-revalidate") ("X-Content-Type-Options" . "nosniff")) (string->utf8 (text-to-sign (call-user c))))))
+(define-private! "POST" "gpg_keys"
   (lambda (c)
     (its-gpg-keys! c)
     (let* ((given (body c '(("armored_public_key" text) ("armored_signature" text)))) (key (given "armored_public_key" "")))
       (when (string=? key "") (stop 422 "[ArmoredKey]: Required"))
       (json 201 (key-with-parts (car (try-refused (lambda () (add-gpg-key! (call-user c) key (given "armored_signature" ""))) (cut gpg-refusal (call-user c) <>))))))))
-(define-own! "POST" "gpg_key_verify"
+(define-private! "POST" "gpg_key_verify"
   (lambda (c)
     (its-gpg-keys! c)
     (let* ((given (body c '(("key_id" text) ("armored_signature" text)))) (id (given "key_id" "")) (signature (given "armored_signature" "")))
       (when (or (string=? id "") (string=? signature "")) (stop 422 (if (string=? id "") "[KeyID]: Required" "[Signature]: Required")))
       (ok (key-with-parts (try-refused (lambda () (verify-gpg-key! (call-user c) id signature)) (cut gpg-refusal (call-user c) <>)))))))
 (def (try-refused f say) (let (x (with-catch (lambda (e) (if (refusal? e) e (raise e))) f)) (if (refusal? x) (say (refusal-words x)) x)))
-(define-own! "DELETE" "gpg_keys/:" (lambda (c id) (its-gpg-keys! c) (let (k (gpg-key-by (row-id (call-user c)) (whole-number id))) (when k (delete-gpg-key! k)) (done))))
+(define-private! "DELETE" "gpg_keys/:" (lambda (c id) (its-gpg-keys! c) (let (k (gpg-key-by (row-id (call-user c)) (whole-number id))) (when k (delete-gpg-key! k)) (done))))

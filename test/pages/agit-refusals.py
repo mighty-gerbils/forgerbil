@@ -56,6 +56,10 @@ api("robin-all", "PATCH", f"{A}pulls/{m}", {"state": "closed"}); fork("when it i
 # teams
 is_("no team of another's", (True, "0"), (api("all", "POST", f"{A}pulls/30/requested_reviewers", {"team_reviewers": ["coders"]}) < 500, db("SELECT count(*) FROM review WHERE reviewer_team_id > 0"))); is_("nor by its number", True, page("drew", T + "/issues/request_review", {"action": "attach", "id": "-7", "issue_ids": "30"})[0] >= 400 or db("SELECT count(*) FROM review WHERE reviewer_team_id > 0") == "0")
 
+# what is wrong with a CODEOWNERS file: a hidden organisation is as one that isn't there
+sign = lambda org: api("all", "POST", A + "contents/docs/CODEOWNERS", {"content": t.b64(f".* @{org}/owners\n"), "branch": "main", "new_branch": "owned-" + org}); faulty = lambda org: re.findall(r"incorrect codeowner \w+|no users/groups matched", page("kim", f"{T}/src/branch/owned-{org}/docs/CODEOWNERS")[1])
+is_("two files", (201, 201), (sign("cellar"), sign("nowhere"))); is_("the same is said of both", (True, True), (bool(faulty("nowhere")), faulty("cellar") == faulty("nowhere")))
+
 # reports
 S = State("abuse_report abuse_report_shadow_copy"); R = lambda who, kind, id, **k: page(who, "/report_abuse", {"content_id": id, "content_type": kind, "abuse_category": "2", "remarks": "Long enough to be taken as words.", **k})
 secret = db("SELECT id FROM issue WHERE repo_id = 2 LIMIT 1") or "0"

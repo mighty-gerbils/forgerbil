@@ -1,6 +1,6 @@
 ;;; npm.ss: npm's registry, /api/packages/<owner>/npm (routers/api/packages/npm, modules/packages/npm).
 (import (only-in "settings" app-url) :std/net/http/server :std/string/misc "../text/patterns" :std/encoding/base64 :std/encoding/hex :std/crypto/digest
-        "../template/value" "helpers" "db" "model" "web" (only-in "storage" forget-aside!) "packages" "registry" "big-json" (only-in "issue-write" id-of))
+        "../template/value" "helpers" "db" "model" "web" (only-in "storage" forget-aside!) "packages" "registry" (only-in "api" mode-by) "big-json" (only-in "issue-write" id-of))
 (export #t)
 
 (def tag-property "npm.tag")
@@ -43,7 +43,8 @@
 (def (keep-npm! at read)
   (with ([name version tags about t from] read)
     (for-each (lambda (t) (unless (name-and-version-ok? t) (loses! 400 "The tag name is invalid"))) tags)
-    (let (repo (let (r (repository-of-url from)) (and r (some-unit? (access-mode (place-user at) (user-by-id (hash-ref r 'owner_id)) r) 1) r))) ; one they can't see is as one that isn't there
+    (when (> (length tags) 100) (loses! 400 "There are too many tags")) ; npm sends one
+    (let (repo (let (r (repository-of-url from)) (and r (some-unit? (mode-by (place-call at) (user-by-id (hash-ref r 'owner_id)) r) 1) r))) ; one they, or their token, can't see is as one that isn't there
       (when (and repo (not (may-link? at repo))) (loses! 403 "no permission to upload this package"))
       (check-size! (place-user at) (place-owner at) "npm" (taken-size t))
       (let-values (((v _) (keep-package! at name version t (string-append (string-downcase (let (i (string-index name #\/)) (if i (substring name (+ i 1) (string-length name)) name))) "-" (string-downcase version) ".tgz") semver?: #t metadata: (go-json about))))
@@ -54,7 +55,8 @@
   (let* ((base (app-url)) (s (rx-replace "\\.git$" (rx-replace "^git\\+" s "") "")) (path (and (string-prefix? base s) (substring s (string-length base) (string-length s)))) (parts (and path (string-split path #\/))))
     (and parts (= (length parts) 2) (let (o (user-by-name (car parts))) (and o (repo-by-name o (cadr parts)))))))
 (def (may-link? at repo)
-  (let ((u (place-user at)) (o (user-by-id (hash-ref repo 'owner_id)))) (or (eqv? (hash-ref repo 'owner_id) (id-of u)) (can? (access-mode u o repo) repo 9 2))))
+  (let (mode (mode-by (place-call at) (user-by-id (hash-ref repo 'owner_id)) repo)) ; as far as the token reaches
+    (and (some-unit? mode 1) (or (eqv? (hash-ref repo 'owner_id) (id-of (place-user at))) (can? mode repo 9 2)))))
 
 (def (tags-of vs) (let (t (make-hash-table)) (for-each (lambda (v) (for-each (lambda (x) (when (string=? (hash-ref x 'name) tag-property) (hash-put! t (string->symbol (hash-ref x 'value)) (hash-ref v 'version)))) (properties of-version (id-of v)))) vs) t))
 (def (named words*) (vector "name" words*))

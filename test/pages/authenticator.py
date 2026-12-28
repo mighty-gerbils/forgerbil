@@ -14,6 +14,7 @@ def code(secret, step):
     h = hmac.new(base64.b32decode(secret), struct.pack(">Q", step), "sha1").digest(); o = h[19] & 15; return f"{(struct.unpack('>I', h[o:o + 4])[0] & 0x7fffffff) % 1000000:06}"
 class Phone:                                 # gives each code once, as a careful person would
     def __init__(s, secret): s.secret, s.last = secret, 0
+    def first(s): s.last = int(time.time()) // 30; return code(s.secret, s.last)   # to enroll with: Forgejo takes this one only; it is used up then
     def code(s):
         n = int(time.time()) // 30; step = max(s.last + 1, n - 1)
         while step > int(time.time()) // 30 + 1: time.sleep(.5)

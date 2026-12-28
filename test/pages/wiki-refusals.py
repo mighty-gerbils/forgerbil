@@ -20,11 +20,16 @@ st.unchanged("who may not, and other sites")
 def pushes(user, repo, wiki=".wiki", secret=None, ref="HEAD:main"):
     import shutil; shutil.rmtree(work.name + "/r", ignore_errors=True); os.mkdir(work.name + "/r"); open(work.name + "/r/Bad.md", "w").write("bad\n")
     git("-C", "r", "init", "-q", "-b", "main"); git("-C", "r", "add", "."); git("-C", "r", "commit", "-qm", "bad"); return git("-C", "r", "push", "-q", "-f", url(repo + wiki, user, secret), ref)
+def adds(user, repo):                        # as the pages do it: one more page
+    import shutil; shutil.rmtree(work.name + "/r", ignore_errors=True)
+    if not git("clone", "-q", url(repo + ".wiki", user), "r"): return False
+    open(work.name + "/r/More.md", "w").write("more\n"); git("-C", "r", "add", "."); git("-C", "r", "commit", "-qm", "more"); return git("-C", "r", "push", "-q", "origin", "HEAD:main")
 for who, repo in (("robin", S), ("kim", S), ("robin", C), ("kim", G), (None, S), (None, H)): is_(f"{who} pushes to {repo}.wiki", False, pushes(who, repo))
 for who, repo in (("kim", G), ("robin", C), (None, G), ("robin", "drew/empty"), ("kim", T)): is_(f"{who} clones {repo}.wiki, hidden or not there", False, git("ls-remote", url(repo + ".wiki", who)))
 is_("a token that may only read", False, pushes("drew", S, secret=TOKENS["read-repo"])); is_("a token without the code", False, git("ls-remote", url(G + ".wiki", "drew", TOKENS["read-issue"])))
 for ref in ("HEAD:refs/pull/1/head", "HEAD:refs/for/main"): is_("no " + ref, False, pushes("drew", S, ref=ref))
-is_("who may write a wiki everybody writes, writes no code there", (True, False), (pushes("kim", H), pushes("kim", H, ""))); is_("nor by the pages", {404}, {page("kim", f"/{H}{p}")[0] for p in ("/_new/main/", "/settings", "/_edit/main/README.md")})
+is_("who may write a wiki everybody writes, writes no code there", (True, False), (adds("kim", H), pushes("kim", H, "")));
+refs = lambda: sh(f"git -C {H}.wiki.git for-each-ref"); before = refs(); is_("nor wipes what the wiki was, or adds branches and tags", {False}, {pushes("kim", H, ref=x) for x in ("HEAD:main", ":main", "HEAD:other", "HEAD:refs/tags/v1", "HEAD:refs/notes/x")}); is_("the wiki is as it was", before, refs()); is_("its owner may", True, pushes("drew", H, ref="HEAD:other")); is_("nor by the pages", {404}, {page("kim", f"/{H}{p}")[0] for p in ("/_new/main/", "/settings", "/_edit/main/README.md")})
 is_("nor by the API", True, api("kim-all", "POST", f"repos/{H}/contents/x", {"content": b64("x"), "message": "x"}) in (403, 404)); is_("a restricted one doesn't write it", (404, 404), (db("UPDATE user SET is_restricted = 1 WHERE lower_name = 'kim'", True) and 0 or page("kim", f"/{H}/wiki?action=_new")[0], page("kim", f"/{H}/wiki?action=_new", {"title": "x", "content": "x"})[0]))
 db("UPDATE user SET is_restricted = 0 WHERE lower_name = 'kim'", True); st.now()
 # a private repository's wiki isn't everybody's
@@ -54,4 +59,5 @@ for d in ("[" * 100000, "[[" * 50000, "[[a" * 30000, "[[a|b" * 20000 + "]]"):
 is_("nothing is left in /tmp", "", subprocess.run(["podman", "exec", "forgerbil-dev", "sh", "-c", "ls /tmp | grep forgerbil-index"], capture_output=True, text=True).stdout)
 # the unit off: nothing but its owner's data stays
 api("all", "PATCH", f"repos/{S}", {"has_wiki": False}); is_("off", {404}, {page("drew", f"/{S}{p}")[0] for p in READ} | {api("all", "GET", f"repos/{S}{p}") for p in LOOKS}); is_("off, by git", (False, False), (git("ls-remote", url(S + ".wiki", "drew")), pushes("drew", S)))
+start("[quota]\nENABLED = true\n[quota.default]\nTOTAL = 0\n"); is_("no room for more by git either", False, adds("drew", S))
 done()

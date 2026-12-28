@@ -79,13 +79,13 @@ Stop here and ask Drew if:
 podman --version        # 4.4 or newer, for the service file in C2
 ```
 
-The image that passed all tests is a file of the [release v0.2.3](https://git.cons.io/mighty-gerbils/forgerbil/releases/tag/v0.2.3), for x86-64:
+The image that passed all tests is a file of the [release v0.2.4](https://git.cons.io/mighty-gerbils/forgerbil/releases/tag/v0.2.4), for x86-64:
 
 ```sh
-cd /root; U=https://git.cons.io/mighty-gerbils/forgerbil/releases/download/v0.2.3
-curl -fLO "$U/forgerbil-v0.2.3-linux-amd64.tar.gz"; curl -fLO "$U/sha256sums.txt"
+cd /root; U=https://git.cons.io/mighty-gerbils/forgerbil/releases/download/v0.2.4
+curl -fLO "$U/forgerbil-v0.2.4-linux-amd64.tar.gz"; curl -fLO "$U/sha256sums.txt"
 sha256sum -c sha256sums.txt                                        # both files: OK
-podman load < forgerbil-v0.2.3-linux-amd64.tar.gz
+podman load < forgerbil-v0.2.4-linux-amd64.tar.gz
 podman image exists localhost/forgerbil:latest && echo there
 ```
 

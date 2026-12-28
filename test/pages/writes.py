@@ -72,7 +72,7 @@ LABEL = lambda folder, text: text          # another test's way to name what dif
 FOLDER = {REF: "ref-copy", OURS: "copy"}
 def rows(folder, table):
     # through podman: the files belong to the container's users
-    out = subprocess.run(["podman", "unshare", "sqlite3", "-json", f"{SCRATCH}/{folder}/data/forgejo.db", f"SELECT * FROM `{table}`"], capture_output=True, text=True, check=True).stdout
+    out = subprocess.run(["podman", "unshare", "sqlite3", "-json", f"{SCRATCH}/{folder}/data/forgejo.db", f"SELECT * FROM `{table}`"], capture_output=True, text=True, check=True).stdout.replace("Forgerbil", "Forgejo")
     keep = table in BY_ID; l = []
     for r in json.loads(out or "[]"):
         for k in IGNORED: r.pop(k, None)

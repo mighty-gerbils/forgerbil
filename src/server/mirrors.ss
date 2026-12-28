@@ -143,7 +143,7 @@
      (list->vector
       (append ["clone_addr" (remote->url r #f)] (if id ["clone_addr_encrypted" (json-sealed "clone_addr_encrypted" id (remote->url r 'all))] []) ["auth_username" (or (remote-user r) "")]
               (if id ["auth_password_encrypted" (json-sealed "auth_password_encrypted" id (or (remote-password r) "")) "auth_token_encrypted" (json-sealed "auth_token_encrypted" id (or (given "token") ""))] [])
-              ["uid" 0 "repo_name" name "mirror" (yes "mirror") "lfs" (yes "lfs") "lfs_endpoint" (or (given "lfs_endpoint") "") "private" (or (yes "private") (always-private?)) "description" (or (given "description") "") "OriginalURL" (remote->url r #f) "GitServiceType" service "Wiki" (yes "wiki") "Issues" (item "issues") "Milestones" (item "milestones") "Labels" (item "labels")
+              ["uid" 0 "repo_name" name "mirror" (yes "mirror") "lfs" (yes "lfs") "lfs_endpoint" ((if id values shown-endpoint) (or (given "lfs_endpoint") "")) "private" (or (yes "private") (always-private?)) "description" (or (given "description") "") "OriginalURL" (remote->url r #f) "GitServiceType" service "Wiki" (yes "wiki") "Issues" (item "issues") "Milestones" (item "milestones") "Labels" (item "labels")
                      "Releases" (item "releases") "Comments" (or (item "issues") (item "pull_requests")) "PullRequests" (item "pull_requests") "ReleaseAssets" #f "MigrateToRepoID" 0 "mirror_interval" (or (given "interval") "")])))))
 ;; => the repository's row, with status 1; the work begins
 (def (take-over! doer owner name r service given)

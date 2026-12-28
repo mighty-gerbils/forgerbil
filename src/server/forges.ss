@@ -222,13 +222,13 @@
   (cond
    ((or (gogs? f) (dialect-of f)) [])
    ((gitlab? f)
-    (map (lambda (r) (hash (tag (ref-in r "tag_name")) (target (sha-in r "commit" "id")) (title (brief r "name")) (content (word r "description")) (draft? #f) (early? #f) (created (time-in r "created_at")) (person (person-in r "author"))
+    (map (lambda (r) (hash (tag (ref-in r "tag_name")) (target (sha-in r "commit" "id")) (title (brief r "name")) (content (word r "description")) (draft? #f) (early? #f) (no-archives? #f) (created (time-in r "created_at")) (person (person-in r "author"))
                            (files (map (lambda (a) (let (url (word a "url")) (hash (name (brief a "name")) (count 0) (size #f) (created #f) (url url) (own? (under? url (forge-base f)))))) (many (at r "assets" "links"))))))
          (all-pages f 100 (project f "/releases") "per_page" 100)))
    (else
     (map (lambda (r)
            (let (target (word r "target_commitish"))
-             (hash (tag (ref-in r "tag_name")) (target (let (t (if (string-prefix? "refs/heads/" target) (substring target 11 (string-length target)) target)) (if (good-name? t) t ""))) (title (brief r "name")) (content (word r "body")) (draft? (yes? r "draft")) (early? (yes? r "prerelease"))
+             (hash (tag (ref-in r "tag_name")) (target (let (t (if (string-prefix? "refs/heads/" target) (substring target 11 (string-length target)) target)) (if (good-name? t) t ""))) (title (brief r "name")) (content (word r "body")) (draft? (yes? r "draft")) (early? (yes? r "prerelease")) (no-archives? (yes? r "hide_archive_links"))
                    (created (or (time-in r "created_at") (time-in r "published_at"))) (person (person-in r "author"))
                    (files (map (lambda (a)
                                  (let* ((there (word a "browser_download_url")) (own? (or (github? f) (under? there (forge-base f)))))

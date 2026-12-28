@@ -15,7 +15,7 @@
 
 (def (new-text)                             ; the one Forgejo's rootless image begins with
   (let ((work (or (getenv "GITEA_WORK_DIR" #f) (getenv "FORGEJO_WORK_DIR" #f) (work-path))) (user (user-name)))
-    (string-append "APP_NAME = Forgejo: Beyond coding. We forge.\nRUN_USER = " user "\nRUN_MODE = prod\nWORK_PATH = " work "\n\n[repository]\nROOT = " work "/git/repositories\n\n"
+    (string-append "APP_NAME = Forgerbil: A forge in Gerbil Scheme\nRUN_USER = " user "\nRUN_MODE = prod\nWORK_PATH = " work "\n\n[repository]\nROOT = " work "/git/repositories\n\n"
       "[server]\nAPP_DATA_PATH = " work "\nSSH_DOMAIN = localhost\nHTTP_PORT = 3000\nROOT_URL = \nDISABLE_SSH = false\nSTART_SSH_SERVER = true\nSSH_PORT = 2222\nSSH_LISTEN_PORT = 2222\nBUILTIN_SSH_SERVER_USER = " user "\nLFS_START_SERVER = \n\n"
       "[database]\nPATH = " work "/data/gitea.db\nDB_TYPE = sqlite3\nHOST = \nNAME = gitea\nUSER = root\nPASSWD = \n\n[session]\nPROVIDER_CONFIG = " work "/data/sessions\n\n[picture]\nAVATAR_UPLOAD_PATH = " work "/data/avatars\nREPOSITORY_AVATAR_UPLOAD_PATH = " work "/data/repo-avatars\n\n"
       "[attachment]\nPATH = " work "/data/attachments\n\n[log]\nROOT_PATH = " work "/data/log\n\n[security]\nINSTALL_LOCK = false\nSECRET_KEY = \nREVERSE_PROXY_LIMIT = 1\n\n[service]\nDISABLE_REGISTRATION = false\nREQUIRE_SIGNIN_VIEW = false\n\n[lfs]\nPATH = " work "/git/lfs\n")))
@@ -85,7 +85,7 @@
   (common! rq path)
   (let ((of (lambda (name default) (setting name default))) (on (lambda (name default) (setting-on? name default))))
     (put! rq 'CurDbType (if (sqlite?) "sqlite3" "postgres") 'db_host (of "database.HOST" "127.0.0.1:5432") 'db_user (of "database.USER" "") 'db_passwd (of "database.PASSWD" "") 'db_name (of "database.NAME" "") 'db_path (sqlite-file) 'db_schema (of "database.SCHEMA" "") 'ssl_mode (of "database.SSL_MODE" "disable")
-      'app_name "Forgejo" 'app_slogan "Beyond coding. We Forge." 'repo_root_path (repositories) 'lfs_root_path (of "lfs.PATH" (string-append (data-path) "/lfs")) 'run_user (of "RUN_USER" (user-name)) 'domain (of "server.DOMAIN" "localhost") 'ssh_port (or (string->number (of "server.SSH_PORT" "22")) 22) 'http_port (of "server.HTTP_PORT" "3000") 'app_url (app-url)
+      'app_name "Forgerbil" 'app_slogan "A forge in Gerbil Scheme" 'repo_root_path (repositories) 'lfs_root_path (of "lfs.PATH" (string-append (data-path) "/lfs")) 'run_user (of "RUN_USER" (user-name)) 'domain (of "server.DOMAIN" "localhost") 'ssh_port (or (string->number (of "server.SSH_PORT" "22")) 22) 'http_port (of "server.HTTP_PORT" "3000") 'app_url (app-url)
       'log_root_path (of "log.ROOT_PATH" (string-append (work-path) "/log")) 'smtp_addr (of "mailer.SMTP_ADDR" "") 'smtp_port (of "mailer.SMTP_PORT" "") 'smtp_from (of "mailer.FROM" "") 'smtp_user (of "mailer.USER" "") 'smtp_passwd (of "mailer.PASSWD" "")
       'register_confirm (on "service.REGISTER_EMAIL_CONFIRM" #f) 'mail_notify (on "service.ENABLE_NOTIFY_MAIL" #f) 'offline_mode (on "server.OFFLINE_MODE" #t) 'disable_gravatar (on "picture.DISABLE_GRAVATAR" (on "server.OFFLINE_MODE" #t)) 'enable_federated_avatar (on "picture.ENABLE_FEDERATED_AVATAR" #f)
       'disable_registration #t 'allow_only_external_registration (on "service.ALLOW_ONLY_EXTERNAL_REGISTRATION" #f) 'enable_captcha (on "service.ENABLE_CAPTCHA" #f) 'require_sign_in_view (on "service.REQUIRE_SIGNIN_VIEW" #f) 'default_keep_email_private (on "service.DEFAULT_KEEP_EMAIL_PRIVATE" #f)

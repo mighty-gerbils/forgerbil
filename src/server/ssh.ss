@@ -79,7 +79,7 @@
     (when (lacks-second-factor? u) (no! "This server asks every account like this one for a second factor."))
     u))
 (def (greeting key u)
-  (let* ((names (string-split (string-trim (setting "APP_NAME" "Forgejo")) #\space)) (here (if (<= (length names) 2) (joined names " ") "this Forgejo instance")) (name (text (hash-ref key 'name))))
+  (let* ((names (string-split (string-trim (setting "APP_NAME" "Forgerbil")) #\space)) (here (if (<= (length names) 2) (joined names " ") "this Forgerbil instance")) (name (text (hash-ref key 'name))))
     (string-append "Hi there" (if u (string-append ", " (hash-ref u 'name)) "") "! You've successfully authenticated with the " (if u "key named " "deploy key named ") name ", but " here
                    " does not provide shell access.\nIf this is unexpected, please log in with password and setup " here " under another user.")))
 ;; as a shell would part them, nothing else of a shell: quotes and backslashes. #f: a quote isn't closed

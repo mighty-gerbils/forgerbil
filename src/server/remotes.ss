@@ -41,7 +41,12 @@
              (by-name? (lambda (l) (ormap (lambda (p) (let (m (glob p)) (and m (m (string-downcase host)) #t))) l))))
         (when (and (null? found) (not left?)) (no-address! 'unknown host))
         (when (or (by-name? blocked) (ormap (lambda (a) (allowed-address? host a blocked)) found)) (no-address! 'blocked host))
-        (unless (or (by-name? named) (andmap (lambda (a) (allowed-address? host a allowed)) found)) (no-address! 'blocked host))
+        ;; a host whose whole name is there may be anywhere, as app.ini's description says; one that only fits a pattern ("*", "*.example.org") is whoever
+        ;; has a name below it, so it leads inside only when ALLOW_LOCALNETWORKS or an entry for addresses says so (Forgejo lets it)
+        (unless (or (member (string-downcase host) named)
+                    (and (or (by-name? named) (andmap (lambda (a) (allowed-address? host a allowed)) found))
+                         (let (inside (cons "external" (filter (lambda (p) (and (about-addresses? p) (not (rx-find "^[*?.:]+$" p)))) allowed))) (andmap (lambda (a) (allowed-address? "" a inside)) found))))
+          (no-address! 'blocked host))
         (if left? (append found [host]) found))))))
 (def (bare host) (if (string-prefix? "[" host) (substring host 1 (- (string-length host) 1)) host))
 (def (in-brackets a) (if (string-index a #\:) (string-append "[" a "]") a))
@@ -61,7 +66,7 @@
                             (if person? ["-c" "credential.helper=" "-c" (string-append "credential.helper=" helper)] [])))
            (env (append (if person? [(string-append "FORGERBIL_NAME=" r.user) (string-append "FORGERBIL_PASSWORD=" (or r.password ""))] [])
                         (if (string=? r.scheme "git") [(string-append "GIT_OVERRIDE_VIRTUAL_HOST=" r.host (if r.port (string-append ":" n) ""))] [])
-                        (if (string=? r.scheme "ssh") ["GIT_SSH_VARIANT=ssh" (string-append "GIT_SSH_COMMAND=ssh -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 -o HostKeyAlias=" (bare r.host) " -o HostName=" (car found) " -o UserKnownHostsFile=" (quoted (known-hosts)) (if key (string-append " -o IdentitiesOnly=yes -i " (quoted key)) ""))] []))))
+                        (if (string=? r.scheme "ssh") ["GIT_SSH_VARIANT=ssh" (string-append "GIT_SSH_COMMAND=ssh -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 -o HostKeyAlias=" (quoted (if (= port 22) (bare r.host) (string-append "[" (bare r.host) "]:" n))) " -o HostName=" (car found) " -o UserKnownHostsFile=" (quoted (known-hosts)) (if key (string-append " -o IdentitiesOnly=yes -i " (quoted key)) ""))] []))))
       (cond
        ((string? way) (values 128 way))
        (way

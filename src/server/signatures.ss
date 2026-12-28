@@ -29,16 +29,25 @@
         (let (end (line-end b at)) (loop (+ end 1) (or body? (= end at)) (if (and body? (ormap (lambda (w) (starts? b at (min n (+ end 1)) w)) tag-marks)) at found)))))))
 (def (signed-of directory id (tag? #f))
   (if (object-id? id) (remembered [directory 'signed id] (lambda () (let (b (git-bytes directory "cat-file" (if tag? "tag" "commit") id)) (if b (if tag? (tag-parts b) (commit-parts b)) none-signed)))) none-signed))
-(def (load-signed! directory ids)           ; many commits at once, for signed-of to find
-  (let (new (filter (lambda (id) (and (object-id? id) (not (remembered [directory 'signed id] false)))) ids))
-    (when (and (pair? new) (pair? (cdr new)))
-      (let (all (u8vector))
-        (run-git directory ["cat-file" "--batch"] (lambda ((in : Writer)) (in.write (string->utf8 (string-concatenate (map (cut string-append <> "\n") new))))) (lambda (out) (set! all (all-of out))) seconds: 60)
-        (let loop ((at 0))                  ; "<id> commit <size>\n", the bytes, "\n"
-          (when (< at (u8vector-length all))
-            (let* ((end (line-end all at)) (w (string-split (text-of (subu8vector all at end)) #\space)) (size (and (= (length w) 3) (string->number (caddr w)))) (from (+ end 1)))
-              (cond ((not size) (loop from))
-                    ((<= (+ from size) (u8vector-length all)) (when (string=? (cadr w) "commit") (let (p (commit-parts (subu8vector all from (+ from size)))) (remembered [directory 'signed (car w)] (lambda () p)))) (loop (+ from size 1)))))))))))
+;; many commits at once, however many => a table of what signed-of says of them. Not only remembered: that keeps the last few thousand, and each one
+;; it has dropped again would cost a run of git. One git doesn't give is left out: signed-of asks for it by itself
+(def (load-signed! directory ids)
+  (let (known (make-hash-table-string))
+    (for-each
+     (lambda (some)
+       (let (new (filter (lambda (id) (and (object-id? id) (let (p (remembered [directory 'signed id] false)) (when p (hash-put! known id p)) (not p)))) some))
+         (when (and (pair? new) (pair? (cdr new)))
+           (let (all (u8vector))
+             (run-git directory ["cat-file" "--batch"] (lambda ((in : Writer)) (in.write (string->utf8 (string-concatenate (map (cut string-append <> "\n") new))))) (lambda (out) (set! all (all-of out))) seconds: 60)
+             (let loop ((at 0))             ; "<id> commit <size>\n", the bytes, "\n"
+               (when (< at (u8vector-length all))
+                 (let* ((end (line-end all at)) (w (string-split (text-of (subu8vector all at end)) #\space)) (size (and (= (length w) 3) (string->number (caddr w)))) (from (+ end 1)))
+                   (cond ((not size) (loop from))
+                         ((<= (+ from size) (u8vector-length all))
+                          (when (string=? (cadr w) "commit") (let (p (commit-parts (subu8vector all from (+ from size)))) (hash-put! known (car w) p) (remembered [directory 'signed (car w)] (lambda () p))))
+                          (loop (+ from size 1)))))))))))
+     (in-lots ids 500))
+    known))
 
 ;;; Whose
 
@@ -86,8 +95,8 @@
                 (by-us 'gpg)
                 (if (pair? named) (no "gpg.error.probable_bad_signature" #t (cons 'gpg id)) (no "gpg.error.no_gpg_keys_found" #f (cons 'gpg id))))))))
     (cond ((eq? parts 'none) (no "gpg.error.not_signed_commit" #f #f)) ((string-prefix? "-----BEGIN SSH SIGNATURE-----" (car parts)) (by-ssh)) (else (by-gpg)))))
-(def (check-commit directory c) (check (signed-of directory (commit-hash c)) (commit-committer-name c) (commit-committer-email c) (cons directory (commit-hash c))))
-(def (check-commits directory cs) (load-signed! directory (map commit-hash cs)) (map (cut check-commit directory <>) cs))
+(def (check-commit directory c (parts #f)) (check (or parts (signed-of directory (commit-hash c))) (commit-committer-name c) (commit-committer-email c) (cons directory (commit-hash c))))
+(def (check-commits directory cs) (let (known (load-signed! directory (map commit-hash cs))) (map (lambda (c) (check-commit directory c (hash-get known (commit-hash c)))) cs)))
 (def (check-tag directory id name email) (check (signed-of directory id #t) name email (cons directory id)))
 
 ;;; What it is worth in a repository: "" unless it is right
@@ -104,7 +113,6 @@
     (let* ((id (hash-ref (verdict-signer v) 'id)) (nobody? (and (eqv? id 0) (not (verdict-committer v)) (equal? (verdict-email v) (verdict-committer-email v)))) (same? (or nobody? (and (verdict-committer v) (eqv? id (hash-ref (verdict-committer v) 'id))))) (model (trust-model repo)))
       (cond ((= model 1) (if same? "trusted" "unmatched"))
             ((eqv? id 0) (if (and (= model 3) (not nobody?)) "untrusted" "trusted")) ; this server's
-            ((eq? 'ssh (car (verdict-key v))) "trusted") ; the committer's own, always
             ((not (belongs? repo id)) (if same? "untrusted" "unmatched"))
             ((and (= model 3) (not same?)) "unmatched") (else "trusted")))))
 (def (person row name email) (if row (user-object row) (new-object 'User 'ID 0 'Name name 'Email email 'GetDisplayName name 'HomeLink "")))

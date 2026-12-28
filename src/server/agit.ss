@@ -47,7 +47,7 @@
      (else
       (let (found (pull-of-ref repo ref))
         (cond
-         ((and (not new) found) (accepted ref "(Forgejo ignored PR deletion attempt)" old-word old-word #f))
+         ((and (not new) found) (accepted ref "(Forgerbil ignored PR deletion attempt)" old-word old-word #f))
          ((not new) (when old (git-text directory "update-ref" "-d" ref old)) (packet "ok " ref)) ; a mirror's, of no pull request here
          (else (moved! u repo directory ref (car found) new old-word #t))))))))
 

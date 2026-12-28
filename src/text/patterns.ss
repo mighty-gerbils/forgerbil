@@ -2,18 +2,31 @@
 ;;; text, whoever wrote it, can make a pattern take long. A pattern is a text, compiled once and kept, or what rx-compile
 ;;; made. \w, \d and \s are ASCII, as in Go. Meant for :std (mighty-gerbils/gerbil).
 (import :std/text/rx)
-(export text-subst rx-find rx-positions rx-all rx-replace rx-replace* rx-split rx-quote rx-compile rx-text)
+(export text-subst rx-find rx-positions rx-all rx-replace rx-replace* rx-split rx-quote rx-compile rx-text rx-weight)
 
 (def kept (make-hash-table-string))
 (def kept-lock (make-mutex 'patterns))
 (def most-kept 4000)                         ; patterns can be made of what somebody sends
+;; how large what is made of a pattern may be, about: a{1000} is a thousand times an a, and \p{L} is hundreds of steps
+(def (rx-weight p)
+  (let* ((n (string-length p)) (digit? (lambda (i) (and (fx< i n) (char<=? #\0 (string-ref p i) #\9)))))
+    (let loop ((i 0) (size n) (times 1))
+      (cond
+       ((fx>= i n) (* size times))
+       ((and (char=? (string-ref p i) #\\) (fx< (fx+ i 1) n)) (loop (fx+ i 2) (if (memv (string-ref p (fx+ i 1)) '(#\p #\P)) (+ size 500) size) times))
+       ((and (char=? (string-ref p i) #\{) (or (digit? (fx+ i 1)) (and (fx< (fx+ i 1) n) (char=? (string-ref p (fx+ i 1)) #\,))))
+        (let count ((j (fx+ i 1)) (k 0) (most 1))
+          (cond ((digit? j) (let (k (min 100000 (+ (* 10 k) (- (char->integer (string-ref p j)) 48)))) (count (fx+ j 1) k (max most k))))
+                ((and (fx< j n) (char=? (string-ref p j) #\,)) (count (fx+ j 1) 0 most)) (else (loop j size (min 1000000000 (* times most)))))))
+       (else (loop (fx+ i 1) size times))))))
+(def heaviest-kept 20000)                    ; what is larger is made again each time
 (def (rx-compile p)
   (if (rx? p) p
     (or (begin (mutex-lock! kept-lock) (let (r (hash-get kept p)) (mutex-unlock! kept-lock) r))
         (let (r (compile-rx p))              ; one that isn't a pattern raises an error here, with nothing locked
           (mutex-lock! kept-lock)
           (when (>= (hash-length kept) most-kept) (hash-clear! kept))
-          (hash-put! kept p r)
+          (when (<= (rx-weight p) heaviest-kept) (hash-put! kept p r))
           (mutex-unlock! kept-lock)
           r))))
 

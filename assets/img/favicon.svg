@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- logo.svg for the smallest sizes: thicker lines, no λ. CC BY-SA 4.0, see README.md -->
+  <path d="M2.4 31 C1.6 22.5 7 17 14.5 17 C22 17 27 20 30 25.4 C31.4 28 29.6 29.4 27 29.8 C24.6 30.2 23 31 22 31 Z" fill="#e9c2a4" stroke="#2a1c14" stroke-width="1.8" stroke-linejoin="round"/>
+  <ellipse cx="5.4" cy="19.6" rx="3" ry="3.4" fill="#f2a6a0" stroke="#2a1c14" stroke-width="1.6"/>
+  <g fill="none" stroke-width="4.8">
+    <path d="M9.4 15 V10.6 a7 7 0 0 1 7 -7 h3.4" stroke="#f60"/>
+    <path d="M9.6 15.2 a6.6 6.6 0 0 1 6.4 -3.8 h7.4" stroke="#d40000"/>
+  </g>
+  <g fill="#fff" stroke-width="2.6"><circle cx="22.6" cy="3.8" r="2.5" stroke="#f60"/><circle cx="25.6" cy="11.4" r="2.5" stroke="#d40000"/></g>
+  <path d="M1.8 16.6 C8 14.2 22 14 29.6 16.2" fill="none" stroke="#2a1c14" stroke-width="3.2" stroke-linecap="round"/>
+  <ellipse cx="20.6" cy="23" rx="2.1" ry="2.5" fill="#1a1a1a"/><circle cx="21.3" cy="22" r=".8" fill="#fff"/>
+  <circle cx="29.4" cy="27" r="1.7" fill="#e0525c"/>
+</svg>

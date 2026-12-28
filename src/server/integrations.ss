@@ -121,9 +121,10 @@
 (def (by-integration rq token)              ; => a call, or #f
   (let* ((r (with-catch (lambda (e) (if (answer? e) (raise e) (begin (log-line "error: a token of another issuer: " (call-with-output-string (cut display-exception e <>))) #f))) (lambda () (integration-of token)))) (u (and r (user-by-id (hash-ref r 'user_id)))))
     (and u
-         (let (scope (scopes-of (text (hash-ref r 'scope))))
+         (let* ((scope (scopes-of (text (hash-ref r 'scope))))
+                (only (cond ((not (on? (hash-ref r 'resource_all_repos))) (map (cut hash-ref <> 'repo_id) (rows "SELECT repo_id FROM authorized_integ_resource_repo WHERE integ_id = ?" (id-of r)))) ((member "public-only" scope) 'public) (else 'all))))
            (when (> (- (current-seconds) (or (hash-ref r 'updated_unix) 0)) 60) (run! "UPDATE authorized_integration SET updated_unix = ? WHERE id = ?" (current-seconds) (id-of r)))
-           (make-call rq u scope (cond ((not (on? (hash-ref r 'resource_all_repos))) (map (cut hash-ref <> 'repo_id) (rows "SELECT repo_id FROM authorized_integ_resource_repo WHERE integ_id = ?" (id-of r)))) ((member "public-only" scope) 'public) (else 'all)) 'token #f #f 0 [])))))
+           (make-call rq (within u only) scope only 'token #f #f 0 [])))))
 (set-integration-callers! by-integration)
 
 ;;; As rows. Whoever calls has checked rules, issuer and repositories, and holds the transaction

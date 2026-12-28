@@ -43,8 +43,8 @@
 (define-pull-change! "PATCH" ""
   (lambda (c pr i)
     (let* ((given (body c '(("title" text) ("body" text) ("base" text) ("assignee" text) ("assignees" texts) ("milestone" number) ("labels" numbers) ("state" text) ("due_date" time) ("unset_due_date" yes) ("allow_maintainer_edit" yes)))) (writer? (writes? c i)) (title (title-asked given)) (u (call-user c)) (repo (call-repo c)))
-      (unless (or writer? (mine? u i)) (refuse "This is someone else's pull request."))
-      (let* ((due (due-asked c given #t)) (close (and (given "state") [(closing-asked (given "state"))])) (base (or (given "base") "")) (milestone (and writer? (not (eqv? 0 (or (given "milestone") 0))) (milestone-asked c (given "milestone"))))
+      (unless (or writer? (mine? u i)) (refuse "This is someone else's pull request.")) (unlocked! c i)
+      (let* ((due (due-asked c given writer?)) (close (and (given "state") [(closing-asked (given "state"))])) (base (or (given "base") "")) (milestone (and writer? (not (eqv? 0 (or (given "milestone") 0))) (milestone-asked c (given "milestone"))))
              (assignees (and writer? (or (given "assignees") (not (string=? "" (or (given "assignee") "")))) [(assignees-named c given)])) (labels (and writer? (given "labels"))) (target? (not (member base ["" (text (hash-ref pr 'base_branch))]))))
         (when (and close (merged? i)) (stop 412 "cannot change state of this pull request, it was already merged"))
         (before-opening c i close)
@@ -71,7 +71,7 @@
     (let* ((given (body c '(("do" text #t) ("mergetitlefield" text) ("mergemessagefield" text) ("mergecommitid" text) ("head_commit_id" text) ("force_merge" yes) ("merge_when_checks_succeed" yes) ("delete_branch_after_merge" yes)))) (style (given "do")) (u (call-user c)) (repo (call-repo c)))
       (unless (member style '("merge" "rebase" "rebase-merge" "squash" "fast-forward-only" "manually-merged")) (stop 422 "[do]: this is not a way to merge"))
       (read-by! (row-id u) i)
-          (let (done (merge! u repo i (repo-path repo) style (or (given "mergetitlefield") "") (or (given "mergemessagefield") "") (or (given "head_commit_id") "") (lambda (pr) (and (can? (call-mode c) repo 1 2) (may-merge? u pr))) (given "force_merge") later: (given "merge_when_checks_succeed") delete-branch?: (given "delete_branch_after_merge") id: (or (given "mergecommitid") "")))
+          (let (done (merge! u repo i (repo-path repo) style (or (given "mergetitlefield") "") (or (given "mergemessagefield") "") (or (given "head_commit_id") "") (lambda (pr) (and (can? (call-mode c) repo 1 2) (may-merge? u pr))) (and (given "force_merge") (admin? c)) later: (given "merge_when_checks_succeed") delete-branch?: (and (given "delete_branch_after_merge") (writes-code? c (hash-ref pr 'head_repo_id))) id: (or (given "mergecommitid") "")))
             (cond
              ((pair? done) (conflict style (cdr done))) ((string? done) (stop 405 (string-append "not allowed to merge [reason: " done "]")))
              (else
@@ -165,7 +165,7 @@
 (define-pull-change! "DELETE" "/reviews/:"
   (lambda (c pr i id)
     (let (r (the-review c i id))
-      (unless (or (own-review? c r) (site-admin? c)) (refuse "only admin and user itself can delete a review"))
+      (unless (or (own-review? c r) (site-admin? c)) (refuse "only admin and user itself can delete a review")) (unlocked! c i)
       (when (eqv? 4 (hash-ref r 'type)) (stop 422 "review request can not be deleted using this method"))
       (in-transaction
        (lambda ()

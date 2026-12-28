@@ -3,7 +3,7 @@
 ;;; (routers/web/repo/issue_content_history.go, issue_suggestions.go, issue.go, pull.go, routers/web/feed/issue.go).
 (import :std/net/http/server :std/string/misc :std/text/diff (only-in "../text/lists" append-all) "../text/patterns"
         "../template/value" "settings" "locale" "helpers" "db" "model" "git" "web" "issues" (only-in "commits" number-of flag-of)
-        (only-in "issue-write" blocked-here? set-ref! id-of pull? delete-issue! pinned after-pin! pending-comment?) (only-in "issue-forms" write? mine? forbidden json-answer form-value whole define-action! define-batch! after-delete)
+        (only-in "issue-write" blocked-here? set-ref! id-of pull? delete-issue! pinned after-pin! pending-comment?) (only-in "issue-forms" write? mine? shut-out? forbidden json-answer form-value whole define-action! define-batch! after-delete)
         (only-in "issue-view" issue-by-id define-one-issue-page!) (only-in "pulls" pull-page assign-pull! found-commits) (only-in "reviews" last-review)
         (only-in "api" make-call) (only-in "api-objects" issue-json) (only-in "people-pages" feed-item feeds?) (only-in "release-pages" feed-answer))
 (export #t)
@@ -114,7 +114,7 @@
     (let ((ref (string-trim (form-value form "ref"))) (old (text (hash-ref i 'ref))))
       (cond
        ((pair? rest) (not-found rq))
-       ((or (pull? i) (not (or (mine? u i) (write? mode repo i))) (blocked-here? u repo i)) (forbidden))
+       ((or (pull? i) (not (or (mine? u i) (write? mode repo i))) (shut-out? mode repo i) (blocked-here? u repo i)) (forbidden))
        ((string=? ref old) (answer (vector "ref" ref)))
        ((not (or (string=? ref "") (and (can? mode repo 1 1) (assoc ref (all-refs directory))))) (json-answer 422 (vector "message" "There is no such branch or tag.")))
        (else (set-ref! u repo i ref) (answer (vector "ref" ref)))))))

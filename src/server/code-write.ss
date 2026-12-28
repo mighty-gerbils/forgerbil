@@ -35,7 +35,10 @@
   (let (folder (string-append "/tmp/forgerbil-empty-" (hex-encode (random-bytes 12))))
     (create-directory folder)
     (unwind-protect (git ["apply" "--index" "--cached" "--recount" "--ignore-whitespace" "--whitespace=fix" "--binary" "-3"] patch folder)
-      (with-catch void (lambda () (delete-directory folder))))))
+      (with-catch void (lambda () (empty-out! folder)))))) ; where a patch doesn't fit git leaves the file there, with the marks of both sides
+(def (empty-out! path)                      ; follows no link
+  (if (eq? (file-info-type (file-info path #f)) 'directory)
+    (begin (for-each (lambda (n) (empty-out! (string-append path "/" n))) (directory-files [path: path ignore-hidden: 'dot-and-dot-dot])) (delete-directory path)) (delete-file path)))
 
 ;; Makes one commit of all changes, on branch, or on new-branch from there. author, committer: identities; the times: "seconds +0100".
 ;; => (values its id, the files' clean names), or (values #f [why words]), why: gone branch-there path missing there sha no-sha protected locked moved
@@ -68,7 +71,7 @@
                 (if (null? l) (reverse out)
                   (let* ((c (car l)) (path (file-change-path c)) (from (file-change-from c)) (was (at from)) (drop (lambda (p) (string-append "0 " nothing "\t" p "\x0;"))))
                     (if (string=? (file-change-operation c) "delete") (loop (cdr l) (filter (lambda (p) (not (string=? p path))) made) (cons (drop path) out))
-                      (let* ((create? (string=? (file-change-operation c) "create")) (bytes (file-change-bytes c)) (bytes (if (and (not (and (u8vector? bytes) (pointed-to (id-of repo) bytes))) (in-lfs? directory root path)) (string->utf8 (into-lfs! (id-of repo) directory (if (pair? bytes) (cadr bytes) bytes))) bytes)) (id (if (pair? bytes) (cadr bytes) (string-trim (or (git-fed directory ["hash-object" "-w" "--stdin"] bytes []) (error "git could not keep a file")))))
+                      (let* ((create? (string=? (file-change-operation c) "create")) (bytes (file-change-bytes c)) (bytes (if (and (not (and (u8vector? bytes) (pointed-to (id-of repo) bytes))) (in-lfs? directory root path)) (string->utf8 (or (into-lfs! (id-of repo) directory (if (pair? bytes) (cadr bytes) bytes)) (fail 'path "this file is larger than files in LFS may be here [path: " path "]"))) bytes)) (id (if (pair? bytes) (cadr bytes) (string-trim (or (git-fed directory ["hash-object" "-w" "--stdin"] bytes []) (error "git could not keep a file")))))
                              (line (string-append (if (and was (not create?)) (entry-mode was) "100644") " " id "\t" path "\x0;")) (moved? (and was (not (string=? from path)) (not (equal? (entry-type was) "tree")))))
                         (when (and create? (member path made)) (fail 'there "repository file already exists [path: " path "]"))
                         (loop (cdr l) (cons path made) (cons line (if moved? (cons (drop from) out) out)))))))))
@@ -213,7 +216,7 @@
   (let (directory (repo-path repo))
     (and (good-ref? directory "tags" name)
          (if (string=? words "") (git-text directory "update-ref" (string-append "refs/tags/" name) id "")
-           (git-fed directory ["tag" "-a" "-F" "-" "--" name id] words ["GIT_COMMITTER_NAME=Forgejo" "GIT_COMMITTER_EMAIL=forgejo@fake.local"]))
+           (git-fed directory ["tag" "-a" "-F" "-" "--" name id] words ["GIT_COMMITTER_NAME=Forgerbil" "GIT_COMMITTER_EMAIL=forgejo@fake.local"]))
          (begin (feed! u repo 'code 9 (push-data repo [] (read-commit directory id) no-commit) 0 (string-append "refs/tags/" name)) (tell-tag! u repo (string-append "refs/tags/" name) id id) #t))))
 (def (delete-tag! u repo release)
   (let ((directory (repo-path repo)) (name (hash-ref release 'tag_name)))

@@ -138,7 +138,7 @@
 (def (repositories) (setting "repository.ROOT" (string-append (data-path) "/forgejo-repositories")))
 (def (app-url) (setting "server.ROOT_URL" "http://localhost:3000/"))
 (def (https?) (string-prefix? "https://" (app-url)))
-(def (app-name) (setting "APP_NAME" "Forgejo: Beyond coding. We Forge."))
+(def (app-name) (setting "APP_NAME" "Forgerbil: A forge in Gerbil Scheme"))
 (def (app-display-name)
   (let (slogan (setting "APP_SLOGAN" ""))
     (if (string=? slogan "") (app-name) (text-subst (text-subst (setting "APP_DISPLAY_NAME_FORMAT" "{APP_NAME}: {APP_SLOGAN}") "{APP_NAME}" (app-name)) "{APP_SLOGAN}" slogan))))

@@ -36,6 +36,9 @@ start(); was = state()
 guild, hall, cellar = (int(db(f"SELECT id FROM user WHERE lower_name = '{n}'")) for n in ("guild", "hall", "cellar")); secret = int(db("SELECT id FROM repository WHERE lower_name = 'secret'"))
 def unchanged(what): is_("nothing changed: " + what, [], sorted(set(state().split("\n")) ^ set(was.split("\n")))[:3])
 
+# one .gitignore named very often is there once
+is_("a list of the same", 303, page("drew", C, {**one, "uid": "1", "repo_name": "often", "auto_init": "on", "gitignores": ",".join(["Go"] * 100000)})[0]); is_("comes once", "1", sh("git -c safe.directory='*' -C drew/often.git show main:.gitignore | grep -c -- '# ---> Go'").strip()); is_("gone again", 204, api("all", "DELETE", "repos/drew/often")); was = state()
+
 # names
 for n in ("../x", "..", ".", "-", "a/b", "a\\b", "a\nb", "a\0b", "a b", "é", "x.git", "x.WIKI", "x.rss", "x.atom", "$(id)", "a" * 101, "", " ", "x%2fy", "--upload-pack=x;"):
     r = page("drew", C, {**one, "uid": "1", "repo_name": n}); is_(f"page, name {n[:20]!r}", True, r[0] in (200, 400) and (r[0] == 400 or "flash-error" in r[1]))

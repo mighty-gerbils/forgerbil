@@ -1,10 +1,10 @@
 # run: for the hooks beside it (not one itself): runs what an administrator put into the repository's hooks/<name>.d, as Forgejo's scripts do.
 # git runs a hook in the repository's folder. This server's own answer comes first (../pre-receive): what it refuses, no hook of theirs sees.
 here=${0%/*}; name=${0##*/}
-kept=$(mktemp /tmp/forgerbil-own-XXXXXX) || { echo "Forgejo: the hooks of this repository can't be run." >&2; exit 1; }
+kept=$(mktemp /tmp/forgerbil-own-XXXXXX) || { echo "Forgerbil: the hooks of this repository can't be run." >&2; exit 1; }
 trap 'rm -f "$kept"' EXIT
 run_own() { # the hook's arguments; what git sent is in $kept
-  about=$(printf '%s\n' "$FORGERBIL_PUSH" | wget -q -O - -Y off --post-file /dev/stdin "$FORGERBIL_ADDRESS/api/internal/pushing") || { echo "Forgejo: the hooks of this repository can't be run." >&2; exit 1; }
+  about=$(printf '%s\n' "$FORGERBIL_PUSH" | wget -q -O - -Y off --post-file /dev/stdin "$FORGERBIL_ADDRESS/api/internal/pushing") || { echo "Forgerbil: the hooks of this repository can't be run." >&2; exit 1; }
   while IFS= read -r line; do case $line in GITEA_*=*) export "$line" ;; esac; done <<END
 $about
 END

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """lfs-away-writes.py [-v]: writes.py for files in LFS that come along when a repository is brought here or mirrored, and go along to where one is pushed:
-each server takes from and gives to itself. Rows, and what lies in the store. After tools/ref-copy.sh and a fresh port, both with
+each server takes from and gives to itself (a file is always loaded from the address the other server names, so ROOT_URL, http://localhost:3017/, leads to itself within the container too: relay). Rows, and what lies in the store. After tools/ref-copy.sh and a fresh port, both with
 FORGERBIL_INI=test/pages/lfs-away.ini."""
 import importlib.util, os, subprocess, sys
 sys.dont_write_bytecode = True
@@ -30,4 +30,24 @@ STEPS = [
   l.store,
 ]
 PAGES = ["/drew/along", "/drew/along/src/branch/main/a.bin", "/drew/mir/src/branch/main/d.bin", "/drew/mir/settings", "/drew/target"]
-if __name__ == "__main__": sys.exit(w.main(STEPS, ["lfs_meta_object", "mirror", "push_mirror"], PAGES, m.f.p.before))
+RELAY = """
+import socket, sys, threading
+l = socket.create_server(("127.0.0.1", int(sys.argv[1]))); print("ready", flush=True)
+def pipe(a, b):
+    try:
+        while d := a.recv(65536): b.sendall(d)
+        b.shutdown(socket.SHUT_WR)
+    except OSError: pass
+threading.Thread(target=lambda: (sys.stdin.read(), __import__("os")._exit(0)), daemon=True).start()
+while True:
+    a, _ = l.accept(); b = socket.create_connection(("127.0.0.1", 3000))
+    for x in ((a, b), (b, a)): threading.Thread(target=pipe, args=x, daemon=True).start()
+"""
+running = []
+def relay():
+    m.f.p.before()
+    for c in load("hook-writes").CONTAINER.values():
+        pid = subprocess.run(["podman", "inspect", "-f", "{{.State.Pid}}", c], capture_output=True, text=True, check=True).stdout.strip()
+        if subprocess.run(["podman", "unshare", "readlink", f"/proc/{pid}/ns/net"], capture_output=True, text=True).stdout.strip() == os.readlink("/proc/self/ns/net"): continue
+        p = subprocess.Popen(["podman", "unshare", "nsenter", "-t", pid, "-n", sys.executable, "-I", "-c", RELAY, "3017"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True); p.stdout.readline(); running.append(p)
+if __name__ == "__main__": sys.exit(w.main(STEPS, ["lfs_meta_object", "mirror", "push_mirror"], PAGES, relay))

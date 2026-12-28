@@ -192,10 +192,10 @@
               (else (change-files! u repo r ch) (redirect (releases-link repo)))))))))
 
 ;; releases/delete keeps the tag, tags/delete takes it too
-(def (deleted! rq u repo form tag?)
+(def (deleted! rq u repo form tag? (releases? #t)) ; releases?: may this one write releases
   (let ((r (release-row repo (whole (form-value form "id")))) (to (if tag? (string-append (repo-link repo) "/tags") (releases-link repo))))
     (cond
-     ((not r) (not-found rq))
+     ((or (not r) (not (or releases? (on? (hash-ref r 'is_tag))))) (not-found rq)) ; with its tag a release would go, and its files
      ((and tag? (not (may-tag? (id-of u) repo (hash-ref r 'tag_name)))) (flash! rq "error" (tr-text "repo.release.tag_name_protected")) (go-to to))
      (tag? (let (files (files-of r)) (delete-tag! u repo r) (for-each drop-file! files)) (flash! rq "success" (tr-text "repo.release.deletion_tag_success")) (go-to to))
      (else (withdraw! u repo r) (flash! rq "success" (tr-text "repo.release.deletion_success")) (go-to to)))))
@@ -223,8 +223,9 @@
 (define-raw-form! "issues/attachments" (upload-form reads-issues? types-for-issues))
 (define-raw-form! "pulls/attachments" (upload-form reads-issues? types-for-issues))
 (define-single! "attachments/remove" (lambda (rq u repo o mode directory form) (if (reads-issues? mode repo) (upload-dropped! rq u repo form) (not-found rq))))
+;; only what belongs to nothing yet: a file of a release goes by the release's own form
 (def (upload-dropped! rq u repo form)
-  (let (a (let (uuid (form-value form "file")) (and (uuid? uuid) (row "SELECT * FROM attachment WHERE uuid = ? AND repo_id = ? AND coalesce(issue_id, 0) = 0 AND coalesce(comment_id, 0) = 0" uuid (id-of repo)))))
+  (let (a (let (uuid (form-value form "file")) (and (uuid? uuid) (row "SELECT * FROM attachment WHERE uuid = ? AND repo_id = ? AND coalesce(issue_id, 0) = 0 AND coalesce(comment_id, 0) = 0 AND coalesce(release_id, 0) = 0" uuid (id-of repo)))))
     (cond ((not a) (plain 400 "There is no such file.\n")) ((not (eqv? (hash-ref a 'uploader_id) (id-of u))) (forbidden))
           (else (run! "DELETE FROM attachment WHERE id = ?" (id-of a)) (drop-file! a) (json-answer 200 (go-map 'uuid (hash-ref a 'uuid)))))))
 
@@ -275,7 +276,7 @@
           (let (r (release-of-tag repo (rest-of (cdr rest))))
             (if (and r (not (on? (hash-ref r 'is_tag)))) (begin (for-page rq repo o mode directory (all-refs directory) home) (edit-release! rq u repo mode directory r form)) (not-found rq))))
          (else (not-found rq)))))))
-(define-form! "tags" (lambda (rq u repo o mode directory rest form) (if (and (equal? rest '("delete")) (can? mode repo 1 2)) (deleted! rq u repo form #t) (not-found rq))))
+(define-form! "tags" (lambda (rq u repo o mode directory rest form) (if (and (equal? rest '("delete")) (can? mode repo 1 2)) (deleted! rq u repo form #t (can? mode repo 4 2)) (not-found rq))))
 
 ;; /owner/name/archive/<reference>.zip; a POST asks whether it is ready, which here it always is
 (def (archive-page rq owner-name repo-name names)

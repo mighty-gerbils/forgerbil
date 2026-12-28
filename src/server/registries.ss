@@ -1,7 +1,7 @@
 ;;; registries.ss: the registries that need little: PyPI, Go modules, Helm charts, Composer, Maven (routers/api/packages/{pypi,goproxy,helm,composer,maven}).
 ;;; What an archive says about itself comes from somebody else: unpack.ss counts what comes out, and names and versions have to be ones.
 (import :std/io :std/net/http/server :std/interface :std/string/misc "../text/patterns" :std/encoding/json :std/encoding/hex :std/crypto/digest :std/text/markup/xml/node :std/text/markup/xml/reader
-        "../template/value" "settings" "helpers" "db" "model" "web" "multipart" "yaml" "packages" "registry" "unpack" (only-in "issue-write" id-of) (only-in "api-objects" time-of))
+        "../template/value" "settings" "helpers" "db" "model" "web" "multipart" "yaml" "packages" "registry" (only-in "api" mode-by) "unpack" (only-in "issue-write" id-of) (only-in "api-objects" time-of))
 (export #t)
 
 (def (from-archive thunk) (with-catch (lambda (e) (cond ((bad-archive? e) (loses! 400 (Error-message e))) ((and (Error? e) (list? (Error-irritants e)) (memq 'inflate (Error-irritants e))) (loses! 400 "the archive is broken")) ((and (Error? e) (string? (Error-message e)) (rx-find "^(?:gzip|zstd): " (Error-message e))) (loses! 400 (Error-message e))) (else (raise e)))) thunk))
@@ -181,7 +181,7 @@
         "authors" (map (lambda (a) (without-empty "name" (get-text a "name") "email" (get-text a "email") "homepage" (get-text a "homepage"))) (let (a (hash-get h "authors")) (filter hash-table? (cond ((vector? a) (vector->list a)) ((list? a) a) (else [])))))
         "bin" (one-or-more h "bin") "autoload" (any-map h "autoload") "autoload-dev" (any-map h "autoload-dev") "extra" (any-map h "extra") "require" (get-map h "require") "require-dev" (get-map h "require-dev") "suggest" (get-map h "suggest") "provide" (get-map h "provide")))))
 (def (composer-page at vendor name)
-  (let* ((full (string-append vendor "/" name)) (l (named-versions at full)) (p (package-by-id (hash-ref (car l) 'package_id))) (r (let (id (or (hash-ref p 'repo_id) 0)) (and (> id 0) (repo-by-id id)))) (seen? (and r (some-unit? (access-mode (place-user at) (user-by-id (hash-ref r 'owner_id)) r) 1))))
+  (let* ((full (string-append vendor "/" name)) (l (named-versions at full)) (p (package-by-id (hash-ref (car l) 'package_id))) (r (let (id (or (hash-ref p 'repo_id) 0)) (and (> id 0) (repo-by-id id)))) (seen? (and r (some-unit? (mode-by (place-call at) (user-by-id (hash-ref r 'owner_id)) r) 1))))
     (as-json 200
       (vector "minified" "composer/2.0"
         "packages" (vector (hash-ref p 'name)

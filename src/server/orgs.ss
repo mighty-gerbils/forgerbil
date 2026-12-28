@@ -197,6 +197,9 @@
     (when (value "SELECT id FROM package WHERE owner_id = ? LIMIT 1" id) (refuse! "This organization still has packages."))
     (keep-copy! of-user id)
     (run! "UPDATE user SET num_following = num_following - 1 WHERE id IN (SELECT user_id FROM follow WHERE follow_id = ?)" id) (delete-projects-of! id)
+    ;; its applications too, and what people granted them, or these would get new tokens for ever; and its settings, which hold keys packages are signed with
+    (for-each (lambda (t) (run! (string-append "DELETE FROM " t) id))
+              '("oauth2_authorization_code WHERE grant_id IN (SELECT id FROM oauth2_grant WHERE application_id IN (SELECT id FROM oauth2_application WHERE uid = ?))" "oauth2_grant WHERE application_id IN (SELECT id FROM oauth2_application WHERE uid = ?)" "oauth2_application WHERE uid = ?" "user_setting WHERE user_id = ?"))
     (for-each (lambda (t) (run! (string-append "DELETE FROM " t " = ?") id))
               '("team WHERE org_id" "org_user WHERE org_id" "team_user WHERE org_id" "team_unit WHERE org_id" "team_invite WHERE org_id" "secret WHERE owner_id" "action_runner WHERE owner_id" "action_runner_token WHERE owner_id" "forgejo_blocked_user WHERE user_id" "follow WHERE follow_id" "user WHERE id"))))
 (def (forget-files! org)                    ; after the rows are gone: its folder, only if there is nothing in it, and its picture, if nobody else has it
@@ -221,6 +224,9 @@
                 (rows "SELECT repo_id FROM watch WHERE user_id = ? AND (watch_selection_issues OR watch_selection_pull_requests OR watch_selection_releases) AND repo_id IN (SELECT id FROM repository WHERE owner_id = ?)" id me))
       (let (shared (rows "SELECT id, repo_id FROM collaboration WHERE user_id = ? AND repo_id IN (SELECT id FROM repository WHERE owner_id = ?)" id me))
         (for-each (lambda (r) (run! "DELETE FROM collaboration WHERE id = ?" (id-of r)) (recalculate! (hash-ref r 'repo_id) id)) shared))
+      ;; what the other one offers is refused, and with it goes the look at it that came with the offer (drop-transfer! in repo-changes.ss)
+      (let (offered (rows "SELECT c.id, c.repo_id FROM collaboration c JOIN repo_transfer t ON t.repo_id = c.repo_id AND t.recipient_id = c.user_id WHERE t.doer_id = ? AND t.recipient_id = ? AND c.mode = 1 AND c.created_unix = t.created_unix" id me))
+        (for-each (lambda (r) (run! "DELETE FROM collaboration WHERE id = ?" (id-of r)) (recalculate! (hash-ref r 'repo_id) me)) offered))
       (run! "UPDATE repository SET status = 0 WHERE id IN (SELECT repo_id FROM repo_transfer WHERE doer_id = ? AND recipient_id = ?)" id me) (run! "DELETE FROM repo_transfer WHERE doer_id = ? AND recipient_id = ?" id me)
       (run! "DELETE FROM action_user WHERE user_id = ? AND repo_id IN (SELECT id FROM repository WHERE owner_id = ?)" id me))))
 (def (unblock! by id) (run! "DELETE FROM forgejo_blocked_user WHERE user_id = ? AND block_id = ?" (id-of by) id))

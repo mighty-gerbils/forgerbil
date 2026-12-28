@@ -10,8 +10,9 @@
 ;;; Which addresses
 
 (def private (nets "10.0.0.0/8" "172.16.0.0/12" "192.168.0.0/16" "100.64.0.0/10" "fc00::/7"))
-;; neither of these nor anybody's on the internet: this machine or network itself, one cable, many at once, kept back
-(def nobodys (nets "0.0.0.0/8" "169.254.0.0/16" "224.0.0.0/4" "240.0.0.0/4" "::/128" "fe80::/10" "fec0::/10" "ff00::/8"))
+;; neither of these nor anybody's on the internet: this machine or network itself, one cable, many at once, kept back, a cloud's own servers
+;; (192.0.0.192, 168.63.129.16), networks to measure with, tunnels that hide where they lead (2001::/32)
+(def nobodys (nets "0.0.0.0/8" "192.0.0.0/24" "198.18.0.0/15" "168.63.129.16/32" "2001::/32" "169.254.0.0/16" "224.0.0.0/4" "240.0.0.0/4" "::/128" "fe80::/10" "fec0::/10" "ff00::/8"))
 ;; addresses of the new kind that lead to one of the old kind: => that one
 (def (inner b)
   (and (= (u8vector-length b) 16)

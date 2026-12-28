@@ -2,7 +2,8 @@
 """api.py [-v] [path…]: asks the reference (3017) and the port (3018) the same of their API, as a visitor, with passwords and with tokens
 of different scopes (-o: about organisations and what teams give; test/data/make-tokens.py and make-orgs.py make them; the port needs a copy of the data made after that), and compares the status,
 the headers and the JSON, field by field and in order. -v shows every difference."""
-import base64, concurrent.futures, itertools, json, os, re, sys, threading, urllib.error, urllib.parse, urllib.request
+import base64, concurrent.futures, http.client, itertools, json, os, re, sys, threading, urllib.error, urllib.parse, urllib.request
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); sys.dont_write_bytecode = True; import named   # ours says Forgerbil: read as Forgejo
 REF, OURS = "http://localhost:3017", "http://localhost:3018"
 T = json.load(open(os.path.expanduser("~/.cache/forgerbil-scratch/tokens.json")))
 basic = lambda n, p="reference-Pass1": "Basic " + base64.b64encode(f"{n}:{p}".encode()).decode()
@@ -13,6 +14,7 @@ MEANT = [(r".", r"^(nothing|repos/drew)$", r"."),                    # an addres
   (r".", r"^pulls|/pulls(\?|$)", r"merged_by"),              # Forgejo leaves out who merged in a list
   (r".", r".", r"parent\.permissions\."),                    # Forgejo gives the rights in the fork
   (r"robin|kim|public", r"^users/drew/repos", r"^(Link|X-Total-Count)|^\["),  # Forgejo counts, and leaves room for, private ones they can't see
+  (r"one-repo|one-write", r".", r"user\.(language|last_login|active)"),     # an administrator's token for some repositories isn't an administrator's: of others it tells what everybody is told
   (r"one-repo|one-write", r".", r"user_can_|permissions\."),           # Forgejo says a token for another repository could write here
   (r".", r"^repos/search\?sort=updated&order=desc", r"^\.data\[[34]\]"),   # two changed in the same second: SQLite's order
   (r".", r"^repos/drew/sample/contents/\.git/", r"."),        # Forgejo: 500
@@ -30,6 +32,10 @@ MEANT = [(r".", r"^(nothing|repos/drew)$", r"."),                    # an addres
   # who hides that they belong to an organisation is told to its members only; feeds tell what is about a part one may read, and a token too; so labels
   (r"visitor|robin|kim|token", r"^repos/(guild|hall|cellar)/\w+/(assignees|reviewers|collaborators)$", r"."), (r"robin", r"^repos/cellar/safe/(labels|milestones)", r"."),
   (r"robin|kim", r"^(users/(drew|guild)|repos/guild/closed)/(activities/feeds|heatmap)", r"."), (r"token (read-user|user-and-repo|read-repo|read-issue|one-repo)", r"/(activities/feeds|heatmap)", r"."),
+  # a token for public things acts for nobody as an administrator: not told what only those see of others, nor given more than others where its owner has no part
+  (r"token public", r"^(users/|user/follow|repos/search|user/(starred|subscriptions)|repos/)", r"\.(login_name|source_id|email|language|is_admin|last_login|active|prohibit_login)\b|permissions\.|user_can_"), (r"token public", r"^repos/robin/talk/", r"."),
+  (r"token (robin-)?public$", r"^user/(emails|settings|applications|gpg_key_token|list_blocked)", r"."),   # one's own account isn't for public things
+  (r"token (read-user|user-and-repo)", r"^user/(times|stopwatches)", r"."),   # whose issues they are needs a token that reads issues
   (r"robin|kim|token", r"/issues/\d+/(dependencies|blocks)$", r"^(\.|\[)")]      # an issue one can't read has neither title nor address
 
 def ask(base, path, who=None, method="GET", headers={}):

@@ -125,24 +125,24 @@
          (or (tar-find open (lambda (name size read) (and (string=? (rx-replace "^.*/" name "") "control") (name-text (read 1048576)))) most: 268435456) (bad-archive "control file is missing")))
        (forget-aside! (taken-path t))))))
 (def (read-control s)                       ; => name version architecture text metadata
-  (let ((key "") (about "") (new? #f) (needs "") (of (make-hash-table)) (l (filter (lambda (l) (not (string=? (string-trim l) ""))) (kept-lines s))))
+  (let ((key "") (about []) (new? #f) (needs []) (of (make-hash-table)) (l (filter (lambda (l) (not (string=? (string-trim l) ""))) (kept-lines s))))
     (for-each
      (lambda (line)
        (let (trimmed (string-trim line))
          (if (memv (string-ref line 0) '(#\space #\tab))
-           (cond ((string=? key "Description") (cond ((string=? line " .") (set! about (string-append about "\n\n")) (set! new? #t)) (new? (set! new? #f) (set! about (string-append about (rx-replace "^ " line "")))) (else (set! about (string-append about line)))))
-                 ((string=? key "Depends") (set! needs (string-append needs trimmed))))
+           (cond ((string=? key "Description") (cond ((string=? line " .") (set! about (cons "\n\n" about)) (set! new? #t)) (new? (set! new? #f) (set! about (cons (rx-replace "^ " line "") about))) (else (set! about (cons line about)))))
+                 ((string=? key "Depends") (set! needs (cons trimmed needs))))
            (let (i (string-index trimmed #\:))
              (when i
                (let (v (string-trim (substring trimmed (+ i 1) (string-length trimmed))))
-                 (set! key (substring trimmed 0 i)) (cond ((string=? key "Description") (set! about v)) ((string=? key "Depends") (set! needs (string-append needs v))) (else (hash-put! of key v)))))))))
+                 (set! key (substring trimmed 0 i)) (cond ((string=? key "Description") (set! about [v])) ((string=? key "Depends") (set! needs (cons v needs))) (else (hash-put! of key v)))))))))
      l)
     (let* ((get (lambda (k) (or (hash-get of k) ""))) (name (get "Package")) (version (get "Version")) (architecture (get "Architecture")) (who (get "Maintainer")) (named (rx-find "^\"?([^\"<>]*[^\"<>\\s])\"?\\s*<[^<>\\s]+@[^<>\\s]+>$" who)))
       (unless (rx-find "^[a-z0-9][a-z0-9+,.\\-]+$" name) (loses! 400 "package name is invalid"))
       (unless (rx-find "^(?:[1-9]?[0-9]:)?[a-zA-Z0-9.+~]+(?:-[a-zA-Z0-9.+~\\-]+)?$" version) (loses! 400 "package version is invalid"))
       (unless (rx-find "^[a-zA-Z0-9][a-zA-Z0-9\\-]*$" architecture) (loses! 400 "package architecture is invalid"))
       [name version architecture (string-trim (joined l "\n"))
-       (without-empty "maintainer" (if named (cadr named) who) "project_url" (web-link (get "Homepage")) "description" about "dependencies" (map string-trim (split-on needs #\,)))])))
+       (without-empty "maintainer" (if named (cadr named) who) "project_url" (web-link (get "Homepage")) "description" (string-concatenate (reverse about)) "dependencies" (map string-trim (split-on (string-concatenate (reverse needs)) #\,)))])))
 (def (deb-file name version architecture) (string-append name "_" version "_" architecture ".deb"))
 (def packages-files '("Packages" "Packages.gz" "Packages.xz"))
 (def (index-files v) (rows "SELECT package_file.name, package_file.composite_key, package_blob.size, package_blob.hash_md5, package_blob.hash_sha1, package_blob.hash_sha256, package_blob.hash_sha512 FROM package_file JOIN package_blob ON package_blob.id = package_file.blob_id WHERE package_file.version_id = ? ORDER BY package_file.id" (id-of v)))
@@ -178,11 +178,13 @@
       (let* ((same? (lambda (f g) (equal? (hash-ref f 'hash_sha256) (hash-ref g 'hash_sha256)))) (stays (filter (lambda (f) (let (p (place f)) (or (not (hash-key? now p)) (let (g (hash-get now p)) (and g (same? f g)))))) there)) (known (make-hash-table)))
         (for-each (lambda (f) (hash-put! known (place f) #t)) stays)
         (let (all (append stays (filter (lambda (f) (not (hash-get known (place f)))) (reverse new)))) (for-each (cut debian-release! put! drop! key all <>) (unique (map (lambda (k) (car (split-on k #\|))) keys))))))))
+;; whose index it is. A server that says no name in app.ini goes on with the one Forgejo wrote: apt refuses an index whose origin has changed
+(def (origin) (setting "APP_NAME" "Forgejo: Beyond coding. We Forge."))
 (def (debian-release! put! drop! key files distribution)
   (let (l (filter-map (lambda (f) (let (k (split-on (hash-ref f 'composite_key) #\|)) (and (= 3 (length k)) (string=? (car k) distribution) (cons f (cdr k))))) files))
     (if (null? l) (for-each (cut drop! <> distribution) '("Release" "Release.gpg" "InRelease"))
       (let* ((sums (lambda (title column) (string-append title ":\n" (string-concatenate (map (lambda (x) (string-append " " (hash-ref (car x) column) " " (number->string (hash-ref (car x) 'size)) " " (cadr x) "/binary-" (caddr x) "/" (hash-ref (car x) 'name) "\n")) l)))))
-             (us (setting "APP_NAME" "Forgejo: Beyond coding. We Forge.")) (s (string-append "Origin: " us "\nLabel: " us "\nSuite: " distribution "\nCodename: " distribution "\nComponents: " (joined (sorted (map cadr l)) " ") "\nArchitectures: " (joined (sorted (map caddr l)) " ") "\nDate: " (utc-date (current-seconds)) "\nAcquire-By-Hash: yes\n"
+             (us (origin)) (s (string-append "Origin: " us "\nLabel: " us "\nSuite: " distribution "\nCodename: " distribution "\nComponents: " (joined (sorted (map cadr l)) " ") "\nArchitectures: " (joined (sorted (map caddr l)) " ") "\nDate: " (utc-date (current-seconds)) "\nAcquire-By-Hash: yes\n"
                                                                     (sums "MD5Sum" 'hash_md5) (sums "SHA1" 'hash_sha1) (sums "SHA256" 'hash_sha256) (sums "SHA512" 'hash_sha512))))
         (for-each (lambda (name what) (put! name distribution (aside (cut say <> what)) [(cons "debian.distribution" distribution)])) '("Release" "Release.gpg" "InRelease") [s (pgp-detached key (string->utf8 s)) (pgp-clear-signed key s)])))))
 (def (utc-date t) (text-subst (http-date t) " GMT" " UTC"))
@@ -227,12 +229,12 @@
 (def (fingerprint private) (hex-encode (sha256 (signer-public (make-key "RS256" private)))))
 (def (read-apk path)                        ; the text of .PKGINFO and the sum of the part of gzip it is in
   (let* ((b (with-file path (lambda (p size) (piece p 0 (min size 33554432))))) (n (u8vector-length b)))
-    (let loop ((from 0))
-      (if (>= from n) (bad-archive "PKGINFO file is missing")
+    (let loop ((from 0) (parts 8))          ; a signature, what the package says, its files: each may unpack to much
+      (if (or (>= from n) (zero? parts)) (bad-archive "PKGINFO file is missing")
         (let-values (((part to) (gzip-part b from 67108864)))
           (unless part (bad-archive (if (= from 0) "gzip: invalid header" "PKGINFO file is missing")))
           (let (s (tar-find part (lambda (name size read) (and (string=? name ".PKGINFO") (name-text (read 4194304))))))
-            (if s (values s (string-append "Q1" (base64-encode (sha1 (subu8vector b from to))))) (loop to))))))))
+            (if s (values s (string-append "Q1" (base64-encode (sha1 (subu8vector b from to))))) (loop to (- parts 1)))))))))
 (def (read-pkginfo s sum)                   ; => name version metadata architecture (architecture => the file's metadata)
   (let-values (((_ add! all of) (collected)))
     (each-setting s (lambda (k v) (add! k v)))
@@ -306,7 +308,7 @@
       (tar-find open all?: #t most: 17179869184
         (lambda (name size read)
           (let (base (rx-replace "^.*/([^/]+/?)$" name "\\1"))
-            (cond ((string=? base ".PKGINFO") (set! info (name-text (read 4194304)))) ((string=? base ".MTREE") (set! tree? #t)) ((not (string-prefix? "." base)) (set! n (+ n 1)) (set! long (+ long (string-length name))) (when (or (> n 500000) (> long 33554432)) (bad-archive "it holds too many files")) (set! files (cons (text-subst name "\n" "") files)))) #f)))
+            (cond ((string=? base ".PKGINFO") (when info (bad-archive "it says twice what it is")) (set! info (name-text (read 4194304)))) ((string=? base ".MTREE") (set! tree? #t)) ((not (string-prefix? "." base)) (set! n (+ n 1)) (set! long (+ long (string-length name))) (when (or (> n 500000) (> long 33554432)) (bad-archive "it holds too many files")) (set! files (cons (text-subst name "\n" "") files)))) #f)))
       (unless info (loses! 400 ".PKGINFO file not found")) (unless tree? (loses! 400 ".MTREE file not found"))
       (values kind info (reverse files)))))
 (def arch-lists '(("group" "groups") ("provides" "provides") ("license" "license") ("depend" "depends") ("optdepend" "opt_depends") ("makedepend" "make_depends") ("checkdepend" "check_depends") ("conflict" "conflicts") ("replaces" "replaces") ("backup" "backup") ("xdata" "xdata")))
@@ -438,7 +440,7 @@
           (with-taken (lambda (take) (take head (u8vector-length head)) ((from-there path (rpm-from (read-rpm path))) take)) #f keep!))))))
 (def (rpm-config at group with-key?)
   (let* ((owner (place-owner at)) (parts (if (string=? group "") [] (split-on group #\/))) (base (registry-address at)))
-    (plain-text 200 (string-append "[gitea-" (joined (cons (hash-ref owner 'lower_name) parts) "-") "]\nname=" (joined (cons* (hash-ref owner 'name) (setting "APP_NAME" "Forgejo: Beyond coding. We Forge.") parts) " - ") "\nbaseurl=" (joined (cons base parts) "/") "\nenabled=1"
+    (plain-text 200 (string-append "[gitea-" (joined (cons (hash-ref owner 'lower_name) parts) "-") "]\nname=" (joined (cons* (hash-ref owner 'name) (origin) parts) " - ") "\nbaseurl=" (joined (cons base parts) "/") "\nenabled=1"
                       (if with-key? (string-append "\ngpgcheck=1\ngpgkey=" base "/repository.key") "")))))
 
 ;; XML as Go writes it
@@ -521,7 +523,7 @@
        (let ((by (grouped (files-with owner "alt" k) (told-of owner "alt" k "rpm.architecture"))) (old (filter-map (lambda (f) (let* ((c (hash-ref f 'composite_key)) (end (string-append "__" k))) (and (string-suffix? end c) (substring c 0 (- (string-length c) (string-length end)))))) there)))
          (for-each
           (lambda (a)
-            (let ((l (or (hash-get by a) [])) (to (string-append a "__" k)) (us (setting "APP_NAME" "Forgejo: Beyond coding. We Forge.")) (now (number->string (current-seconds))))
+            (let ((l (or (hash-get by a) [])) (to (string-append a "__" k)) (us (origin)) (now (number->string (current-seconds))))
               (if (null? l) (for-each (cut drop! <> to) '("pkglist.classic" "pkglist.classic.xz" "release.classic" "release"))
                 (let* ((plain (put! "pkglist.classic" to (aside (lambda (take) (for-each (cut with-details <> (lambda (f) (say take (alt-header f)))) l))) [])) (xz (put! "pkglist.classic.xz" to (packed-xz plain) []))
                        (about (put! "release.classic" to (aside (cut say <> (string-append "Archive: " us "\nComponent: classic\nVersion: " now "\nOrigin: " us "\nLabel: " us "\nArchitecture: " a "\nNotAutomatic: false\n"))) []))

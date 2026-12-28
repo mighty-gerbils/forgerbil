@@ -119,11 +119,11 @@
 (define-runners! define-owned! (lambda (c) (place-for (repo-whose c))) "repository" (lambda (c) [" AND repo_id = ?" (row-id (call-repo c))]))
 (define-values-of! define-owned! repo-whose)
 
-(def (define-orgs! method pattern handler) (define-org! method (string-append "/actions/" pattern) (lambda (c org . rest) (enabled!) (owner! c org) (apply handler c org rest))))
+(def (define-orgs! method pattern handler) (define-org! method (string-append "/actions/" pattern) (lambda (c org . rest) (enabled!) (owner! c org) (private-too! c) (apply handler c org rest))))
 (define-runners! define-orgs! (lambda (c org) (place-for (cons (row-id org) 0))) "organization" (lambda (c org) [" AND owner_id = ?" (row-id org)]))
 (define-values-of! define-orgs! (lambda (c org) (cons (row-id org) 0)))
 
-(def (define-mine! method pattern handler) (define-own! method (string-append "actions/" pattern) (lambda (c . rest) (enabled!) (unless (> (row-id (call-user c)) 0) (stop 403 "A workflow has no account of its own.")) (apply handler c rest))))
+(def (define-mine! method pattern handler) (define-own! method (string-append "actions/" pattern) (lambda (c . rest) (enabled!) (unless (> (row-id (call-user c)) 0) (stop 403 "A workflow has no account of its own.")) (private-too! c) (apply handler c rest))))
 (def (mine c) (cons (row-id (call-user c)) 0))
 (define-runners! define-mine! (lambda (c) (place-for (mine c))) "user" (lambda (c) [" AND owner_id = ?" (row-id (call-user c))]))
 (define-values-of! define-mine! mine)

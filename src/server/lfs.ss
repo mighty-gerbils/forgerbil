@@ -95,10 +95,12 @@
            (else
             (with-lock store (lambda () (young-again! "lfs" (lfs-place oid)) (unless (lfs-there? oid size) (put-away! "lfs" (lfs-place oid) aside)) (claim! repo-id oid size))) #f)))
         (forget-aside! aside))))))
-;; bytes, or a file of git's, kept there instead: => the pointer's text
+;; bytes, or a file of git's, kept there instead: => the pointer's text, or #f: it is larger than LFS_MAX_FILE_SIZE
 (def (into-lfs! repo-id directory bytes)    ; bytes: or a git object's id
-  (let* ((size (if (string? bytes) (string->number (string-trim (or (git-text directory "cat-file" "-s" bytes) "0"))) (u8vector-length bytes)))
-         (fill (lambda (take) (if (string? bytes) (run-git directory ["cat-file" "blob" bytes] #f (lambda (out) (drain out take))) (take bytes size)))) (oid (or (digest-fill size fill void) (error "a file could not be read"))))
+  (let (size (if (string? bytes) (string->number (string-trim (or (git-text directory "cat-file" "-s" bytes) "0"))) (u8vector-length bytes)))
+    (if (< 0 (largest-lfs) size) #f (put-into-lfs! repo-id directory bytes size))))
+(def (put-into-lfs! repo-id directory bytes size)
+  (let* ((fill (lambda (take) (if (string? bytes) (run-git directory ["cat-file" "blob" bytes] #f (lambda (out) (drain out take))) (take bytes size)))) (oid (or (digest-fill size fill void) (error "a file could not be read"))))
     (when (take-lfs! repo-id oid size fill #t) (error "a file could not be kept in LFS"))
     (pointer-text oid size)))
 

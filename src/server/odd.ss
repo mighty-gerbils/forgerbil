@@ -1,7 +1,7 @@
 ;;; odd.ss: text with the characters marked that can hide what it says: invisible ones, those that turn the direction, and
 ;;; those that look like another (modules/charset/escape_stream.go; data/odd-characters.tsv).
 (import (only-in "../text/patterns" text-subst) :std/string/misc "../template/value" "settings" "locale" "helpers")
-(export mark-odd mark-odd-html escape-status)
+(export marks-left mark-odd mark-odd-html escape-status)
 
 ;; where the text is shown: "file-view", "diff" or "wiki"; [ui].SKIP_ESCAPE_CONTEXTS leaves some of them alone
 (def (looked-at? where) (and (setting-on? "ui.AMBIGUOUS_UNICODE_DETECTION" #t) (not (member where (map string-trim (string-split (setting "ui.SKIP_ESCAPE_CONTEXTS" "") #\,))))))
@@ -31,28 +31,35 @@
 (def between (string->list "`~!@#$%^&*()-=+[{]}\\|;:'\",.<>/? \t\r\f"))
 (def (between-words? c) (or (memv c between) (char<=? c #\x1f)))
 
+;; A mark is a hundred times as long as what it marks, so only so many are made in one page: a box, or #f. The page still says that there is something odd
+(def marks-left (make-parameter #f))
+(def most-marks 50000)
 ;; => HTML, and which kinds were in it. Letters that look like others are marked only in a word that has plain letters too.
 (def (mark-odd s (where "file-view"))
   (if (or (all-plain? s) (not (looked-at? where))) (values (html-text s) [])
-    (let ((found []) (n (string-length s)))
+    (let ((found []) (n (string-length s)) (left (or (marks-left) (box most-marks))))
+      (def (spent?) (or (<= (unbox left) 0) (begin (set-box! left (- (unbox left) 1)) #f)))
       (def (note! k) (unless (memq k found) (set! found (cons k found))))
       (def (mark c out)
         (let (k (kind c))
           (cond
            ((memq k '(basic other)) (display (html-text (string c)) out))
-           ((eq? k 'broken) (note! 'broken) (display "<span class=\"broken-code-point\">&lt;EFBFBD&gt;</span>" out))
-           ((eq? k 'hidden) (note! 'hidden) (display (string-append "<span class=\"escaped-code-point\" data-escaped=\"[U+" (string-upcase (pad (number->string (char->integer c) 16) 4 #f #t)) "]\"><span class=\"char\">" (html-text (string c)) "</span></span>") out))
-           (else (note! 'alike) (display (string-append "<span class=\"ambiguous-code-point\" data-tooltip-content=\"" (html-text (alike-text c k)) "\"><span class=\"char\">" (html-text (string c)) "</span></span>") out)))))
+           ((eq? k 'broken) (note! 'broken) (display (if (spent?) (html-text (string c)) "<span class=\"broken-code-point\">&lt;EFBFBD&gt;</span>") out))
+           ((eq? k 'hidden) (note! 'hidden) (display (if (spent?) (html-text (string c)) (string-append "<span class=\"escaped-code-point\" data-escaped=\"[U+" (string-upcase (pad (number->string (char->integer c) 16) 4 #f #t)) "]\"><span class=\"char\">" (html-text (string c)) "</span></span>")) out))
+           (else (note! 'alike) (display (if (spent?) (html-text (string c)) (string-append "<span class=\"ambiguous-code-point\" data-tooltip-content=\"" (html-text (alike-text c k)) "\"><span class=\"char\">" (html-text (string c)) "</span></span>")) out)))))
       (let (text
             (call-with-output-string
              (lambda (out)
                (let loop ((i 0))
                  (when (< i n)
-                   (if (between-words? (string-ref s i)) (begin (mark (string-ref s i) out) (loop (+ i 1)))
+                   (cond
+                    ((<= (unbox left) 0) (display (html-text (substring s i n)) out))
+                    ((between-words? (string-ref s i)) (begin (mark (string-ref s i) out) (loop (+ i 1))))
+                    (else
                      (let* ((end (let scan ((j i)) (if (or (= j n) (between-words? (string-ref s j))) j (scan (+ j 1))))) (word (string->list (substring s i end))) (kinds (map kind word)))
                        (if (or (memq 'broken kinds) (and (or (memq 'basic kinds) (not (memq 'other kinds))) (ormap (lambda (k) (or (eq? k 'hidden) (char? k))) kinds)))
                          (for-each (cut mark <> out) word) (display (html-text (list->string word)) out))
-                       (loop end))))))))
+                       (loop end)))))))))
         (values text found)))))
 ;; the same for the words of HTML that the sanitizer wrote: every > within a tag stands for its end, every & begins one of these
 (def (all-plain? s) (let loop ((i 0)) (or (= i (string-length s)) (and (plain? (string-ref s i)) (loop (+ i 1))))))

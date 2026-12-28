@@ -278,7 +278,7 @@
   (let* ((login (str sender 'login)) (person (str sender 'full_name)) (title (++ title " by " (teams-link (str sender 'html_url) (if (string=? person "") (++ "@" login) (++ person " (@" login ")"))))))
     (vector "type" "AdaptiveCard" "$schema" "http://adaptivecards.io/schemas/adaptive-card.json" "version" "1.5" "msteams" (vector "width" "Full")
       "body" (cons* (box [(words (++ "💬 Update | [" full "](" home ")") "size" "Small" "weight" "Bolder" "isSubtle" #t "wrap" #t)]) (box [(words title "wrap" #t "style" "heading")] "style" style) body)
-      "actions" [(list->vector (append ["type" "Action.OpenUrl" "title" "View in Forgejo"] (if (string=? url "") [] ["url" url])))] "style" "default")))
+      "actions" [(list->vector (append ["type" "Action.OpenUrl" "title" "View in Forgerbil"] (if (string=? url "") [] ["url" url])))] "style" "default")))
 (def (msteams meta kind p)
   (def repo (at p 'repository)) (def home (str repo 'html_url)) (def full (str repo 'full_name)) (def action (str p 'action)) (def name (short-ref (str p 'ref)))
   (def (say title body url style) (msteams-card repo (or (at p 'sender) (hash)) title body url style))

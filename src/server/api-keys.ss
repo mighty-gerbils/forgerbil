@@ -28,5 +28,5 @@
   (lambda (c) (signed! c) (unless (eq? (call-how c) 'password) (stop 401 "auth required")) (may-change! c) (key-added c (call-user c))))
 (define-api! "DELETE" "user/keys/:" ["user"]
   (lambda (c id)
-    (may-change! c)
+    (may-change! c) (private-too! c)
     (let (k (mine c id)) (when (kept-elsewhere? k) (stop 403 "SSH Key is externally managed for this user")) (delete-key! k) (make-answer 204 (cdr api-headers) (u8vector)))))

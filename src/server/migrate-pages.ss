@@ -97,10 +97,11 @@
             (lambda ()
               (let* ((old (mirror-remote (mirror-of repo) (repo-path repo))) (name (string-trim (of "mirror_username"))) (password (of "mirror_password")) ; an empty password: the one there is, for the same name
                      (password (if (and old (string=? password "") (equal? name (or (remote-user old) ""))) (or (remote-password old) "") password)) (new (typed-remote (of "mirror_address") name password)))
-                ;; the password there is goes only to the server it was given for
-                (if (and old (string=? (of "mirror_password") "") (not (string=? password "")) (not (andmap (lambda (of) (equal? (of old) (of new))) [remote-scheme remote-host remote-port])))
-                  (begin (wrong! rq "The password was given for another host. Type it again." 'Err_MirrorAddress 'Err_Auth) (again))
-                  (let* ((endpoint (and (yes? (of "mirror_lfs")) (lfs-on?) (string-trim (of "mirror_lfs_endpoint")))) (fault (and endpoint (try-address (lambda () (check-endpoint! endpoint u) #f) list))))
+                ;; the password there is goes only to the address it was given for: who sets this may not know it, and it may open more there
+                (if (and old (string=? (of "mirror_password") "") (not (string=? password "")) (not (andmap (lambda (of) (equal? (of old) (of new))) [remote-scheme remote-host remote-port remote-path])))
+                  (begin (wrong! rq "The password was given for another address. Type it again." 'Err_MirrorAddress 'Err_Auth) (again))
+                  (let* ((kept (text (hash-ref (mirror-of repo) 'lfs_endpoint))) (endpoint (and (yes? (of "mirror_lfs")) (lfs-on?) (let (s (string-trim (of "mirror_lfs_endpoint"))) (if (string=? s (shown-endpoint kept)) kept s)))) ; the page shows it without its password
+                         (fault (and endpoint (try-address (lambda () (check-endpoint! endpoint u) #f) list))))
                     (if fault (begin (say-endpoint! rq fault) (again)) (begin (set-mirror! repo new u interval (yes? (of "enable_prune")) endpoint) (saved)))))))
             (wrong-address 'Err_MirrorAddress))))))
       ("mirror-sync"

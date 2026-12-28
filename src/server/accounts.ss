@@ -45,6 +45,7 @@
 ;; what somebody pasted => "type data comment", one line, or a refusal (CheckPublicKeyString)
 (def (key-line-of pasted)
   (let* ((s (string-trim pasted)) (wrong (lambda (why) (deny! "form.invalid_ssh_key" why))))
+    (when (> (string-length s) 20000) (wrong "this is too long for a key")) ; before its lines are looked at: there may be a million
     (when (or (text-at s "PRIVATE KEY") (string-prefix? "PuTTY-User-Key-File" s)) (deny! "form.must_use_public_key"))
     (when (text-at s "-----BEGIN") (wrong "this server takes a key as one line, as in ~/.ssh/id_ed25519.pub, not in PEM form"))
     (let*-values (((lines) (map (lambda (l) (if (string-suffix? "\r" l) (substring l 0 (- (string-length l) 1)) l)) (string-split s #\newline)))
@@ -59,8 +60,8 @@
           (when (and (setting-on? "server.MINIMUM_KEY_SIZE_CHECK" #t) (< (cdr kind) (bits-needed (car kind)))) (wrong (string-append "key length is not enough: got " (number->string (cdr kind)) ", needs " (number->string (bits-needed (car kind))))))
           (string-trim (string-append type " " data " " comment)))))))
 (def (ssh2-data lines)                      ; without the first and the last line, and what is said about the key
-  (let loop ((l lines) (goes-on? #f) (out ""))
-    (cond ((null? l) out) ((or goes-on? (string-index (car l) #\:) (string-index (car l) #\-)) (loop (cdr l) (string-suffix? "\\" (car l)) out)) (else (loop (cdr l) #f (string-append out (string-trim (car l))))))))
+  (let loop ((l lines) (goes-on? #f) (out []))
+    (cond ((null? l) (string-concatenate (reverse out))) ((or goes-on? (string-index (car l) #\:) (string-index (car l) #\-)) (loop (cdr l) (string-suffix? "\\" (car l)) out)) (else (loop (cdr l) #f (cons (string-trim (car l)) out))))))
 (def (fingerprint-of data) (string-append "SHA256:" (rx-replace "=+$" (base64-encode (sha256 (base64-decode data))) "")))
 
 (def (keys-of u) (rows "SELECT * FROM public_key WHERE owner_id = ? AND type <> 3 ORDER BY id" (id-of u)))
@@ -169,11 +170,15 @@
   (let* ((among (lambda (names) (filter (lambda (g) (not (string=? g ""))) (append-all (map (cut listed <> "") names))))) (yes (among '("service.EMAIL_DOMAIN_ALLOWLIST" "service.EMAIL_DOMAIN_WHITELIST"))) (no (among '("service.EMAIL_DOMAIN_BLOCKLIST"))) (domain (string-downcase domain))
          (in? (lambda (l) (ormap (lambda (g) (and (rx-find (glob->regexp g) domain) #t)) l))))
     (if (pair? yes) (in? yes) (not (in? no)))))
+;; the address that stands for a hidden one is its owner's: whoever else had it would have their commits too
+(def (somebody-elses? s name) (let ((s (string-downcase s)) (end (string-append "@" (string-downcase (no-reply))))) (and (string-suffix? end s) (not (string=? s (string-append (string-downcase name) end))))))
 (def (add-email! u s)
   (let (domain (address? s))
-    (unless (and domain (allowed-domain? domain)) (deny! "form.email_invalid"))
+    (unless (and domain (allowed-domain? domain) (not (somebody-elses? s (hash-ref u 'name)))) (deny! "form.email_invalid"))
     (when (value "SELECT id FROM email_address WHERE lower_email = ?" (string-downcase s)) (deny! "form.email_been_used"))
     (insert! "email_address" 'uid (id-of u) 'email s 'lower_email (string-downcase s) 'is_activated (if (mail-confirmed?) 0 1) 'is_primary 0)))
+;; does an account wait for its mail to be answered? Who isn't active though the address is confirmed was shut out by an administrator, and no link lets them in again
+(def (awaits-mail? u) (and u (not (on? (hash-ref u 'is_active))) (not (on? (hash-ref u 'prohibit_login))) (not (value "SELECT id FROM email_address WHERE uid = ? AND lower_email = ? AND is_activated = 1" (id-of u) (string-downcase (text (hash-ref u 'email)))))))
 (def (delete-email! e) (run! "DELETE FROM email_address WHERE id = ? AND is_primary = 0" (id-of e)))
 (def (make-primary! u e)
   (keep-for-reports! u)
@@ -217,7 +222,7 @@
     (cond ((or (not (good-name? name)) (> (string-length name) 40)) [(words "user.form.name_chars_not_allowed" name) 'Err_UserName]) ((member lower reserved-names) [(words "user.form.name_reserved" lower) 'Err_UserName])
           ((ormap (lambda (end) (and (string-suffix? end lower) end)) '(".keys" ".gpg" ".rss" ".atom" ".png")) => (lambda (end) [(words "user.form.name_pattern_not_allowed" (string-append "*" end)) 'Err_UserName]))
           ((and until (> until (current-seconds))) [(words "form.username_claiming_cooldown" (mail-date until)) 'Err_UserName])
-          ((not (and domain (or any-domain? (allowed-domain? domain)))) [(words "form.email_invalid") 'Err_Email])
+          ((not (and domain (or any-domain? (and (allowed-domain? domain) (not (somebody-elses? email name)))))) [(words "form.email_invalid") 'Err_Email])
           ((value "SELECT id FROM user WHERE lower_name = ?" lower) [(words "form.username_been_taken") 'Err_UserName])
           ((or (value "SELECT id FROM email_address WHERE lower_email = ?" (string-downcase email)) (value "SELECT id FROM user WHERE lower(email) = ? LIMIT 1" (string-downcase email))) [(words "form.email_been_used") 'Err_Email])
           (else #f))))

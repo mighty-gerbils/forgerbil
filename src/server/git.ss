@@ -154,9 +154,9 @@
 
 (def (object-id? s) (and (string? s) (memv (string-length s) '(40 64)) (let loop ((i 0)) (or (= i (string-length s)) (let (c (string-ref s i)) (and (or (char<=? #\0 c #\9) (char<=? #\a c #\f)) (loop (+ i 1))))))))
 
-;; a full ref or an object id => the commit's id, or #f
+;; a full ref or an object id => the commit's id, or #f. A full ref is that one only: for one that isn't there git would take a tag called refs/heads/x
 (def (commit-id directory revision)
-  (let (s (git-text directory "rev-parse" "--verify" "--quiet" "--end-of-options" (string-append revision "^{commit}")))
+  (let (s (and (or (not (string-prefix? "refs/" revision)) (not (ref-name? revision)) (git-text directory "show-ref" "--verify" "--quiet" revision)) (git-text directory "rev-parse" "--verify" "--quiet" "--end-of-options" (string-append revision "^{commit}"))))
     (let (id (and s (string-trim s))) (and (object-id? id) id))))
 
 ;; a name git takes for a branch or tag, and nothing it would read as something else

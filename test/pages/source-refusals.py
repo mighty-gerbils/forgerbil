@@ -99,6 +99,9 @@ v = [V() for _ in range(6)]; [x.trip("max") for x in v]; many(6, lambda i: v[i].
 # closed, by itself, and pictures
 begin(INI.replace("[service]\n", "[service]\nALLOW_ONLY_INTERNAL_REGISTRATION = true\n")); admin = V("drew"); source(**S.OPEN); was = people(); v = V(); v.trip("zoe"); is_("nobody new from outside", (403, None, was), (v.ask("/user/link_account_signup", {"user_name": "zoe", "email": "zoe@service.test"})[0], v.me(), people()))
 begin(INI.replace("[service]\n", "[service]\nDISABLE_REGISTRATION = true\n") + "[oauth2_client]\nENABLE_AUTO_REGISTRATION = false\n"); admin = V("drew"); source(**S.OPEN); was = people(); v = V(); v.trip("zoe"); is_("nobody new when it's closed", (403, None, was), (v.ask("/user/link_account_signup", {"user_name": "zoe", "email": "zoe@service.test"})[0], v.me(), people()))
+begin(INI + "[oauth2_client]\nENABLE_AUTO_REGISTRATION = true\nACCOUNT_LINKING = auto\nUSERNAME = nickname\n"); admin = V("drew"); source(**S.OPEN)
+v = V(); is_("an address the service doesn't vouch for opens nobody's account", ((303, "/user/link_account"), None, ""), (v.trip("claims")[:2], v.me(), linked())); v.ask("/user/link_account_signup", {"user_name": "robin", "email": "x@service.test"}); is_("nor does a name typed there", (None, ""), (v.me(), linked()))
+v = V(); v.trip("kimmy"); is_("one it does, as app.ini wants", "kim", v.me())
 begin(INI + "[oauth2_client]\nENABLE_AUTO_REGISTRATION = true\nUPDATE_AVATAR = true\nUSERNAME = nickname\n"); admin = V("drew"); source(**S.OPEN)
 v = V(); v.trip("max"); is_("by itself", "max", v.me()); was = (people(), linked())
 for who in ("odd", "rob", "kimmy", "silent"): v = V(); is_(f"{who} is asked, not taken in", ("/user/link_account", None), (v.trip(who)[1], v.me())) if who != "kimmy" or db("SELECT count(*) FROM email_address WHERE email = 'kim@example.test'") != "0" else None

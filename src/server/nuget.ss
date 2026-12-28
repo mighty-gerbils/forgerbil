@@ -17,6 +17,8 @@
   (filter-map (lambda (d) (let ((id (attribute d "id")) (version (attribute d "version"))) (and (not (string=? id "")) (not (string=? version "")) (vector "id" id "version" version)))) (inside e "dependency")))
 (def (normal-version v)
   (let* ((l (car v)) (more (if (> (length l) 3) (list-ref l 3) 0))) (string-append (joined (map number->string [(car l) (cadr l) (caddr l)]) ".") (if (> more 0) (string-append "." (number->string more)) "") (if (string=? (cadr v) "") "" (string-append "-" (cadr v))))))
+;; the feed writes the framework beside each dependency: long times many would be more than there is room for
+(def most-framework 100) (def most-dependencies 5000)
 (def (read-nuspec path)                     ; => name version symbols? metadata its-bytes
   (let* ((entries (from-archive (lambda () (zip-entries path)))) (z (or (find (lambda (z) (and (not (string-index (zipped-name z) #\/)) (string-suffix? ".nuspec" (string-downcase (zipped-name z))))) entries) (loses! 400 "Nuspec file is missing"))))
     (when (> (zipped-size z) 3145728) (loses! 400 "Nuspec file is too large"))
@@ -28,8 +30,9 @@
       (for-each
        (lambda (d)
          (when (pair? (inside d "dependency")) (hash-put! deps '|| (dependencies d)))
-         (for-each (lambda (g) (let (l (dependencies g)) (when (pair? l) (hash-put! deps (string->symbol (attribute g "targetFramework")) l)))) (inside d "group")))
+         (for-each (lambda (g) (let ((l (dependencies g)) (framework (attribute g "targetFramework"))) (when (> (string-length framework) most-framework) (loses! 400 "Nuspec file contains an invalid target framework")) (when (pair? l) (hash-put! deps (string->symbol framework) l)))) (inside d "group")))
        (inside m "dependencies"))
+      (when (> (hash-fold (lambda (_ l n) (+ n (length l))) 0 deps) most-dependencies) (loses! 400 "Nuspec file contains too many dependencies"))
       [name (normal-version v) symbols?
        (without-empty "title" (of "title") "language" (of "language") "description" (of "description") "release_notes" (of "releaseNotes")
          "readme" (let (z (and (not (string=? readme "")) (find (lambda (z) (string=? (zipped-name z) readme)) entries))) (if z (text-subst (name-text (from-archive (lambda () (zip-file path z 1048576 cut?: #t)))) "\x0;" "") ""))
@@ -164,7 +167,7 @@
         (texted "title" name "type" "text") (texted "updated" time) (tag "author" (texted "name" (of "authors"))) (tag "summary" "")
         (tag "m:properties"
           (string-append (texted "d:Version" version) (texted "d:NormalizedVersion" version) (texted "d:Authors" (of "authors")) (said "Owners" (of "owners")) (said "Copyright" (of "copyright")) (said "Language" (of "language"))
-            (texted "d:Dependencies" (joined (append-all (map (lambda (g) (map (lambda (d) (string-append (get-text d "id") ":" (get-text d "version") ":" (car g))) (cdr g))) (groups m))) "|")) (texted "d:Description" (of "description"))
+            (texted "d:Dependencies" (joined (append-all (map (lambda (g) (map (lambda (d) (string-append (get-text d "id") ":" (get-text d "version") ":" (car g))) (cdr g))) (filter (lambda (g) (<= (string-length (car g)) most-framework)) (groups m)))) "|")) (texted "d:Description" (of "description"))
             (typed "VersionDownloadCount" "Int64" count) (typed "DownloadCount" "Int64" count) (typed "PackageSize" "Int64" (number->string (or (value "SELECT sum(package_blob.size) FROM package_file JOIN package_blob ON package_blob.id = package_file.blob_id WHERE package_file.version_id = ?" (id-of v)) 0)))
             (typed "Created" "DateTime" time) (typed "LastUpdated" "DateTime" time) (typed "Published" "DateTime" time) (said "ProjectUrl" (of "project_url")) (said "LicenseUrl" (of "license_url")) (said "IconUrl" (of "icon_url")) (said "ReleaseNotes" (of "release_notes"))
             (truth "RequireLicenseAcceptance" "require_license_acceptance") (truth "DevelopmentDependency" "development_dependency") (said "Title" (of "title")) (said "MinClientVersion" (of "min_client_version")) (said "Tags" (of "tags")) (said "Id" name)))

@@ -34,13 +34,15 @@
       (let* ((key (header rq "X-NuGet-ApiKey")) (row (and key (not (header rq "Authorization")) (token-row key))) (own (hash-get callers type)) (c (or (and own (own rq)) (if row (by-token rq row) (who-asks rq)))))
         (when (and (call-user c) (barred? (call-user c))) (raise (plain-text 401 "authGroup.Verify" ask-again))) c))))
 (def (mode-for c owner)                     ; the most its token allows too
-  (let ((mode (package-mode (call-user c) owner)) (scope (call-scope c)) (only (call-only c)) (open? (public-owner? owner)))
+  (let* ((scope (call-scope c)) (only (call-only c)) (open? (public-owner? owner)) (mode (package-mode (if (eq? only 'public) (as-anybody (call-user c)) (call-user c)) owner)))
     (cond
      ((and scope (not (has-scope? scope #f "package"))) 0)
      ((and (not (eq? only 'all)) (not open?)) 0)
-     ((and (pair? only)) (min mode 1))      ; a token for some repositories: packages are none
+     ((not (symbol? only)) (min mode 1))    ; a token for some repositories, or for none that is left: packages are none
      ((and scope (not (has-scope? scope #t "package"))) (min mode 1))
      (else mode))))
+;; a token for public things only gives an administrator no more than their teams do
+(def (as-anybody u) (and u (if (on? (hash-get u 'is_admin)) (let (r (hash-copy u)) (hash-put! r 'is_admin 0) r) u)))
 (def (registry-call rq owner-name type rest)
   ;; <owner>/rpm.repo is a file of the kind rpm
   (if (and (null? rest) (member type '("rpm.repo" "alt.repo"))) (registry-call rq owner-name (substring type 0 3) '(".repo"))

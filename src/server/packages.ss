@@ -19,7 +19,7 @@
 
 (def (package-mode u owner)
   (if (and (not u) (setting-on? "service.REQUIRE_SIGNIN_VIEW" #f)) 0
-    (cond ((actions-user? u) (let (r (repo-by-id (hash-get u 'task_repo_id))) (cond ((and r (eqv? (hash-ref r 'owner_id) (id-of owner))) (if (hash-get u 'task_reads_only) 1 2)) ((eqv? (hash-ref owner 'visibility) 0) 1) (else 0)))) ; a job: its repository's owner's
+    (cond ((actions-user? u) (let (r (repo-by-id (hash-get u 'task_repo_id))) (cond ((and r (eqv? (hash-ref r 'owner_id) (id-of owner))) (if (hash-get u 'task_reads_only) (if (eqv? (hash-ref owner 'visibility) 2) 0 1) 2)) ((eqv? (hash-ref owner 'visibility) 0) 1) (else 0)))) ; a job: its repository's owner's
       ((and u (on? (hash-ref u 'is_admin))) 4) ((eqv? (hash-ref owner 'type) 1) (max (org-unit-mode u owner 9) (general-mode u owner) (if (sees-owner? u owner) 1 0))) ((and u (eqv? (id-of u) (id-of owner))) 4) ((sees-owner? u owner) 1) (else 0))))
 
 ;; what somebody's teams may do as a whole counts too, as in Forgejo: older ones say it that way

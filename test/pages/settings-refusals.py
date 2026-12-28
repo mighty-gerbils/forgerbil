@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """settings-refusals.py: what the pages of one's own account and the API's user/keys must not do, and what must end when a key, a token or a
 password goes. Alone, on a fresh port of the image (3018, SSH at 3028) with the tokens of test/data/make-tokens.py: it changes the copy."""
-import base64, importlib.util, json, os, re, subprocess, sys, urllib.error, urllib.parse, urllib.request
+import base64, importlib.util, json, os, re, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 sys.dont_write_bytecode = True
 s = importlib.util.spec_from_file_location("sw", os.path.join(os.path.dirname(os.path.abspath(__file__)), "settings-writes.py")); q = importlib.util.module_from_spec(s); s.loader.exec_module(q)
 m, w = q.m, q.w; B = w.OURS; D, R, K, N, U = q.D, q.R, q.K, None, q.U; TOKENS = json.load(open(f"{w.SCRATCH}/tokens.json")); bad = count = 0
@@ -58,6 +58,7 @@ KEYS = {"a private key": q.read("ed"), "PuTTY's private one": "PuTTY-User-Key-Fi
         "a huge one": "ssh-rsa " + "A" * 90000, "lengths that lie": "ssh-ed25519 " + base64.b64encode(b"\xff\xff\xff\xffssh-ed25519").decode(), "nothing": "   "}
 for n, k in KEYS.items():
     x = said(D, U + "/keys", {"title": "k", "content": k, "type": "ssh"}); is_("not a key we take: " + n, True, "has been added" not in x and len(x) > 25); r = api("POST", "/user/keys", {"title": "k", "key": k}, basic=(D, P)); is_("nor the API: " + n, 422, r[0])
+t = time.time(); r = api("POST", "/user/keys", {"title": "k", "key": "---- BEGIN SSH2 PUBLIC KEY ----\n" + "AAAA\n" * 600000 + "---- END SSH2 PUBLIC KEY ----"}, basic=(D, P)); is_("a key of 600,000 lines, at once", (True, True), (r[0] in (413, 422), time.time() - t < 5))
 for n, f in {"robin's name": {**profile, "name": R}, "javascript:": {**profile, "website": "javascript:alert(1)"}, "a quote": {**profile, "website": 'http://x/"onclick="y'}, "data:": {**profile, "website": "data:text/html,x"}, "an unknown visibility": {**profile, "visibility": "3"}, "a negative one": {**profile, "visibility": "-1"}, "none": {"name": D, "full_name": "x"}, "too long": {**profile, "full_name": "x" * 101}}.items():
     is_("the profile stays: " + n, False, "has been updated" in said(D, U, f))
 for a in ("x", "a b@example.test", "<b>@example.test", "a@example.test\r\nBcc: b@example.test", "a@", "@b", "a@b..c", "-f@example.test", '"a"@example.test', "ROBIN@example.test", "ü@example.test"): is_("not an address: " + a, False, "has been added" in said(D, U + "/account/email", {"email": a}))

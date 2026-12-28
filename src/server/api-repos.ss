@@ -9,6 +9,7 @@
 (def (size! field s most) (when (> (string-length s) most) (stop 422 (string-append "[" field "]: MaxSize"))))
 (def (name! s) (when (string=? s "") (stop 422 "[Name]: Required")) (unless (repo-name? s) (stop 422 "[Name]: AlphaDashDot")) (size! "Name" s 100))
 (def (may-be! c private?) (when (and (not private?) (always-private?)) (may-be! c #t)) (when (and private? (not (eq? (call-only c) 'all))) (stop 403 "token scope is limited to public repos")))
+(def (may-be-of! c owner private?) (may-be! c (or private? (not (eqv? 0 (or (hash-ref owner 'visibility) 0)))))) ; whoever isn't seen by all has no public ones
 ;; thunk makes one => its answer, for who made it: everything may be done there
 (def (made c status thunk)
   (try-making (lambda () (let (r (thunk)) (json status (repo-json c r 4 (repo-units r)))))
@@ -22,7 +23,7 @@
   (let* ((of (lambda (k) (given k ""))) (branch (of "default_branch")) (labels (of "issue_labels")) (readmes (option-names "readme")) (names '(("init" . "auto_init") ("labels" . "issue_labels") ("branch" . "default_branch") ("format" . "object_format_name") ("trust" . "trust_model"))))
     (name! (of "name")) (size! "Description" (of "description") 2048) (unless (or (string=? branch "") (ref-name? branch)) (stop 422 "[DefaultBranch]: GitRefName")) (size! "DefaultBranch" branch 100) (size! "ObjectFormatName" (of "object_format_name") 6)
     (when (and (given "auto_init" #f) (not (member (of "readme") (cons "" readmes)))) (stop 400 (string-append "readme template does not exist, available templates: [" (joined readmes " ") "]")))
-    (may-be! c (given "private" #f))
+    (may-be-of! c owner (given "private" #f))
     (made c 201 (lambda () (make-repo! (call-user c) owner (of "name") (lambda (k) (let (p (assoc k names)) (given (if p (cdr p) k) #f))))))))
 (define-api! "POST" "user/repos" ["user" "repository"] (lambda (c) (signed! c) (whole-token! c) (make-asked! c (call-user c) (body c repo-fields))))
 (def (maker-in! c org) (unless (or (site-admin? c) (makes-repos-in? (call-user c) org)) (stop 403 "Given user is not allowed to create repository in organization.")))
@@ -44,7 +45,7 @@
       (when org-name
         (unless (and org (organization? org) (or (site-admin? c) (sees-owner? (call-user c) org))) (stop 422 (string-append "org does not exist [id: 0, name: " org-name "]")))
         (maker-in! c org))
-      (name! name) (may-be! c (or (on? (hash-ref repo 'is_private)) (eqv? (hash-ref (call-owner c) 'visibility) 2)))
+      (name! name) (may-be! c (or (on? (hash-ref repo 'is_private)) (eqv? (hash-ref (call-owner c) 'visibility) 2))) (may-be-of! c (or org (call-user c)) #f)
       (let* ((owner (or org (call-user c))) (had (fork-of owner repo)) (full (lambda (r) (string-append (hash-ref r 'owner_name) "/" (hash-ref r 'name)))))
         (when had (stop 409 (string-append "repository is already forked by user [uname: " (hash-ref owner 'name) ", repo path: " (full repo) ", fork path: " (full had) "]")))
         (made c 202 (lambda () (make-fork! (call-user c) owner repo name (text (hash-ref repo 'description)) "")))))))
@@ -61,5 +62,5 @@
         (unless (and owner (or mine? (site-admin? c) (sees-owner? me owner))) (raise (json 404 (vector "error" (string-append "request owner `" owner-name "` does not exist")))))
         (unless (or mine? (site-admin? c)) (unless (organization? owner) (stop 403 "Only admin can generate repository for other user.")) (maker-in! c owner))
         (when (and (call-scope c) (not (has-scope? (call-scope c) #t scope))) (stop 403 (string-append "token requires scope write:" scope " to create a repository owned by a user")))
-        (may-be! c (given "private" #f))
+        (may-be-of! c owner (given "private" #f))
         (made c 201 (lambda () (make-from-template! me owner name repo (lambda (k) (let (p (assoc k taken)) (cond (p (given (cdr p) #f)) ((string=? k "branch") branch) (else (given k #f))))))))))))

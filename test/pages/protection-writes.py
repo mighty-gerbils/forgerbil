@@ -21,7 +21,7 @@ def push(name, *does, who="drew", repo="drew/talk", settle=0):   # pull-writes.p
             elif d[0] == "write": os.makedirs(os.path.dirname(f"{folder}/{d[1]}"), exist_ok=True); open(f"{folder}/{d[1]}", "w").write(d[2]); p.git(base, "add", "."); p.git(base, "commit", "-q", "-m", d[3], who=who)
             elif d[0] == "push":
                 r = p.git(base, "push", "-q", p.remote(base, who, repo), *d[1:], check=False)
-                out += f"push {r.returncode} " + " ".join(l[8:].strip() for l in r.stderr.splitlines() if re.match("remote: Forgejo:", l)) + "\n"
+                out += f"push {r.returncode} " + " ".join(l[8:].strip() for l in r.stderr.replace("Forgerbil:", "Forgejo:").splitlines() if re.match("remote: Forgejo:", l)) + "\n"
             else: p.git(base, *d)
         settle and pause()(base); return (0, None, None, out)
     step.__doc__ = "git: " + name; return step

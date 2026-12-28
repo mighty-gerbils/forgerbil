@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """factor-writes.py [-v]: writes.py for second factors: one-time codes, scratch codes and security keys, enrolling, signing in with them, a password
 reset by mail, the API, every mail. Half way the two databases change what they know of second factors, so each server signs people in with what the
-other wrote. After tools/ref-copy.sh and a fresh port, both with FORGERBIL_INI=test/mail/confirm.ini. A minute: a code counts once."""
+other wrote. After tools/ref-copy.sh and a fresh port, both with FORGERBIL_INI=test/mail/confirm.ini. Some minutes: a code counts once, here by the API too."""
 import base64, importlib.util, json, os, re, subprocess, sys, tempfile, threading, urllib.error, urllib.parse, urllib.request
 sys.dont_write_bytecode = True
 def load(name): s = importlib.util.spec_from_file_location(name.replace("-", "_"), os.path.join(os.path.dirname(os.path.abspath(__file__)), name + ".py")); m = importlib.util.module_from_spec(s); s.loader.exec_module(m); return m
@@ -32,7 +32,7 @@ def enroll_page(base, who, again=False):     # the secret in it, and the same in
     s = m.tell(r, t.encode()); return (*s[:3], s[3] + f"\n{int.from_bytes(b[16:20])}x{int.from_bytes(b[20:24])} {said}")
 @step
 def enroll(base, who, code=None, again=False):
-    r = ask(base, who, T + ("/reenroll" if again else "/enroll"), {"passcode": auth.code(phones[base, who].secret, int(auth.time.time()) // 30) if code is None else code}); keep_scratch(base, who, r); return answer(r)
+    r = ask(base, who, T + ("/reenroll" if again else "/enroll"), {"passcode": phones[base, who].first() if code is None else code}); keep_scratch(base, who, r); return answer(r)
 @step
 def new_scratch(base, who): r = ask(base, who, T + "/regenerate_scratch", b"--x--\r\n", "multipart/form-data; boundary=x"); keep_scratch(base, who, r); return answer(r)
 def give(path, field, value): return step(lambda base, who, of=None, more=(), **k: answer(ask(base, who, path, {field: value(base, of or who), **dict(more)})))
@@ -98,10 +98,10 @@ STEPS = [
   # signing in with them
   login("a", D), page("a", "/user/two_factor"), page("a", "/user/two_factor/scratch"), page("a", S), page("a", "/drew/secret"), page("a", "/user/login"), no_code("a"), empty_code("a"), page("a", "/user/settings"), code("a", D), page("a", S), page("a", "/user/two_factor"),
   login("b", D), old_code("b", D), no_scratch("b"), use_scratch("b", D), page("b", S), login("c", D), use_scratch("c", D), code("c", D), m.sent("d", "/user/login?redirect_to=x", {"user_name": "drew", "password": "wrong"}),
-  api(D), api(D, now), api(D, now, "X-Gitea-OTP"), api(D, wrong), api(D, now, path="/drew/secret.git/info/refs?service=git-upload-pack"), api(D, path="/drew/secret.git/info/refs?service=git-upload-pack"),
+  api(D), api(D, fresh), api(D, fresh, "X-Gitea-OTP"), api(D, wrong), api(D, now, path="/drew/secret.git/info/refs?service=git-upload-pack"), api(D, path="/drew/secret.git/info/refs?service=git-upload-pack"),
   # security keys
   key(D, "One <b>"), key(D, "one <B>"), key(D, "Two", "ed25519", counts=False), key(D, "Three", "rsa", flags=0x0d), key(R, "Robins <i>", flags=0x1d), key(K, ""), page(D, S), page(R, S),
-  bye("e"), login("e", R), page("e", "/user/webauthn"), page("e", S), with_key("e", "Robins <i>"), page("e", "/user/webauthn"), page("e", S), api(R, now), api(R), api(R, now, path="/drew/secret.git/info/refs?service=git-upload-pack"), login("f", R), code("f", R), bye("f"),
+  bye("e"), login("e", R), page("e", "/user/webauthn"), page("e", S), with_key("e", "Robins <i>"), page("e", "/user/webauthn"), page("e", S), api(R, fresh), api(R), api(R, now, path="/drew/secret.git/info/refs?service=git-upload-pack"), login("f", R), code("f", R), bye("f"),
   change,
   # each with the other's rows
   login("f", D), with_key("f", "Two"), page("f", S), bye("f"), login("f", D), with_key("f", "Three"), bye("f"), login("f", D), with_key("f", "One <b>"), bye("f"), login("f", R), with_key("f", "Robins <i>"), bye("f"), login("f", K), code("f", K), bye("f"), login("f", R), use_scratch("f", R), new_scratch("f"), page("f", S), bye("f"),
@@ -123,6 +123,7 @@ def kept(folder, table):
     if table not in BLOBS: return was(folder, table)
     l = []
     for r in factor_rows({v: k for k, v in w.FOLDER.items()}[folder], table):
+        r["last_used_passcode"] = ""         # the port keeps those that enrolled or came by the API too
         for k in ("secret", "scratch_salt", "scratch_hash", "credential_id", "public_key", "last_used_passcode"):
             if r.get(k): r[k] = f"{len(r[k])} characters" if k != "scratch_salt" else "some"
         if re.fullmatch("[0-9a-f]{10,}", r.get("name", "")): r["name"] = r["lower_name"] = "a time"

@@ -1,7 +1,7 @@
 ;;; pulls.ss: a pull request's conversation, commits and files (routers/web/repo/pull.go, services/pull).
 (import :std/string/misc "../text/patterns" :std/encoding/json :std/io :std/net/http/server
         "../template/value" "settings" "locale" "helpers" "db" "model" (only-in "signatures" verification-of-row) (only-in "own-key" own-key own-id) "will-sign" "protection" "web" "page" "markup" "repo" "diff" "commits" "issues" "issue-view"
-        (only-in "git" ref-name? branch-commit run-git git-text commit-id read-commit commit-message commit-author-name commit-author-email load-commits! remembered drain object-id? entry-at blob text-of entry-type entry-size))
+        (only-in "git" ref-name? branch-commit run-git whole-git git-text commit-id read-commit commit-message commit-author-name commit-author-email load-commits! remembered drain object-id? entry-at blob text-of entry-type entry-size))
 (export #t)
 
 (def (review-icon n) (case n ((1) "check") ((3) "diff") ((4) "dot-fill") (else "comment")))
@@ -29,6 +29,25 @@
 (def (head-ref pr) (string-append "refs/pull/" (number->string (hash-ref pr 'index)) "/head"))
 ;; what git allows in a name, so that none is read as more than a name (main^, main:file, main@{1})
 (def (merge-base directory a b) (remembered [directory 'base a b] (lambda () (let (s (git-text directory "merge-base" "--" a b)) (and s (let (l (string-split s #\newline)) (and (pair? l) (object-id? (car l)) (car l))))))))
+;; Does a pull request into `base` bring something else now than it did: are its commits `new` another change than `old`, which somebody has seen.
+;; Each is held against the place where it left the base itself, never one against the other: a push that takes back what others did there would show
+;; as nothing. The same, too, is what only brings `old` up to date, by a merge or a rebase without conflicts. What git can't say has changed.
+(def (brings-other? directory base old new)
+  (with-catch (lambda (_) #t)
+    (lambda ()
+      (def end (+ (time->seconds (current-time)) (if (in-one?) 5 120)))
+      (def (ask ok? . args) (let-values (((code out errors) (whole-git directory args seconds: (max 0.1 (- end (time->seconds (current-time))))))) (if (ok? code errors) (text-of out) (error "git can't say" args errors))))
+      (def (said . args) (apply ask (lambda (code _) (eqv? code 0)) args))
+      (def (starts a b) (list-sort string<? (filter object-id? (string-split (ask (lambda (code errors) (or (eqv? code 0) (and (eqv? code 1) (string=? errors "")))) "merge-base" "--all" a b) #\newline)))) ; none: 1
+      (def (tree id) (string-trim (said "rev-parse" "--verify" (string-append id "^{tree}"))))
+      (def (changes from to) (said "diff-tree" "-r" "-z" from to))
+      (let ((before (starts base old)) (after (starts base new)))
+        (cond
+         ((equal? before after) (not (string=? (tree old) (tree new))))
+         ((or (null? before) (not (= (length after) 1))) #t) ; of several places one doesn't show all
+         ((and (= (length before) 1) (string=? (changes (car before) old) (changes (car after) new))) #f)
+         ((not (equal? (starts (car after) old) before)) #t) ; the base hasn't gone on from there
+         (else (not (string=? (string-trim (said "merge-tree" "--write-tree" "--no-messages" (car after) old)) (tree new))))))))) ; a conflict is an error: 1
 (def (commits-between directory from to)
   (or (remembered [directory 'between from to] (lambda () (let (s (git-text directory "log" "--format=%H" (string-append from ".." to) "--")) (and s (filter object-id? (string-split s #\newline)))))) []))
 (def (files-between directory from to)

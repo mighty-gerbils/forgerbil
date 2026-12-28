@@ -28,7 +28,7 @@
 
 ;;; Users
 
-(define-api! "GET" "user" ["user"] (lambda (c) (signed! c) (ok (user-for c (call-user c)))))
+(define-api! "GET" "user" ["user"] (lambda (c) (signed! c) (ok (user-for c (or (user-by-id (row-id (call-user c))) (call-user c))))))
 (def user-orders '(("oldest" . "created_unix, id") ("newest" . "created_unix DESC, id DESC") ("reversealphabetically" . "name DESC") ("recentupdate" . "updated_unix DESC, id DESC") ("leastupdate" . "updated_unix, id")))
 (def (seen-users c)
   (let ((me (call-user c)) (public "user.visibility = 0"))
@@ -78,6 +78,7 @@
 (def (search-repos c wrong as)              ; for the pages too (/repo/search), which say what is wrong otherwise and show less
   (let* ((q (string-trim (asked c "q"))) (mode (asked c "mode")) (uid (asked-number c "uid")) (first (asked-number c "priority_owner_id")) (sort (asked c "sort")) (order (asked c "order")) (down? (string=? order "desc")) (topic? (asked? c "topic" #f))
          (words (filter (lambda (w) (not (string=? w ""))) (string-split (string-downcase q) #\,))) (slash (string-split (string-downcase q) #\/)) (star (asked-number c "starredBy")) (team (asked-number c "team_id"))
+         (hidden? (lambda (id) (and (> id 0) (let (u (user-by-id id)) (and u (not (sees-user? c u))))))) ; what they star or work on isn't told, as at their own address
          (by-topic (lambda (w) (if topic? ["repository.id IN (SELECT rt.repo_id FROM repo_topic rt JOIN topic t ON t.id = rt.topic_id WHERE t.name = ?)" w] ["repository.id IN (SELECT rt.repo_id FROM repo_topic rt JOIN topic t ON t.id = rt.topic_id WHERE t.name LIKE ? ESCAPE '\\')" (like w)])))
          (by-name (lambda (w) ["repository.lower_name LIKE ? ESCAPE '\\'" (like w)])) (by-text (lambda (w) ["lower(repository.description) LIKE ? ESCAPE '\\'" (like w)])) (either (lambda (l) (cons (joined (map (lambda (x) (string-append "(" (car x) ")")) l) " OR ") (append-all (map cdr l)))))
          (by (if (string=? sort "") "repository.name" (or (way sort down?) (wrong (string-append "Invalid sort mode: \"" sort "\""))))))
@@ -87,6 +88,7 @@
       [(and (call-user c) (not (asked? c "private" #t)) ["repository.is_private = 0 AND repository.owner_id NOT IN (SELECT id FROM user WHERE visibility IN (1, 2))"])
        (and (> uid 0) (let (whole (theirs uid)) (cond ((string=? mode "collaborative") ["repository.owner_id <> ? AND repository.id IN (SELECT repo_id FROM access WHERE user_id = ? AND mode > 0)" uid uid]) ((asked? c "exclusive" #f) ["repository.owner_id = ?" uid]) (else whole))))
        (and (> uid 0) (or (not (call-user c)) (not (asked? c "private" #t)) (not (eq? (call-only c) 'all))) (shown-to-all uid))
+       (and (or (hidden? uid) (hidden? star)) ["1 = 0"])
        (and (> star 0) ["repository.id IN (SELECT repo_id FROM star WHERE uid = ?)" star]) (and (> team 0) ["repository.id IN (SELECT repo_id FROM team_repo WHERE team_id = ?)" team])
        (and (pair? words) (either (append (map by-topic words) (if topic? [] (append (map by-name words) (if (= (length slash) 2) [["lower(repository.owner_name) LIKE ? ESCAPE '\\' AND repository.lower_name LIKE ? ESCAPE '\\'" (like (car slash)) (like (cadr slash))]] [])
                                                                                      (if (asked? c "includeDesc" #f) (map by-text words) []))))))

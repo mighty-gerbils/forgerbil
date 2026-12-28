@@ -1,13 +1,28 @@
 # Forgerbil
 
+<img src="assets/img/logo.svg" width="160" align="right" alt="A gerbil with Forgejo's branch for a hat">
+
 [Forgejo](https://forgejo.org) in [Gerbil Scheme](https://git.cons.io/mighty-gerbils/gerbil): a port of Forgejo 17.0.4's server, for one container on Alpine, with SQLite or PostgreSQL.
 
-- **The same pages.** Forgejo's own templates, styles and scripts, unchanged but for the footer, which says that this is Forgerbil. Gerbil runs Go's templates, with html/template's escaping by context.
+- **Security first.** A hole goes before a feature. Every flaw published for Forgejo, Gitea and Forkejo is held against our own code: see [Security](#security).
+- **The same pages.** Forgejo's own templates, styles and scripts, unchanged but for the logo and the name: it says Forgerbil, in every language. What other programs rely on (`X-Forgejo-*` headers, `FORGEJO__…` settings, `.forgejo/` folders, the tables) keeps its name. A server's own name, `APP_NAME` in `app.ini`, counts as before. Gerbil runs Go's templates, with html/template's escaping by context.
 - **The same data.** Forgejo 17's own tables, repository folders and `app.ini`. Stop one server, start the other on the same volume.
 - **Made to be swapped in.** Its first job is to replace the Forgejo at [git.cons.io](https://git.cons.io): see [Replacing a Forgejo](#replacing-a-forgejo).
 - **Checked against the original.** The tests do the same things to Forgejo and to Forgerbil and compare pages, API answers and database rows.
 
 > **New.** Nearly all that Forgejo does is there and is compared with Forgejo itself, answer by answer and row by row, on SQLite and PostgreSQL. But no forge that people depend on has run on it yet: try it on a copy of yours first. Swapping it in is easy, and so is going back.
+
+## Security
+
+**A forge holds your work and the keys to publish it, so a hole goes before a feature here.**
+
+- **Others' holes are looked for in our own code.** Forgerbil does what Forgejo does, so it could make the same mistakes. All flaws published for Gitea, Forkejo and Forgejo were held against our code, 302 by December 27, 2026, and what we lacked is repaired. New ones are looked at before each release.
+- **What must not work is tried.** More than 6,000 tries before each release do what an attacker would. Holes we close are added to them.
+- **Where Forgejo's way and the safe way differ, we take the safe one**, and [write down the difference](AGENTS.md#not-there-yet-and-what-differs).
+- **Strangers' data is limited** in size, number and time, and requests to other servers go only where they may.
+- **No promises we can't keep.** Nobody from outside has examined this code yet.
+
+[docs/security.md](docs/security.md) says how it is done, what we don't promise, and what your part is.
 
 ## What works
 

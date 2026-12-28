@@ -92,13 +92,13 @@
   (when (value "SELECT id FROM oauth2_grant WHERE id = ? AND user_id = ?" id user) (run! "DELETE FROM oauth2_authorization_code WHERE grant_id = ?" id) (run! "DELETE FROM oauth2_grant WHERE id = ?" id)))
 (def (granted? g scope) (and (member scope (string-split (text (hash-ref g 'scope)) #\space)) #t))
 
-;;; Codes
+;;; Codes. One without an end is of a Forgejo that was here before, which never gave them any: it counts no more
 
 (def (new-code! g uri challenge method)
   (let (code (random-word "gta_"))
-    (run! "DELETE FROM oauth2_authorization_code WHERE valid_until > 0 AND valid_until < ?" (current-seconds))
+    (run! "DELETE FROM oauth2_authorization_code WHERE valid_until <= ?" (current-seconds))
     (run! "INSERT INTO oauth2_authorization_code (grant_id, code, code_challenge, code_challenge_method, redirect_uri, valid_until) VALUES (?, ?, ?, ?, ?, ?)" (hash-ref g 'id) code challenge method uri (+ (current-seconds) 600)) code))
-(def (code-by s) (and (not (string=? s "")) (let (c (row "SELECT * FROM oauth2_authorization_code WHERE code = ?" s)) (and c (let (end (or (hash-ref c 'valid_until) 0)) (or (zero? end) (>= end (current-seconds)))) c))))
+(def (code-by s) (and (not (string=? s "")) (let (c (row "SELECT * FROM oauth2_authorization_code WHERE code = ?" s)) (and c (> (or (hash-ref c 'valid_until) 0) (current-seconds)) c))))
 (def (use-code! c) (and (value "SELECT id FROM oauth2_authorization_code WHERE id = ?" (hash-ref c 'id)) (begin (run! "DELETE FROM oauth2_authorization_code WHERE id = ?" (hash-ref c 'id)) #t))) ; in a transaction
 ;; who asked for the code is who brings it (RFC 7636)
 (def (proven? c verifier)
@@ -126,13 +126,14 @@
              (if (scope? "groups") (some "groups" (groups-of u (text (hash-ref g 'scope)))) [])))))
 (def (picture u) (outside-link (avatar-link u 0)))
 ;; organisations, and "organisation:team"
+;; for public things only: those everybody sees, where it is no secret that they belong to them
 (def (groups-of u scope)
-  (let* ((l (string-split (text-subst scope "," " ") #\space)) (public? (and (setting-on? "oauth2.ENABLE_ADDITIONAL_GRANT_SCOPES" #f) (not (ormap (cut member <> l) '("all" "read:organization" "read:admin"))))))
+  (let* ((l (string-split (text-subst scope "," " ") #\space)) (open? (and (member "public-only" l) #t)) (public? (or open? (and (setting-on? "oauth2.ENABLE_ADDITIONAL_GRANT_SCOPES" #f) (not (ormap (cut member <> l) '("all" "read:organization" "read:admin")))))))
     (append-map* (lambda (o)
                    (cons (hash-ref o 'name)
                          (map (lambda (t) (string-append (hash-ref o 'name) ":" (hash-ref t 'lower_name)))
                               (rows "SELECT lower_name FROM team WHERE org_id = ? AND id IN (SELECT team_id FROM team_user WHERE uid = ?) ORDER BY CASE WHEN lower_name = 'owners' THEN '' ELSE name END, id" (hash-ref o 'id) (hash-ref u 'id)))))
-                 (rows (string-append "SELECT * FROM user WHERE type = 1 AND id IN (SELECT org_id FROM org_user WHERE uid = ?" (if public? " AND is_public = 1" "") ") ORDER BY lower_name") (hash-ref u 'id)))))
+                 (rows (string-append "SELECT * FROM user WHERE type = 1" (if open? " AND visibility = 0" "") " AND id IN (SELECT org_id FROM org_user WHERE uid = ?" (if public? " AND is_public = 1" "") ") ORDER BY lower_name") (hash-ref u 'id)))))
 (def (append-map* f l) (append-all (map f l)))
 
 ;; a token somebody sends => (grant . its claims), or #f. kind: 0 to use the API, 1 to get new ones

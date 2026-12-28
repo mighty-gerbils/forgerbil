@@ -79,6 +79,7 @@ with Beside() as b:
     is_("9,000 commits", 0, push("many:refs/heads/many", "many:refs/tags/after-many")); later("the pull request follows", last, lambda: head(n), 120); later("the feed says how many", "1", lambda: db(f"SELECT count(*) FROM action WHERE repo_id = {repo} AND user_id = 1 AND op_type = 5 AND content LIKE '%\"Len\":9000%'"), 60); later("the tag is known", "9002", lambda: db(f"SELECT num_commits FROM release WHERE repo_id = {repo} AND tag_name = 'after-many'"), 60)
     is_("its page", 200, page("drew", f"{R}/pulls/{n}")[0]); is_("squashed", 200, api("all", "POST", f"{A}pulls/{n}/merge", {"do": "squash"}))
 b.fine("9,000 commits")
+is_("the page of its commits, before half a minute is over", 200, page("drew", f"{R}/pulls/{n}/commits")[0])
 
 # who pushes hangs up as soon as all is sent: the branch moves, and what follows happens
 run("fetch", "-q", "origin"); run("checkout", "-q", "-B", "gone", "origin/main"); open(C + "/g.txt", "w").write("1\n"); run("add", "-A"); run("commit", "-q", "-m", "one"); before = run("rev-parse", "HEAD"); push("HEAD:refs/heads/gone"); n = pull("gone")

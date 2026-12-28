@@ -1,5 +1,5 @@
 ;;; api-mirrors.ss: the API's addresses for mirrors and for bringing repositories here (routers/api/v1/repo/mirror.go, migrate.go)
-(import (only-in "lfs" lfs-on?) (only-in "lfs-away" check-endpoint!) (only-in "locale" tr-text) (only-in "api-pulls" code) (only-in "api-write" nothing) (only-in "api-read" ok) :std/string/misc "../template/value" "settings" "helpers" "db" "model" "web" "orgs" "api" "api-objects" "repositories" (only-in "issue-write" id-of) (only-in "repo-changes" set-units!) (only-in "api-repos" name! size! made) (only-in "api-orgs" whole-token!) (only-in "api-repo-settings" define-admin! owner-only! mirror-times units-sent) "mirror-rows" "mirrors" (only-in "forges" kind-by-name))
+(import (only-in "lfs" lfs-on?) (only-in "lfs-away" check-endpoint!) (only-in "locale" tr-text) (only-in "api-pulls" code) (only-in "api-write" nothing) (only-in "api-read" ok) :std/string/misc "../template/value" "settings" "helpers" "db" "model" "web" "orgs" "api" "api-objects" "repositories" (only-in "issue-write" id-of) (only-in "repo-changes" set-units!) (only-in "api-repos" name! size! made may-be-of!) (only-in "api-orgs" whole-token!) (only-in "api-repo-settings" define-admin! owner-only! mirror-times units-sent) "mirror-rows" "mirrors" (only-in "forges" kind-by-name))
 (export set-mirror-times!)
 
 (def (on!) (unless (mirrors-on?) (stop 400 "Mirror feature is disabled")))
@@ -62,6 +62,7 @@
       (when (string=? (of "clone_addr") "") (stop 422 "[CloneAddr]: Required")) (unless (member service kinds) (stop 422 "[Service]: In"))
       (unless (site-admin? c)
         (cond ((organization? owner) (unless (org-owner? (id-of me) (id-of owner)) (stop 403 "Given user is not owner of organization."))) ((not (eqv? (id-of me) (id-of owner))) (stop 403 "Given user is not an organization."))))
+      (may-be-of! c owner (given "private" #f))
       (when (setting-on? "repository.DISABLE_MIGRATIONS" #f) (stop 403 "the site administrator has disabled migrations"))
       (when (and mirror? (new-pulls-off?)) (stop 403 "the site administrator has disabled the creation of new pull mirrors"))
       (when (and (given "lfs" #f) (lfs-on?)) (try-address (lambda () (check-endpoint! (of "lfs_endpoint") me)) (lambda (kind host) (stop 422 (tr-text "repo.migrate.invalid_lfs_endpoint")))))

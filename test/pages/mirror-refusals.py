@@ -13,6 +13,10 @@ for x in INSIDE + ODD:
 st.unchanged("addresses that lead inside, or are none")
 for t in (None, "read-repo", "misc", "read-issue", "one-repo", "one-write", "public-write"):
     is_(f"{t} brings nothing", True, api(t, "POST", "repos/migrate", {"clone_addr": "https://example.test/x", "repo_name": "bad"}) in (401, 403, 422))
+for private in (True, False):   # drew's token for public things (GHSA-x58h); then the same where only who is signed in sees drew
+    if not private: db("UPDATE user SET visibility = 1 WHERE lower_name = 'drew'", True)
+    s_, t = api("public-write", "POST", "repos/migrate", {"clone_addr": "https://example.test/x", "repo_name": "bad", "private": private}, False); is_(f"for public things only: none that is hidden, private {private}", (403, True), (s_, "public repos" in t))
+db("UPDATE user SET visibility = 0 WHERE lower_name = 'drew'", True)
 for who in (None, "robin-all", "kim-all", "read-repo", "one-repo"):
     is_(f"{who} sees and makes no mirrors", True, {api(who, m, "repos/drew/sample/" + p, b) for m, p, b in (("GET", "push_mirrors", None), ("POST", "push_mirrors", {"remote_address": "https://example.test/x", "interval": "8h"}), ("DELETE", "push_mirrors/x", None), ("POST", "push_mirrors-sync", None), ("POST", "convert", None), ("GET", "push_mirrors/x", None), ("POST", "mirror-sync", None)) if (who, m) != ("read-repo", "GET")} <= {400, 401, 403, 404})
 for who in (None, "robin", "kim"): is_(f"{who} by the pages", True, {page(who, "/drew/sample/settings", {"action": a, "push_mirror_address": "https://example.test/x", "push_mirror_interval": "8h", "push_mirror_id": "1", "repo_name": "sample"})[0] for a in ("push-mirror-add", "push-mirror-remove", "push-mirror-sync", "mirror", "mirror-sync", "convert")} <= {303, 403, 404})
@@ -27,7 +31,7 @@ is_("nor by the API", False, any(w.PASS in api("all", "GET", "repos/drew/" + x, 
 is_("nor in the tables or git's settings, but where git pushes to, as Forgejo needs it", "", sh(f"grep -rl {w.PASS} --include=config . | grep -v drew/sample.git/config") + db(f"SELECT remote_address FROM push_mirror WHERE instr(remote_address, '{w.PASS}') > 0") + db(f"SELECT original_url FROM repository WHERE instr(original_url, '{w.PASS}') > 0"))
 is_("nor in the log", False, w.PASS in subprocess.run(["podman", "logs", "forgerbil-dev"], capture_output=True, text=True).stdout)
 is_("a new address asks for the password again", False, page("drew", "/drew/took/settings", {"action": "mirror", "interval": "1h", "mirror_address": "https://example.test/x.git", "mirror_username": "drew", "mirror_password": ""})[0] == 303)
-is_("so does another port, or scheme", True, all(page("drew", "/drew/took/settings", {"action": "mirror", "interval": "1h", "mirror_address": x, "mirror_username": "drew", "mirror_password": ""})[0] != 303 for x in ("http://localhost:3999/drew/secret.git", IN.replace("http:", "https:") + "/drew/secret.git"))); is_("the same address doesn't", 303, page("drew", "/drew/took/settings", {"action": "mirror", "interval": "1h", "mirror_address": IN + "/drew/secret.git", "mirror_username": "drew", "mirror_password": ""})[0])
+is_("so does another port, scheme or path", True, all(page("drew", "/drew/took/settings", {"action": "mirror", "interval": "1h", "mirror_address": x, "mirror_username": "drew", "mirror_password": ""})[0] != 303 for x in ("http://localhost:3999/drew/secret.git", IN.replace("http:", "https:") + "/drew/secret.git", IN + "/drew/hollow.git"))); is_("the same address doesn't", 303, page("drew", "/drew/took/settings", {"action": "mirror", "interval": "1h", "mirror_address": IN + "/drew/secret.git", "mirror_username": "drew", "mirror_password": ""})[0])
 is_("nobody but its owner converts it", True, api("robin-all", "POST", "repos/drew/took/convert") in (403, 404)); is_("a mirror takes no pushes", False, (git("clone", "-q", url("drew/took", "drew"), "took"), git("-C", "took", "commit", "-q", "--allow-empty", "-m", "x"), git("-C", "took", "push", "-q", "origin", "HEAD:main"))[2])
 is_("another's task isn't told", True, page("robin", "/user/task/1")[0] == 404)
 is_("a hidden one brought by its owner stays hidden from others", True, api("robin-all", "POST", "repos/migrate", {"clone_addr": IN + "/drew/secret.git", "repo_name": "stolen"}) in (400, 422)); is_("nothing is left of it", "0", db("SELECT count(*) FROM repository WHERE lower_name IN ('stolen', 'bad')"))
@@ -46,7 +50,7 @@ if mode == "image":
         return m.get("public_key", ""), db(f"SELECT id FROM push_mirror WHERE remote_name = '{m.get('remote_name')}'")
     key, m = mirror("by-ssh", "ssh://git@localhost:2222/drew/by-ssh.git"); is_("it has a key", True, key.startswith("ssh-ed25519 "))
     r = pushed("by-ssh", False, m); is_("nothing without the key there", (False, True), (r[0], "denied" in r[1].lower()))
-    is_("the key is let in", 201, api("all", "POST", "repos/drew/by-ssh/keys", {"title": "mirror", "key": key.strip(), "read_only": False})); is_("it pushes", (True, ""), pushed("by-ssh", True, m)); is_("the server's key is kept with the data", True, "localhost" in sh(KNOWN, "git"))
+    is_("the key is let in", 201, api("all", "POST", "repos/drew/by-ssh/keys", {"title": "mirror", "key": key.strip(), "read_only": False})); is_("it pushes", (True, ""), pushed("by-ssh", True, m)); is_("the server's key is kept with the data", True, "[localhost]:2222 " in sh(KNOWN, "git")) # with its port: another server on that host is another
     git("clone", "-q", url("drew/sample", "drew"), "s2"); git("-C", "s2", "commit", "-q", "--allow-empty", "-m", "x"); is_("a push here", True, git("-C", "s2", "push", "-q", "origin", "HEAD:main"))
     for _ in range(100):
         if len({sh(f"git -C drew/{x}.git rev-parse refs/heads/main") for x in ("sample", "by-ssh")}) == 1: break
@@ -56,5 +60,9 @@ if mode == "image":
     sh("ssh-keygen -q -t ed25519 -N '' -f /tmp/other-$$ && sed -E \"s#(ssh-|ecdsa-).*#$(cut -d' ' -f1,2 /tmp/other-$$.pub)#\" .ssh/known_hosts > k && cat k > .ssh/known_hosts; rm -f k /tmp/other-$$ /tmp/other-$$.pub", "git")
     git("-C", "s2", "commit", "-q", "--allow-empty", "-m", "y"); git("-C", "s2", "push", "-q", "origin", "HEAD:main"); r = pushed("by-ssh", False, m); is_("nothing to a server with another key", (False, True), (r[0], "verification failed" in r[1].lower()))
     is_("the private key isn't left in /tmp", "", subprocess.run(["podman", "exec", "forgerbil-dev", "sh", "-c", "ls /tmp | grep forgerbil-key"], capture_output=True, text=True).stdout)
+# a pattern lets names in, not addresses inside: whoever has a name can have it lead there
+LEADS = [("all", "POST", "repos/migrate", {"clone_addr": IN + "/drew/sample.git", "repo_name": "by-name"}), ("all", "POST", "repos/drew/sample/push_mirrors", {"remote_address": IN + "/drew/hollow.git", "interval": "8h"})]
+for l in ("*", "local*", "*.test, *host", "external, *"): start(f"[migrations]\nALLOW_UNENCRYPTED = true\nALLOWED_DOMAINS = {l}\n"); is_(f"nowhere inside by ALLOWED_DOMAINS = {l}", True, all(api(*x) in (401, 422) for x in LEADS))
+start("[migrations]\nALLOW_UNENCRYPTED = true\nALLOWED_DOMAINS = localhost\n"); is_("a whole name is an administrator's word", [201, 200], [api(*x) for x in LEADS])
 start("[repository]\nDISABLE_MIGRATIONS = true\n[mirror]\nENABLED = false\n"); is_("switched off", True, (api("all", "POST", "repos/migrate", {"clone_addr": "https://example.test/x", "repo_name": "bad"}), page("drew", "/repo/migrate")[0], api("all", "GET", "repos/drew/sample/push_mirrors")) in ((403, 403, 400), (403, 403, 404), (403, 403, 403)))
 done()

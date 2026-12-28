@@ -22,6 +22,8 @@ is "the old session is gone" 404 "$(code -b session=$old $B/drew/secret)"
 is "a made-up session is nobody" 404 "$(code -b session=0123456789abcdef0123456789abcdef $B/drew/secret)"
 for to in '//evil.test' 'https://evil.test' '/\evil.test'; do
   l=$(curl -s -o /dev/null -D - -b "redirect_to=$(printf %s "$to" | sed 's/%/%25/g; s/\\/%5C/g; s/:/%3A/g; s/\//%2F/g')" -d 'user_name=drew&password=reference-Pass1' $B/user/login | tr -d '\r' | sed -n 's/^Location: //p'); is "after signing in, not to $to" / "$l"; done
+is "the pages' scripts are led on" "303 $B/drew/sample/issues/1" "$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' --data-urlencode redirect=/drew/sample/issues/1 $B/-/fetch-redirect)"
+for to in '//evil.test' 'https://evil.test/' '/\evil.test' 'javascript:alert(1)' ''; do is "but not to $to" 400 "$(code --data-urlencode "redirect=$to" $B/-/fetch-redirect)"; done
 is "an odd Host doesn't become a link" 0 "$(curl -s -H 'Host: evil.test' $B/drew/sample | grep -c evil.test)"
 C=$(curl -s $B/drew/diffs/commits/branch/main | grep -o 'commit/[0-9a-f]\{40\}' | head -1); P=$(git --git-dir ~/.cache/forgerbil-scratch/copy/git/repositories/drew/secret.git rev-parse HEAD 2>/dev/null)
 is "a commit is there" 200 "$(code $B/drew/diffs/$C)"

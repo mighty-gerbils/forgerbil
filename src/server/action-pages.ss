@@ -286,7 +286,8 @@
 
 (def (empty-answer) (json-answer 200 (make-hash-table)))
 (def (why-not e) (case (cannot-words e) ((disabled) (json-error "actions.workflow.disabled")) ((job-running) (json-error "actions.workflow.job_rerun_impossible")) (else (json-error "actions.workflow.rerun_impossible"))))
-(def (cursors-in form) (let (p (assoc "logCursors" form)) (if (and p (list? (cdr p))) (filter hash-table? (cdr p)) [])))
+(def (cursors-in form) (let (p (assoc "logCursors" form)) (if (and p (list? (cdr p))) (once-each (filter hash-table? (cdr p))) [])))
+(def (once-each l) (let (seen (make-hash-table)) (filter (lambda (c) (let (n (hash-get c "step")) (and (exact-integer? n) (not (hash-get seen n)) (begin (hash-put! seen n #t) #t)))) l))) ; a step named a thousand times is read once
 (def (looks? rest) (match rest (["runs" n] #t) (["runs" n "jobs" m] #t) (["runs" n "jobs" m "attempt" a] #t) (else #f))) ; the pages ask again for how it goes, whoever looks
 (define-open-form! "actions" looks?)
 (define-form! "actions"

@@ -3,6 +3,7 @@
 written, accounts, tokens and runners made from the shell; and that Forgejo goes on with all of it. On the image (IMAGE), SQLite; with FORGERBIL_PG=1
 PostgreSQL (tools/pg.sh make first)."""
 import atexit, difflib, http.cookiejar, os, re, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "pages")); sys.dont_write_bytecode = True; import named   # ours says Forgerbil: read as Forgejo
 V = "-v" in sys.argv; PG = os.environ.get("FORGERBIL_PG"); IMAGE = os.environ.get("IMAGE") or "forgerbil"; S = os.path.expanduser("~/.cache/forgerbil-scratch/fresh-test"); found = [0, 0]
 REAL = "codeberg.org/forgejo/forgejo:17.0.4-rootless"; HERE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 def is_(name, want, got):

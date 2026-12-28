@@ -50,9 +50,10 @@
                          (vector "name" (text (hash-ref a 'artifact_name)) "size" (or (hash-ref a 'file_compressed_size) 0) "html_url" (string-append (repo-page-url repo) "/actions/runs/" (number->string (or n 0))))))
            l) total)))
 (def own-addresses (list (cons "" (lambda (c id) (ok (quota-json id #f)))) (cons "/check" check-json) (cons "/attachments" files-json) (cons "/packages" packages-json) (cons "/artifacts" artifacts-json)))
+(def (lists! c a) (when (member (car a) '("/attachments" "/packages" "/artifacts")) (private-too! c))) ; they name what is in private repositories
 (for-each (lambda (a)
-            (define-api! "GET" (string-append "user/quota" (car a)) ["user"] (lambda (c) (there!) (signed! c) ((cdr a) c (row-id (call-user c)))))
-            (define-org! "GET" (string-append "/quota" (car a)) (lambda (c org) (there!) (owner! c org) ((cdr a) c (row-id org)))))
+            (define-api! "GET" (string-append "user/quota" (car a)) ["user"] (lambda (c) (there!) (signed! c) (lists! c a) ((cdr a) c (row-id (call-user c)))))
+            (define-org! "GET" (string-append "/quota" (car a)) (lambda (c org) (there!) (owner! c org) (lists! c a) ((cdr a) c (row-id org)))))
           own-addresses)
 
 ;;; For administrators

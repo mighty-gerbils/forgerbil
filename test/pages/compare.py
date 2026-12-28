@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """compare.py [path…]: asks the reference Forgejo (3017) and the port (3018) for the same pages and shows each difference.
 As a visitor, and signed in as the test user. Tags and text are compared one by one: only white space between them doesn't count."""
-import concurrent.futures, difflib, html, http.cookiejar, json, os, re, sys, urllib.error, urllib.parse, urllib.request
+import concurrent.futures, difflib, html, http.client, http.cookiejar, json, os, re, sys, urllib.error, urllib.parse, urllib.request
 from html.parser import HTMLParser
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); sys.dont_write_bytecode = True; import named   # ours says Forgerbil: read as Forgejo
 LANG = next((a[2:] for a in sys.argv[1:] if a.startswith("-l")), None)   # -lde-DE: in that language, with any of the others
 REF, OURS = os.environ.get("REF", "http://localhost:3017"), "http://localhost:3018"
 PAGES = ["/drew/talk", "/drew/talk/commits/branch/main", "/", "/user/login", "/drew/sample", "/drew/sample/src/branch/main", "/drew/sample/src/branch/feature", "/drew/sample/src/tag/v1.0", "/drew/secret", "/nobody", "/drew/nothing", "/drew/markdown/src/branch/main/many"]

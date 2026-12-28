@@ -116,6 +116,11 @@ for i in ("0", "-1", "x", "9" * 30, "%00", "1%27"): code(f"no thread {i}", (400,
 for q in ("to-status=x", "status-types=x", "last_read_at=yesterday", "all=true&to-status="): ok(f"no crash: {q}", (s := ask("PUT", "notifications?" + q, "notify"))[0] == 403, s)
 code("nor those of a repository out of sight", 404, "GET", safe + "notifications", K); unchanged("notifications", was)
 
+# a team that may only read from now on: its units go down with it, though only the permission is sent (GHSA-x8c3)
+ok("robin pushes as one of the coders", git("robin", "guild/closed", push=True)); less = code("the coders only read now", 200, "PATCH", f"teams/{coders}", D, {"permission": "read"})
+ok("no unit is above that", set(less["units_map"].values()) <= {"read", "none"} and less["units_map"]["repo.code"] == "read", less); ok("nor does robin push any more", not git("robin", "guild/closed", push=True)); ok("but still reads", git("robin", "guild/closed"))
+code("nor by the API", (403, 404), "POST", closed + "contents/less.txt", R, {"content": "eA==", "message": "x"})
+
 # who is taken out has nothing left
 code("drew writes to robin in the vault", 201, "POST", "repos/cellar/vault/issues", D, {"title": "For robin", "body": "@robin", "assignees": ["robin"]})
 ok("robin has some of the cellar", any(n["repository"]["full_name"] == "cellar/vault" for n in ask("GET", "notifications?all=true&limit=50", R)[1]))

@@ -8,4 +8,4 @@ trap 'rm -f "$f"' EXIT
 options() { i=0; while [ "$i" -lt "${GIT_PUSH_OPTION_COUNT:-0}" ]; do eval "printf 'option %s\\n' \"\$GIT_PUSH_OPTION_$i\""; i=$((i + 1)); done; }
 { printf '%s\n%s\n' "$FORGERBIL_PUSH" "$GIT_QUARANTINE_PATH"; options; cat; } > "$f" || no "This push can't be checked."
 answer=$(wget -q -O - -Y off --post-file "$f" "$FORGERBIL_ADDRESS/api/internal/push") || no "This push can't be checked."
-[ "$answer" = ok ] || no "Forgejo: ${answer:-This push can't be checked.}"
+[ "$answer" = ok ] || no "Forgerbil: ${answer:-This push can't be checked.}"

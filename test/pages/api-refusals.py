@@ -48,6 +48,33 @@ code("sudo by an administrator", 200, "user?sudo=robin", basic("drew")); ok("is 
 for who in (basic("robin"), "robin-all", "public", None): code(f"no sudo for {who and who[:12]}", 403, "user", who, Sudo="drew")
 code("sudo as nobody", 404, "user", basic("drew"), Sudo="nobody")
 
+# a token for less than its owner may (Forkejo's issues 21, 22, 34): new ones of drew's, who is an administrator
+def send(method, path, who, body=None):
+    r = urllib.request.Request(B + "/api/v1/" + path, method=method, headers={"Authorization": ("token " + T[who]) if who in T else who, "Content-Type": "application/json"}, data=None if body is None else json.dumps(body).encode())
+    try: a = urllib.request.urlopen(r, timeout=30)
+    except urllib.error.HTTPError as e: a = e
+    return a.status, a.read().decode("utf8", "replace")
+for name, scopes in (("public-all", ["public-only", "write:repository", "write:user", "write:organization", "write:issue"]), ("user-write", ["write:user"]), ("read-admin", ["read:user", "read:admin"])): T[name] = json.loads(send("POST", "users/drew/tokens", basic("drew"), {"name": "narrow " + name, "scopes": scopes})[1])["sha1"]
+for who in ("read-user", "user-write", "write-repo", "public-all"): s = send("GET", "user/emails?sudo=robin", who); ok(f"{who}: no sudo without the administrators' scope", s[0] == 403 and "robin@" not in s[1], s)
+s = send("PATCH", "user/settings?sudo=robin", "user-write", {"location": "taken"}); ok("nor to change something", s[0] == 403, s); s = send("PATCH", "user/settings?sudo=robin", "read-admin", {"location": "taken"}); ok("reading administrators' things isn't enough for that", s[0] == 403, s)
+s = send("GET", "user?sudo=robin", "read-admin"); ok("with the scope there is", s[0] == 200 and json.loads(s[1])["login"] == "robin", s); s = send("GET", "user?sudo=robin", "all"); ok("and with all", s[0] == 200 and json.loads(s[1])["login"] == "robin", s)
+s = send("GET", "repos/robin/talk", "public-all"); ok("public things only: an administrator only reads what is others'", s[0] == 200 and json.loads(s[1])["permissions"] == {"admin": False, "push": False, "pull": True}, s[1][:300])
+for m, p, b in (("POST", "contents/by-admin.txt", {"content": "eA==", "message": "x"}), ("POST", "branches", {"new_branch_name": "by-admin"}), ("POST", "tags", {"tag_name": "by-admin"}), ("PATCH", "", {"description": "x"}), ("DELETE", "", None)): s = send(m, "repos/robin/talk" + (p and "/" + p), "public-all", b); ok(f"and changes nothing there: {m} {p}", s[0] == 403, s)
+s = send("GET", "repos/robin/talk", basic("drew")); ok("it is still there, and by password all may be done", s[0] == 200 and json.loads(s[1])["permissions"]["admin"], s[1][:300])
+s = send("GET", "users/robin", "public-all"); ok("nor is it told when others came", s[0] == 200 and json.loads(s[1])["last_login"].startswith("0001"), s[1][:400]); s = send("GET", "user", "public-all"); ok("one's own account is as it is", s[0] == 200 and json.loads(s[1])["is_admin"], s[1][:400])
+hook = {"type": "forgejo", "config": {"url": "https://example.com/hook", "content_type": "json"}, "events": ["push"], "active": True}
+for m, p, b in (("POST", "user/hooks", hook), ("GET", "user/hooks", None), ("POST", "orgs/guild/hooks", hook), ("GET", "orgs/guild/hooks", None), ("POST", "orgs/guild/teams", {"name": "narrow", "permission": "read", "units": ["repo.code"], "includes_all_repositories": True}), *(("GET", f"{w}/actions/runners/registration-token", None) for w in ("user", "orgs/guild")), *(("PUT", f"{w}/actions/secrets/NARROW", {"data": "x"}) for w in ("user", "orgs/guild"))):
+    s = send(m, p, "public-all", b); ok(f"what reaches private repositories isn't for public things only: {m} {p}", s[0] == 403 and "private repositories" in s[1], s)
+owners = next(t["id"] for t in json.loads(send("GET", "orgs/guild/teams", basic("drew"))[1]) if t["name"] == "Owners")
+for m in ("PUT", "DELETE"): s = send(m, f"teams/{owners}/members/robin", "public-all"); ok(f"nor who owns the organisation: {m}", s[0] == 403 and "private repositories" in s[1], s)
+s = send("POST", "user/hooks", basic("drew"), hook); ok("a password may", s[0] == 201, s); send("DELETE", "user/hooks/" + str(json.loads(s[1])["id"]), basic("drew"))
+
+# one's own account isn't for public things either (GHSA-wrr5): addresses, settings, applications, keys, whom one doesn't want to hear from
+for m, p, b in (("GET", "user/emails", None), ("POST", "user/emails", {"emails": ["taken@example.test"]}), ("DELETE", "user/emails", {"emails": ["taken@example.test"]}), ("GET", "user/settings", None), ("PATCH", "user/settings", {"location": "taken"}), ("GET", "user/applications/oauth2", None),
+                ("POST", "user/applications/oauth2", {"name": "x", "redirect_uris": ["https://example.com/"]}), ("GET", "user/gpg_key_token", None), ("POST", "user/gpg_keys", {"armored_public_key": "x"}), ("DELETE", "user/gpg_keys/1", None), ("DELETE", "user/keys/99999", None), ("GET", "user/list_blocked", None), ("PUT", "user/block/kim", {}), ("PUT", "user/unblock/kim", {})):
+    s = send(m, p, "public-all", b); ok(f"not for public things only: {m} {p}", s[0] == 403 and "limited" in s[1], s)
+for p in ("user/emails", "user/settings", "user/list_blocked"): s = send("GET", p, "user-write"); ok(f"a token without that limit reads {p}", s[0] == 200, s)
+
 # what isn't a name
 r = "repos/drew/sample/"
 for p in ("commits?sha=--output%3D/tmp/x", "commits?sha=--all", "commits?sha=main..feature", "commits?sha=main%0afeature", "commits?sha=:/First", "commits?sha=main:README.md", "commits?sha=main%5E%7Btree%7D", "commits?not=--all", "commits?sha=main~99999999", "contents/README.md?ref=--all", "contents/README.md?ref=main:README.md", "contents/..%2f..%2fconfig", "contents/.git/HEAD", "contents/.GIT/HEAD", "raw/..%2f..%2fHEAD",
@@ -70,6 +97,11 @@ ok("hidden pronouns, to a visitor", "they/them" not in ask("users/drew")[1]); ok
 sql("UPDATE user SET visibility = 2 WHERE lower_name = 'drew'")
 for p in ("users/drew", "users/drew/repos", "repos/drew/sample", "repos/drew/sample/contents"): code("a hidden account: " + p, 404, p, basic("robin")); code("a hidden account to a visitor: " + p, 404, p)
 s = ask("users/search", basic("robin")); ok("nor in a search", '"login":"drew"' not in s[1], s[1][:200])
+sql("INSERT INTO star (uid, repo_id, created_unix) SELECT 1, id, 1 FROM repository WHERE owner_name = 'robin' AND lower_name = 'talk' AND id NOT IN (SELECT repo_id FROM star WHERE uid = 1)")
+for p in ("starredBy=1", "uid=1", "uid=1&mode=collaborative"):
+    for who in (None, basic("robin")): s = ask("repos/search?" + p, who); ok(f"what a hidden account stars or works on isn't told: {p}", json.loads(s[1])["data"] == [], s[1][:200])
+ok("but to themselves", '"robin/talk"' in ask("repos/search?starredBy=1", basic("drew"))[1])
+for p in ("keys", "gpg_keys", "followers", "following", "following/robin", "starred", "subscriptions", "repos", "orgs", "heatmap", "activities/feeds"): code(f"nor their {p}", 404, "users/drew/" + p, basic("robin"))
 s = ask("repos/robin/talk"); ok("a fork's parent they can't read isn't shown", json.loads(s[1])["parent"] is None, s[1][:200])
 sql("UPDATE user SET visibility = 0 WHERE lower_name = 'drew'; UPDATE user SET prohibit_login = 1 WHERE lower_name = 'robin'")
 ok("a blocked account: its password", ask("user", basic("robin"))[0] in (401, 403)); code("a blocked account: its token", 403, "user", "robin-all"); code("even for public things", 403, "repos/drew/sample", "robin-all")

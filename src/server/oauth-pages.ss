@@ -2,7 +2,7 @@
 ;;; tokens, who somebody is; and the pages of applications for people, organisations and administrators. A SECURITY BOUNDARY: an
 ;;; address that isn't the application's own is never led to, and what an application sends is said by itself only with its secret.
 (import :std/net/http/server :std/string/misc "../text/patterns" :std/encoding/json :std/net/uri
-        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "oauth" "jwt" (only-in "api" basic-pair by-grant call-user call-scope barred?) (only-in "issue-forms" sign-in-first whole yes? go-to json-answer) (only-in "issue-write" id-of)
+        "../template/value" "settings" "locale" "helpers" "db" "model" "web" "oauth" "jwt" (only-in "api" basic-pair by-grant call-user call-scope barred? has-scope?) (only-in "issue-forms" sign-in-first whole yes? go-to json-answer) (only-in "issue-write" id-of)
         (only-in "issue-sets" fault) (only-in "settings-pages" told sent-on define-pages-below!) (only-in "accounts" words))
 (export oauth-page oauth-call well-known apps-page! apps-post!)
 
@@ -49,7 +49,7 @@
   (let (maker (and (> (or (hash-ref a 'uid) 0) 0) (user-by-id (hash-ref a 'uid))))
     (keep-for! (rq-session rq) 'granting [(hash-ref a 'client_id) uri state scope nonce method challenge])
     (put! rq 'Application (app-object a) 'RedirectURI uri 'State state 'Scope scope 'Nonce nonce
-      'ApplicationCreatorLinkHTML (html (if maker (string-append "<a href=\"" (html-text (field (user-object maker) 'HomeLink [])) "\">@" (html-text (hash-ref maker 'name)) "</a>") (string-append "<a href=\"/\">" (html-text (setting "DEFAULT.APP_NAME" "Forgejo: Beyond coding. We Forge.")) "</a>")))
+      'ApplicationCreatorLinkHTML (html (if maker (string-append "<a href=\"" (html-text (field (user-object maker) 'HomeLink [])) "\">@" (html-text (hash-ref maker 'name)) "</a>") (string-append "<a href=\"/\">" (html-text (setting "DEFAULT.APP_NAME" "Forgerbil: A forge in Gerbil Scheme")) "</a>")))
       'ApplicationRedirectDomainHTML (html (string-append "<strong>" (html-text uri) "</strong>")))
     (page rq 200 "user/auth/grant")))
 (def (grant! rq u f)
@@ -124,16 +124,21 @@
   (let* ((h (string-trim (or (header rq "Authorization") ""))) (pair (and (>= (string-length h) 6) (string=? (string-downcase (substring h 0 6)) "basic ") (basic-pair h))) (a (and pair (app-by-client (car pair)))))
     (if (not (and a (secret-right? a (cdr pair)))) (make-answer 401 '(("Content-Type" . "text/plain;charset=utf-8") ("WWW-Authenticate" . "Basic realm=\"\"")) (string->utf8 "no valid authorization"))
       (let* ((p (token-grant (form-value f "token") #f)) (g (and p (car p))) (its (and g (app-by-id (hash-ref g 'application_id)))) (u (and g (user-by-id (hash-ref g 'user_id)))))
-        (if (not (and its u (not (barred? u)))) (answer-json 200 (vector "active" #f))
+        (if (not (and its (eqv? (id-of its) (id-of a)) u (not (barred? u)))) ; another application's is none (RFC 7662, 4)
+          (answer-json 200 (vector "active" #f))
           (answer-json 200 (list->vector (append ["active" #t] (if (string=? (text (hash-ref g 'scope)) "") [] ["scope" (hash-ref g 'scope)]) ["username" (hash-ref u 'name) "iss" (issuer) "sub" (number->string (id-of u)) "aud" [(hash-ref its 'client_id)]]))))))))
 (def (userinfo rq f)
   (let* ((h (string-trim (or (header rq "Authorization") ""))) (words (filter (lambda (w) (not (string=? w ""))) (string-split h #\space))) (kind (if (pair? words) (string-downcase (car words)) "")) (asked (lambda (n) (let (s (form-value f n)) (if (string=? s "") (query rq n) s))))
          (token (cond ((not (string=? (asked "token") "")) (asked "token")) ((not (string=? (asked "access_token") "")) (asked "access_token")) ((and (= (length words) 2) (member kind '("bearer" "token"))) (cadr words))
                       ((and (string=? kind "basic") (>= (string-length h) 6) (basic-pair h)) => (lambda (p) (if (member (cdr p) '("" "x-oauth-basic")) (car p) (cdr p)))) (else "")))
          (c (by-grant rq token)) (u (and c (call-user c))))
-    (if (or (not u) (barred? u)) (make-answer 401 '(("Content-Type" . "text/plain;charset=utf-8") ("WWW-Authenticate" . "Bearer realm=\"\"")) (string->utf8 "no valid authorization"))
+    (cond
+     ((or (not u) (barred? u)) (make-answer 401 '(("Content-Type" . "text/plain;charset=utf-8") ("WWW-Authenticate" . "Bearer realm=\"\"")) (string->utf8 "no valid authorization")))
+     ;; one given for something else, repositories say, tells nothing of the person
+     ((not (or (has-scope? (call-scope c) #f "user") (granted? (car (token-grant token 0)) "openid"))) (make-answer 403 '(("Content-Type" . "text/plain;charset=utf-8")) (string->utf8 "this token needs the scope openid or read:user")))
+     (else
       (let (groups (groups-of u (joined (call-scope c) " ")))
-        (answer-json 200 (list->vector (append ["sub" (number->string (id-of u)) "name" (field (user-object u) 'DisplayName []) "preferred_username" (hash-ref u 'name) "email" (text (hash-ref u 'email)) "picture" (picture u)] (if (null? groups) [] ["groups" groups]))))))))
+        (answer-json 200 (list->vector (append ["sub" (number->string (id-of u)) "name" (field (user-object u) 'DisplayName []) "preferred_username" (hash-ref u 'name) "email" (text (hash-ref u 'email)) "picture" (picture u)] (if (null? groups) [] ["groups" groups])))))))))
 (def (well-known rq)                        ; /.well-known/openid-configuration
   (if (not (oauth-on?)) (make-answer 404 [] (u8vector))
     (begin (put! rq 'SigningAlg (signing-algorithm) 'Issuer (issuer)) (let (a (page rq 200 "user/auth/oidc_wellknown")) (make-answer 200 '(("Content-Type" . "application/json;charset=utf-8")) (answer-body a))))))

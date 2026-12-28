@@ -10,7 +10,7 @@ ask() { # what, then its lines
   { cat "$d/secret"; [ $# = 0 ] || printf '%s\n' "$@"; } > "$f"
   wget -q -O - -Y off --post-file "$f" "$address/api/internal/ssh/$w"; r=$?; rm -f "$f"; return $r
 }
-refuse() { echo; printf 'Forgejo: %s\n' "$1" >&2; exit 1; }
+refuse() { echo; printf 'Forgerbil: %s\n' "$1" >&2; exit 1; }
 
 if [ "$what" = key ]; then ask key "$1" "$2"; exit; fi
 [ "$what" = serve ] || exit 1

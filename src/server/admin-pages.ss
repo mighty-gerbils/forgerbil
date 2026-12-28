@@ -53,7 +53,7 @@
     (["config" "test_mail"]
      (let (to (string-trim (of "email")))
        (cond ((not (address? to)) (told rq "/admin/config" "error" (words "form.email_invalid")))
-             (else (send-mail! to "Forgejo Test Email!" "Forgejo Test Email!" "a test") (told rq "/admin/config" "info" (words "admin.config.test_mail_sent" to))))))
+             (else (send-mail! to "Forgerbil Test Email!" "Forgerbil Test Email!" "a test") (told rq "/admin/config" "info" (words "admin.config.test_mail_sent" to))))))
     (["config" "test_cache"] (told rq "/admin/config" "info" (words "admin.config.cache_test_succeeded" "0s")))
     (["applications" "oauth2" . more] (titled! rq "settings.applications" 'PageIsAdminApplications) (if (oauth-on?) (apps-post! rq 0 "/admin/applications" "admin/applications/oauth2_edit" more f) (not-found rq)))
     (["packages" . what] (if (packages-on?) (admin-packages-form rq what f) (not-found rq)))

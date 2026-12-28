@@ -76,7 +76,8 @@ AT = "http://127.0.0.1:18091"; CLIENT, SECRET = "forge", "service secret/1+"
 PEOPLE = {
   "zoe": {"nickname": "Zoë Å.", "preferred_username": "zoe@service.test", "name": "Zoë Example", "email": "zoe@service.test", "groups": ["smiths", "house:coders"]}, "max": {"nickname": "max", "name": "Max", "email": "max@service.test", "groups": ["bosses"]},
   "rob": {"nickname": "robin", "name": "Another Robin", "email": "rob@service.test"}, "silent": {"name": "No nickname"}, "ann": {"nickname": "ann", "name": "Ann <b>", "email": "ann@service.test", "groups": "few,idle", "keys": [KEY.replace("AAAAIGa5", "AAAAIHa5") + " ann"], "allowed": "yes"},
-  "new": {"nickname": "new", "name": "New", "email": "new@service.test"}, "odd": {"nickname": "../odd", "name": "Odd", "email": "odd@service.test"}, "kimmy": {"nickname": "kimmy", "name": "Kimmy", "email": "kim@example.test"}}
+  "new": {"nickname": "new", "name": "New", "email": "new@service.test"}, "odd": {"nickname": "../odd", "name": "Odd", "email": "odd@service.test"}, "kimmy": {"nickname": "kimmy", "name": "Kimmy", "email": "kim@example.test"},
+  "claims": {"nickname": "claims", "name": "Claims", "email": "kim@example.test", "email_verified": False}}
 # whose pictures are where: at the service itself, at an address inside, where the service leads on to one, and what isn't one
 for who, where in (("pic", AT + "/pic.png"), ("inside", "http://127.0.0.2:18091/pic.png"), ("name", "http://localhost:18091/pic.png"), ("away", AT + "/away"), ("file", "file:///etc/passwd"), ("text", AT + "/text"), ("big", AT + "/big")): PEOPLE["p-" + who] = {"nickname": "p-" + who, "name": who, "email": f"p-{who}@service.test", "picture": where}
 def picture(): chunk = lambda k, d: len(d).to_bytes(4, "big") + k + d + zlib.crc32(k + d).to_bytes(4, "big"); return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", (8).to_bytes(4, "big") * 2 + b"\x08\x02\0\0\0") + chunk(b"IDAT", zlib.compress((b"\0" + b"\x20\x80\xc0" * 8) * 8)) + chunk(b"IEND", b"")

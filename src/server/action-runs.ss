@@ -352,13 +352,24 @@
   (change! "action_run_job" (id-of job) 'attempt (+ 1 (or (hash-ref job 'attempt) 0)) 'started 0 'stopped 0 'task_id 0 'handle (new-uuid) 'status status 'updated (now))
   (when (eqv? status 5) (new-work! (hash-ref job 'owner_id) (hash-ref job 'repo_id)))
   (job-begun! (id-of job)) (status-due! (id-of job)))
+;; a stranger's own workflow that was stopped before anybody let it run, or a runner had any of it: beginning again isn't letting it run
+(def (never-let? run)
+  (and (on? (hash-ref run 'is_fork_pull_request)) (string=? (text (hash-ref run 'workflow_source_commit)) "") (not (string=? (text (hash-ref run 'trigger_event)) "pull_request_target")) (eqv? (or (hash-ref run 'approved_by) 0) 0)
+       (not (value "SELECT t.id FROM action_task t JOIN action_run_job j ON j.id = t.job_id WHERE j.run_id = ? AND t.runner_id > 0 LIMIT 1" (id-of run)))
+       (let ((pr (row "SELECT * FROM pull_request WHERE id = ?" (hash-ref run 'pull_request_id))) (repo (repo-by-id (hash-ref run 'repo_id))))
+         (not (and pr repo (not (eq? (trust pr repo (user-by-id (hash-ref run 'pull_request_poster_id))) 'no)))))))
+(def (all-begin-again! run)                 ; => its jobs
+  (let (waits? (never-let? run))
+    (forget-artifacts! (id-of run)) (run-begins-again! run)
+    (for-each (lambda (j) (job-begins-again! j (if (or waits? (pair? (needs-of j))) 7 5))) (jobs-of (id-of run)))
+    (when waits? (run! "UPDATE action_run SET need_approval = ?, status = 7 WHERE id = ?" 1 (id-of run)))
+    (jobs-of (id-of run))))
 (def (run-again! run repo)                  ; => its jobs
   (try-again? run repo)
   (in-transaction                           ; how it stands counts now, not when somebody looked: two at once would start it twice
    (lambda ()
      (set! run (or (run-by-id (id-of run)) (raise (make-cannot 'gone)))) (unless (over? (hash-ref run 'status)) (raise (make-cannot 'running)))
-     (forget-artifacts! (id-of run)) (run-begins-again! run)
-     (for-each (lambda (j) (job-begins-again! j (if (pair? (needs-of j)) 7 5))) (jobs-of (id-of run))) (jobs-of (id-of run)))))
+     (all-begin-again! run))))
 (def (with-those-after job all)             ; and all that need it, one after the other
   (let loop ((l all) (names [(full-job-name job)]) (out [job]))
     (cond ((null? l) (reverse out)) ((member (full-job-name (car l)) names) (loop (cdr l) names out)) ((ormap (cut member <> names) (full-needs (car l))) (loop (cdr l) (cons (full-job-name (car l)) names) (cons (car l) out))) (else (loop (cdr l) names out)))))
@@ -367,11 +378,13 @@
   (in-transaction
    (lambda ()
      (set! run (or (run-by-id (id-of run)) (raise (make-cannot 'gone)))) (set! job (or (job-by-id (id-of job)) (raise (make-cannot 'gone)))) (unless (over? (hash-ref job 'status)) (raise (make-cannot 'job-running)))
-     (when (over? (hash-ref run 'status)) (run-begins-again! run))
-     (forget-artifacts! (id-of run))
-     (let (l (with-those-after job (jobs-of (id-of run))))
-       (for-each (lambda (j) (end-job! j 3) (job-begins-again! j (if (and (pair? (needs-of j)) (not (eqv? (id-of j) (id-of job)))) 7 5))) l)
-       (look-at-run! (id-of run)) l))))
+     (when (on? (hash-ref run 'need_approval)) (raise (make-cannot 'job-running)))
+     (if (and (over? (hash-ref run 'status)) (never-let? run)) (all-begin-again! run)
+       (let (l (with-those-after job (jobs-of (id-of run))))
+         (when (over? (hash-ref run 'status)) (run-begins-again! run))
+         (forget-artifacts! (id-of run))
+         (for-each (lambda (j) (end-job! j 3) (job-begins-again! j (if (and (pair? (needs-of j)) (not (eqv? (id-of j) (id-of job)))) 7 5))) l)
+         (look-at-run! (id-of run)) l)))))
 
 ;;; May a stranger's pull request run? pr: its row; who opened it is trusted if they may write Actions here, or somebody said so
 

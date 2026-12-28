@@ -118,7 +118,7 @@
        (for-each (lambda (a) (when (hash-ref (car a) 'own?) (set-cdr! a (bring-file f (car a))))) files)
        (in-transaction
         (lambda ()
-          (let (id (apply insert! "release" 'repo_id (id-of repo) 'tag_name tag 'lower_tag_name (string-downcase tag) 'target (hash-ref r 'target) 'title (hash-ref r 'title) 'sha1 (or sha "") 'hide_archive_links 0 'num_commits (if sha (commit-count directory sha) 0) 'note (hash-ref r 'content)
+          (let (id (apply insert! "release" 'repo_id (id-of repo) 'tag_name tag 'lower_tag_name (string-downcase tag) 'target (hash-ref r 'target) 'title (hash-ref r 'title) 'sha1 (or sha "") 'hide_archive_links (if (hash-ref r 'no-archives?) 1 0) 'num_commits (if sha (commit-count directory sha) 0) 'note (hash-ref r 'content)
                      'is_draft (if (hash-ref r 'draft?) 1 0) 'is_prerelease (if (hash-ref r 'early?) 1 0) 'is_tag 0 'created_unix created (whose b (hash-ref r 'person) 'publisher_id)))
             (for-each
              (lambda (x)

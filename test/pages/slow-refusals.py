@@ -29,7 +29,7 @@ def beside(name, f, most=MOST, **k):         # f done in time, and the list of i
 bold = lambda n: "".join(f"<b title={i}>" for i in range(n))
 TEXTS = {"brackets behind an address": "http://a" + ")" * 200000, "addresses in brackets": "(http://" * 30000, "stars that nothing closes": "*a " * 40000 + "b_ " * 40000, "numbers": "#1 " * 60000, "numbers of others": "drew/sample#1 " * 15000, "names": " ".join(f"@u{i}" for i in range(30000)),
   "words like commits": " ".join(str(1000000 + i) for i in range(12000)), "headings": "# a\n" * 40000, "boxes to tick": "- [ ] a\n" * 30000, "quotes in quotes": ">" * 200000, "lists in lists": "- " * 100000, "stairs": "".join("  " * i + "- a\n" for i in range(500)), "a table of nothing": "|a" * 20000 + "|\n" + "|-" * 20000 + "|\n" + "|\n" * 20000,
-  "short lines": "a\n" * 130000, "short lines of HTML": "<div>\n" + "a\n" * 125000, "one address, many links": "[a]: http://a/" + "b" * 50000 + "\n\n" + "[a] " * 40000, "tags never closed": "<div>" + bold(400) + "<p>x" * 50000, "a long title": '<div><b title="' + "x" * 50000 + '">' + "<p>x" * 50000, "tags closed in a table only": "<div>" + bold(400) + "<table><tr><td>" + "</b>" * 400 + "</table>" + "<p>x" * 40000}
+  "notes that aren't": "!a^" * 80000, "notes": "[^a]" * 50000 + "\n\n[^a]: b\n", "short lines": "a\n" * 130000, "short lines of HTML": "<div>\n" + "a\n" * 125000, "one address, many links": "[a]: http://a/" + "b" * 50000 + "\n\n" + "[a] " * 40000, "tags never closed": "<div>" + bold(400) + "<p>x" * 50000, "a long title": '<div><b title="' + "x" * 50000 + '">' + "<p>x" * 50000, "tags closed in a table only": "<div>" + bold(400) + "<table><tr><td>" + "</b>" * 400 + "</table>" + "<p>x" * 40000}
 api("all", "POST", "repos/drew/talk/issues", {"title": "Slow", "body": "x"}); n = db("SELECT \"index\" FROM issue WHERE name = 'Slow'"); rest = memory()
 for name, s in TEXTS.items():
     is_(f"{name} has an allowed length", True, len(s) <= 262144)
@@ -78,6 +78,18 @@ for name, path in (("a log", f"/{A}/actions/runs/1/jobs/0/attempt/1/logs"), ("a 
             raw.sendall(f"GET /api/healthz HTTP/1.1\r\nHost: {B[7:]}\r\nConnection: close\r\n\r\n".encode()); raw.settimeout(20); got = b""
             while (x := raw.recv(65536)): got += x
             is_(f"after {name} the next answer, {gzip}", (True, 1), (got.startswith(b"HTTP/1.1 200"), got.count(b"HTTP/1.1 ")))
+# many words sought in many comments: each comment is looked at once for each word, and only so many words count
+db("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000) INSERT INTO issue (repo_id, \"index\", poster_id, name, content, is_closed, is_pull, created_unix, updated_unix) SELECT (SELECT id FROM repository WHERE lower_name = 'slow'), i, 1, 'many ' || i, 'words', FALSE, FALSE, 1, 1 FROM n", True)
+db("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10) INSERT INTO comment (type, poster_id, issue_id, content, created_unix, updated_unix) SELECT 0, 1, issue.id, 'other words ' || i, 1, 1 FROM issue, n WHERE issue.name LIKE 'many %'", True)
+for name, q in (("one word", "zebra"), ("many words", "+".join(f"zq{i}" for i in range(1500)))): is_(f"a search for {name}", 200, beside(f"a search for {name}", lambda: page(None, f"/drew/slow/issues?q={q}"), 5)[0])
+# what whoever pushes writes: subjects and messages without end, signs that nobody sees by the million, an owners' file that is all work
+D = work.name + "/slow"; is_("cloned", True, git("clone", "-q", url("drew/slow", "drew"), "slow"))
+for i in range(30): open(D + "/m", "w").write((" ".join(f"{i:03x}{j:05x}" for j in range(10000)) + "\n\n" + " ".join(f"{i:03x}{j:05x}" for j in range(2000)) + "\n") if i % 2 else "a" + "#1 @drew " * 20000 + "\n\n" + "x" * 200000); git("-C", "slow", "commit", "-q", "--allow-empty", "-F", "m")
+open(D + "/odd.txt", "w").write("\x01" * 7000000); open(D + "/CODEOWNERS", "w").write("".join(f"((a{{1000}}){{9}}|{i}) @drew\n" for i in range(1000)) + "x " + "@nobody" * 1 + " @u" * 100000 + "\n"); git("-C", "slow", "add", "odd.txt", "CODEOWNERS"); git("-C", "slow", "commit", "-qm", "odd"); is_("pushed", True, git("-C", "slow", "push", "-q", "origin", "HEAD:main")); was = memory()
+for p in ("", "/commits/branch/main", "/branches", "/graph", "/src/branch/main/odd.txt", "/src/branch/main/CODEOWNERS", "/commit/main"): is_(f"{p}: shown", True, beside(f"what was pushed{p}", lambda: page(None, "/drew/slow" + p), 25)[0] in (200, 404)); is_(f"{p}: the memory stays", True, memory() < was + 1500 or memory())
+later_push = db("SELECT count(*) FROM action WHERE op_type = 5"); time.sleep(1); is_("another push isn't held up", True, api("all", "POST", "repos/drew/talk/contents/after-slow", {"content": b64("x"), "message": "x"}) == 201); end = time.time() + 90
+while db("SELECT count(*) FROM action WHERE op_type = 5") == later_push and time.time() < end: time.sleep(1)
+is_("and is told of", True, time.time() < end)
 # a body that comes byte by byte costs no 64 KB for each
 b = b"content=" + b"x" * 20000; h = http.client.HTTPConnection(B[7:], timeout=60); t = time.time(); h.request("POST", "/user/login", (b[i:i + 1] for i in range(len(b))), {"Content-Type": "application/x-www-form-urlencoded", "Origin": B, "Transfer-Encoding": "chunked"}, encode_chunked=True); is_("a body in pieces of one byte", True, h.getresponse().status < 500 and time.time() - t < 30)
 is_("the server is there", 200, page(None, "/")[0]); done()

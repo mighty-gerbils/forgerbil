@@ -46,14 +46,14 @@
   (let (p (let loop ((l columns+values)) (cond ((null? l) #f) ((string=? (car l) "is_admin") l) (else (loop (cddr l))))))
     (when (and p (not (on? (cadr p))) (last-admin? u)) (refuse! (words "auth.last_admin"))))
   (apply change-user! u columns+values))
-(def (set-main-email! u s)                  ; an administrator's word is enough for an address
+(def (set-main-email! u s)                  ; an administrator's word is enough for an address, unless the account still waits for its mail
   (let ((domain (address? s)) (low (string-downcase s)))
     (unless domain (refuse! (words "form.email_invalid")))
     (unless (string-ci=? s (text (hash-ref u 'email)))
       (let (e (row "SELECT * FROM email_address WHERE lower_email = ?" low))
         (when (or (and e (not (eqv? (hash-ref e 'uid) (id-of u)))) (value "SELECT id FROM user WHERE lower(email) = ? AND id <> ? LIMIT 1" low (id-of u))) (refuse! (words "form.email_been_used")))
-        (let (id (if e (id-of e) (insert! "email_address" 'uid (id-of u) 'email s 'lower_email low 'is_activated 1 'is_primary 0)))
-          (run! "UPDATE email_address SET is_activated = 1 WHERE id = ?" id)
+        (let* ((sure (if (awaits-mail? u) 0 1)) (id (if e (id-of e) (insert! "email_address" 'uid (id-of u) 'email s 'lower_email low 'is_activated sure 'is_primary 0))))
+          (run! "UPDATE email_address SET is_activated = ? WHERE id = ?" sure id)
           (make-primary! u (row "SELECT * FROM email_address WHERE id = ?" id)))))))
 (def (drop-factors! u) (disable-codes! u) (run! "DELETE FROM webauthn_credential WHERE user_id = ?" (id-of u)))
 
@@ -133,4 +133,4 @@
            (when (boolean? restricted?) (run! "UPDATE user SET is_restricted = ? WHERE id = ?" (if restricted? 1 0) id))
            (when created (run! "UPDATE user SET created_unix = ?, updated_unix = ? WHERE id = ?" created created id))
            (user-by-id id))))))
-(def (mail-account-made! u) (when (mail-on?) (spoken-for u (lambda () (mail-user! u "auth/register_notify" (tr-text "mail.register_notify" (setting "APP_NAME" "Forgejo: Beyond coding. We Forge.")))))))
+(def (mail-account-made! u) (when (mail-on?) (spoken-for u (lambda () (mail-user! u "auth/register_notify" (tr-text "mail.register_notify" (setting "APP_NAME" "Forgerbil: A forge in Gerbil Scheme")))))))

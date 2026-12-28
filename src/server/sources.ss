@@ -170,6 +170,7 @@
   (in-transaction
    (lambda ()
      (let (fault (sign-up-fault name email any-domain?: #t prefix?: #f)) (when fault (raise (make-refusal (car fault)))))
+     (when (somebody-elses? email name) (raise (make-refusal (words "form.email_invalid"))))
      ;; one person there is one account here, also when two browsers come at once
      (when (and (set? login-name)
                 (or (value "SELECT id FROM user WHERE login_type = ? AND login_source = ? AND login_name = ? LIMIT 1" (hash-ref s 'type) (id-of s) login-name)
@@ -247,7 +248,7 @@
                      (when (set? (hash-ref cfg "AttributeSSHPublicKey")) (sync-keys! s u (person-keys p)))
                      (unless (and (string=? (text (hash-ref u 'full_name)) full-name) (on? (hash-ref u 'is_active))) (in-transaction (lambda () (set-account! u "full_name" full-name "is_active" 1))))
                      (as-they-say! s (user-by-id (id-of u)) p)
-                     (carefully s (lambda () (in-transaction (lambda () (set-main-email! (user-by-id (id-of u)) email)))))
+                     (unless (somebody-elses? email (hash-ref u 'name)) (carefully s (lambda () (in-transaction (lambda () (set-main-email! (user-by-id (id-of u)) email))))))
                      (when (and (person-picture p) (not (string=? (text (hash-ref u 'avatar)) (hex-encode (sha256 (u8vector-append (string->utf8 (string-append (number->string (id-of u)) "-")) (person-picture p))))))) (take-picture! u (person-picture p))))
                    (into-teams! s cfg u p)))))))
          people)

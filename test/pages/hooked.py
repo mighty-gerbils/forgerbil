@@ -30,6 +30,7 @@ def even(w, folder, v):
         return {k: "N" if k in COUNTS and isinstance(v[k], int) else "N" if k in ("size", "git_size", "updated_at", "mergeable") else even(w, folder, {**x, "permissions": 0}) if k == "parent" and x else even(w, folder, x) for k, x in v.items()}
     if isinstance(v, list): return [even(w, folder, x) for x in v]
     if isinstance(v, str) and v.startswith("dingtalk:"): v = urllib.parse.unquote(v)
+    if v == "View in Forgerbil": v = "View in Forgejo"
     if isinstance(v, str): return re.sub(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)", lambda m: "now" if abs(time.mktime(time.strptime(m[0][:19], "%Y-%m-%dT%H:%M:%S")) - time.mktime(time.gmtime())) < 1800 else m[0], re.sub(r"localhost:3\d\d\d", "HOST", re.sub(r"\[[0-9a-f]{8}\]", "[a commit]", w.LABEL(folder, v))))
     return v
 def lines(v, at=""):

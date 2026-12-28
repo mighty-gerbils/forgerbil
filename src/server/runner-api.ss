@@ -110,12 +110,12 @@
     (unless t (fails! (if claims 500 401) "Error runner api getting task: task is not running")) (values t (value "SELECT run_id FROM action_run_job WHERE id = ?" (hash-ref t 'job_id)))))
 (def (retention) (setting-number "actions.ARTIFACT_RETENTION_DAYS" 90))
 (def (artifact-named run-id name path) (row "SELECT * FROM action_artifact WHERE run_id = ? AND artifact_name = ? AND artifact_path = ?" run-id name path))
-(def (new-artifact! t run-id name path days)
+(def (new-artifact! t run-id name path until) ; until: when it goes
   (in-transaction
    (lambda ()
      (let (a (artifact-named run-id name path))
-       (if a (begin (unless (memv (hash-ref a 'status) '(1 2)) (change! "action_artifact" (id-of a) 'status 1 'expired_unix (+ (now) (* 86400 days)))) (artifact-named run-id name path))
-           (begin (insert! "action_artifact" 'run_id run-id 'runner_id (hash-ref t 'runner_id) 'repo_id (hash-ref t 'repo_id) 'owner_id (hash-ref t 'owner_id) 'commit_sha (hash-ref t 'commit_sha) 'storage_path "" 'file_size 0 'file_compressed_size 0 'content_encoding "" 'artifact_path path 'artifact_name name 'status 1 'created_unix (now) 'updated_unix (now) 'expired_unix (+ (now) (* 86400 days)))
+       (if a (begin (unless (memv (hash-ref a 'status) '(1 2)) (change! "action_artifact" (id-of a) 'status 1 'expired_unix until)) (artifact-named run-id name path))
+           (begin (insert! "action_artifact" 'run_id run-id 'runner_id (hash-ref t 'runner_id) 'repo_id (hash-ref t 'repo_id) 'owner_id (hash-ref t 'owner_id) 'commit_sha (hash-ref t 'commit_sha) 'storage_path "" 'file_size 0 'file_compressed_size 0 'content_encoding "" 'artifact_path path 'artifact_name name 'status 1 'created_unix (now) 'updated_unix (now) 'expired_unix until)
                   (artifact-named run-id name path)))))))
 (def (good-name! name) (when (or (member name '("" "." "..")) (> (string-length name) 255) (not (no-nul? name)) (rx-find "[\\\\/\":<>|*?\r\n]" name)) (fails! 400 "Error checking artifact name contains invalid character")) name)
 (def (room! t) (unless (room-for? (hash-ref t 'owner_id) "size:assets:artifacts") (fails! 413 "Quota exceeded")))
@@ -195,7 +195,7 @@
            (let* ((item (joined (filter (lambda (p) (not (member p '("" "." "..")))) (string-split (text-subst (q "itemPath") "\\" "/") #\/)) "/")) (i (string-index item #\/)) (name (if i (substring item 0 i) item)) (path (if i (substring item (+ i 1) (string-length item)) item)) (days (let (s (q "retentionDays")) (if (string=? s "") (retention) (or (string->number s) (fails! 400 "Error parse retention days")))))
                   (m (rx-find "^bytes ([0-9]{1,18})-([0-9]{1,18})/([0-9]{1,18})$" (or (header rq "Content-Range") ""))))
              (right-hash! name) (good-name! name) (room! t) (unless (and (exact-integer? days) (< 0 days 100000)) (fails! 400 "Error parse retention days")) (unless m (fails! 500 "Error save upload chunk"))
-             (let* ((a (new-artifact! t run-id name path days)) (from (string->number (cadr m))) (to (string->number (caddr m))) (total (string->number (cadddr m))) (whole (let (n (string->number (or (header rq "X-Tfs-Filelength") ""))) (if (and (exact-integer? n) (> n 0)) n total))))
+             (let* ((a (new-artifact! t run-id name path (+ (now) (* 86400 days)))) (from (string->number (cadr m))) (to (string->number (caddr m))) (total (string->number (cadddr m))) (whole (let (n (string->number (or (header rq "X-Tfs-Filelength") ""))) (if (and (exact-integer? n) (> n 0)) n total))))
                (unless (<= from to) (fails! 500 "Error save upload chunk"))
                (keep-chunk! rq run-id a from to total #t) (change! "action_artifact" (id-of a) 'file_size whole 'file_compressed_size total 'content_encoding (if (equal? (header rq "Content-Encoding") "gzip") "gzip" "") 'updated_unix (now)) (gives (vector "message" "success")))))
           ((and (= (length rest) 2) (equal? (cadr rest) "download_url") (equal? method "GET"))
@@ -246,7 +246,7 @@
              (cond
               ((string=? end "CreateArtifact")
                (good-name! name)
-               (let* ((until (told "expiresAt" "expires_at")) (days (if (string=? until "") (retention) (max 1 (quotient (- (or (with-catch false (lambda () (iso-seconds until))) (+ (now) (* 86400 (retention)))) (now)) 86400)))) (a (new-artifact! t run-id name (string-append name ".zip") days)))
+               (let* ((until (told "expiresAt" "expires_at")) (at (and (not (string=? until "")) (with-catch false (lambda () (iso-seconds until))))) (a (new-artifact! t run-id name (string-append name ".zip") (if at (min 253370764800 (max 0 at)) (+ (now) (* 86400 (retention)))))))
                  (change! "action_artifact" (id-of a) 'content_encoding "application/zip" 'file_size 0 'file_compressed_size 0) (gives (vector "ok" #t "signedUploadUrl" (signed-address "UploadArtifact" name (id-of t) (id-of a))))))
               ((string=? end "FinalizeArtifact")
                (let* ((a (zip-artifact run-id name)) (checksum (told "hash" "hash")) (listed (in-folder (list-name run-id a))))

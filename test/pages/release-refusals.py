@@ -40,6 +40,12 @@ unchanged("who may not", was)
 for who in (R, N):
     is_("a draft isn't there", 404, status(who, S + "/releases/tag/v2.0")); is_("nor its file", 404, status(who, S + "/releases/download/v2.0/draft.txt")); is_("nor by its own name", 404, status(who, "/attachments/" + db("SELECT uuid FROM attachment WHERE name = 'draft.txt'")))
     for p in ("/releases", "/releases.rss", "/releases.atom", "/tags", "/tags.rss", "/tags/list", "/releases?q=draft", "/releases?q=soon"): is_("a draft isn't told of in " + p, False, b"Still a draft" in ask(who, S + p)[1] or b">v2.0<" in ask(who, S + p)[1])
+# robin writes the code of guild/closed, but has no right to its releases: a tag goes, a release with its files doesn't
+def call(method, path, fields=None):
+    try: return m.urllib.request.urlopen(m.urllib.request.Request(f"{B}/api/v1/{path}", None if fields is None else json.dumps(fields).encode(), {"Content-Type": "application/json", "Authorization": "token " + TOKENS["all"]}, method=method), timeout=60).status
+    except m.urllib.error.HTTPError as e: return e.code
+call("POST", "repos/guild/closed/contents/for-a-tag", {"content": "eA==", "message": "x"}); is_("a release of the guild's", 201, call("POST", "repos/guild/closed/releases", {"tag_name": "kept"})); is_("and a tag", 201, call("POST", "repos/guild/closed/tags", {"tag_name": "loose"}))
+is_("no release goes with its tag", 404, status(R, "/guild/closed/tags/delete", {"id": rid("kept", "closed")})); is_("it is there", True, rid("kept", "closed") != ""); is_("a tag alone goes", (200, ""), (status(R, "/guild/closed/tags/delete", {"id": rid("loose", "closed")}), rid("loose", "closed")))
 # odd forms
 was = state()
 for t in ("../x", "x.lock", "a//b", "/a", "a/", "HEAD^", "a:b", "a\nb", "@{1}", "a\x7fb", "--force", "refs/heads/../x", "\x00"): is_("no such tag: " + repr(t), 200 if t != "\x00" else 400, 200 if (s := status(D, S + "/releases/new", {**form, "tag_name": t})) == 200 else s)
@@ -64,6 +70,7 @@ is_("robin may write now", 303, status(R, S + "/releases/new", {**form, "tag_nam
 for u in (his, elsewhere, released, "x", "../../../custom/conf/app.ini", mine[:-1] + "%", "' OR 1=1 --"):
     for f in ({"files": u}, {f"attachment-del-{u}": "true"}, {f"attachment-edit-name-{u}": "taken"}, {f"attachment-edit-name-{u}": "x", f"attachment-edit-exturl-{u}": "http://evil.test/"}): is_(f"a form that names another's file: {f}", 303, status(D, S + "/releases/edit/v1.1-rc", {**form, **f}))
 is_("other files stay as they are", was, files()); is_("another's upload can't be dropped", 403, status(D, S + "/releases/attachments/remove", {"file": his})); is_("nor one of another repository", 400, status(D, S + "/releases/attachments/remove", {"file": elsewhere})); is_("still there", was, files())
+is_("nor what a release has, by the address for issues", 400, status(D, S + "/issues/attachments/remove", {"file": released})); is_("nor by that for releases", 400, status(D, S + "/releases/attachments/remove", {"file": released})); is_("it stays", was, files())
 is_("an upload is its uploader's alone", (404, 404, 200), (status(N, "/attachments/" + mine), status(R, "/attachments/" + mine), status(D, "/attachments/" + mine)))
 is_("a name with a path is only a name", "passwd", db(f"SELECT name FROM attachment WHERE uuid = '{upload(D, '../../../etc/passwd', b'x')[1]}'"))
 # what is written is shown, not run

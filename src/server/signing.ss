@@ -112,7 +112,7 @@
         (begin (as-them) (put! rq 'MustEnableTwoFactor #t 'HideNavbarLinks #t) (settings-page rq (cddr names))) (redirect "/user/settings/security")))
      ((on? (hash-ref u 'prohibit_login)) (as-them) (shut-out rq))
      ((here? '("user" "activate") '("user" "activate_email") '("user" "forgot_password") '("user" "recover_account")) (as-them) (signing-page rq (cadr names)))
-     ((not (mail-confirmed?)) (as-them) (shut-out rq))
+     ((or (not (mail-confirmed?)) (not (awaits-mail? u))) (as-them) (shut-out rq))
      (else (as-them) (activate-page rq 'Title (tr "auth.active_your_account"))))))
 
 ;; an administrator made the account, or wants another password
@@ -169,20 +169,19 @@
 ;;; The link in the mail about it. Whoever opens it has to know the password as well
 
 (def (activate-page rq . what) (apply put! rq what) (page rq 200 "user/auth/activate"))
-(def (code-user code purpose) (let* ((t (code-row code purpose)) (u (and t (user-by-id (hash-ref t 'uid))))) (values u t)))
-(def (waits? u) (and u (not (on? (hash-ref u 'is_active))) (not (on? (hash-ref u 'prohibit_login)))))
+(def (code-user code purpose) (let* ((t (code-row code purpose)) (u (and t (user-by-id (hash-ref t 'uid)))) (u (and u (or (not (string=? purpose "user_activation")) (awaits-mail? u)) u))) (values u t)))
 (def (activate rq)
   (let ((code (query rq "code")) (u (rq-user rq)))
     (if (string=? code "")
       (cond
-       ((not (waits? u)) (not-found rq)) ((not (mail-confirmed?)) (activate-page rq 'IsActivatePage #t 'ServiceNotEnabled #t)) ((mail-limited? (mail-key u)) (activate-page rq 'IsActivatePage #t 'ResendLimited #t))
+       ((not (awaits-mail? u)) (not-found rq)) ((not (mail-confirmed?)) (activate-page rq 'IsActivatePage #t 'ServiceNotEnabled #t)) ((mail-limited? (mail-key u)) (activate-page rq 'IsActivatePage #t 'ResendLimited #t))
        (else (mail-activation! u) (mail-limit! (mail-key u)) (activate-page rq 'IsActivatePage #t 'ActiveCodeLives (friendly-minutes (code-minutes)))))
       (let-values (((u t) (code-user code "user_activation"))) (if u (activate-page rq 'Code code 'NeedsPassword #t) (activate-page rq 'IsCodeInvalid #t))))))
 (def (activate! rq)
   (let* ((f (form rq)) (of (lambda (name) (let (s (form-value f name)) (if (string=? s "") (query rq name) s)))) (code (of "code")) (password (form-value f "password")) (email (form-value f "email")) (me (rq-user rq)))
     (if (string=? code "")
       (cond
-       ((not (waits? me)) (not-found rq)) ((or (string=? email "") (not (mail-confirmed?))) (redirect "/user/activate"))
+       ((not (awaits-mail? me)) (not-found rq)) ((or (string=? email "") (not (mail-confirmed?))) (redirect "/user/activate"))
        ((mail-limited? (string-append "change " (mail-key me))) (redirect "/user/activate"))
        ((with-catch (lambda (e) (if (refusal? e) (refusal-words e) (raise e))) (lambda () (in-transaction (lambda () (replace-first-email! me email) #f))))
         => (lambda (why) (wrong! rq (tr "auth.change_unconfirmed_email_error" (html why))) (activate-page rq)))
@@ -239,7 +238,7 @@
        (why (wrong! rq why) (put! rq 'IsResetForm #f) (recover-page rq))
        ((or (fault f (list (list "password" (tr-text "form.Password") 255))) (password-fault new)) => (lambda (why) (if (yes? (form-value f "scratch_code")) (put! rq 'scratch_code #t)) (wrong! rq why 'Err_Password) (recover-page rq)))
        ((and (has-codes? u)
-             (let* ((scratch? (yes? (form-value f "scratch_code"))) (r (tried (code-tries u) (lambda () (if scratch? (use-scratch! u (form-value f "token")) (use-code! u (form-value f "passcode")))))))
+             (let* ((scratch? (yes? (form-value f "scratch_code"))) (r (tried (string-append (code-tries u) " by mail") (lambda () (if scratch? (use-scratch! u (form-value f "token")) (use-code! u (form-value f "passcode")))))))
                (cond ((eq? r 'many) r) (r #f) (scratch? 'scratch) (else 'code))))
         => (lambda (why)
              (case why

@@ -74,6 +74,12 @@ for t in ("//evil.test", "https://evil.test/", "/\\evil.test", "\\/evil.test", "
     x = Who(); x.ask("/user/login?redirect_to=" + URL(t, safe="")); is_("no way to elsewhere: " + t, "/", "/" if (to := x.ask("/user/login", {"user_name": "drew", "password": w.PASS})[1]) == t == "/%2f%2fevil.test" else to)
 Who().join("Late"); late, his = code("activate", "late@example.test"), code("recover_account", "robin@example.test"); db("UPDATE forgejo_auth_token SET expiry = 1000", True); r = Who().ask("/user/activate", {"code": late, "password": P}); is_("too late", (True, "0"), (bad_code in r[2], db("SELECT is_active FROM user WHERE lower_name = 'late'")))
 r = Who().ask("/user/recover_account", {"code": his, "password": "taken-Pass-1"}); is_("too late to reset", (True, True), (bad_code in r[2], Who().login("robin", w.PASS)))
+# who was active once and is shut out by an administrator: no link in an old mail, and no new one, lets them in again
+g = Who(); g.join("Gus"); g.login("Gus"); old = code("activate", "gus@example.test"); is_("Gus waits", True, "unconfirmed email address" in g.ask("/")[2]); db("UPDATE email_address SET is_activated = 1 WHERE lower_email = 'gus@example.test'", True); n = count_mails("gus@example.test")
+r = Who().ask("/user/activate", {"code": old, "password": P}); is_("shut out: the old link", (True, "0"), (bad_code in r[2], db("SELECT is_active FROM user WHERE lower_name = 'gus'"))); is_("no new one", (404, 404, n), (g.ask("/user/activate")[0], g.ask("/user/activate", {"email": "gus2@example.test"})[0], count_mails("gus@example.test"))); is_("nor is one offered", False, "unconfirmed email address" in g.ask("/")[2])
+db("UPDATE email_address SET is_activated = 0 WHERE lower_email = 'gus@example.test'", True); Who().ask("/user/activate", {"code": old, "password": P}); is_("who does wait gets in by it", "1", db("SELECT is_active FROM user WHERE lower_name = 'gus'"))
+# the address that stands for a hidden one is its owner's
+n = people(); [Who().join("Hal", e) for e in ("drew@noreply.localhost", "DREW@NoReply.localhost", "nobody@noreply.localhost")]; is_("nobody signs up with another's hidden address", n, people()); Who().join("Hal", "hal@noreply.localhost"); is_("with one's own", str(int(n) + 1), people())
 is_("the log has no code, no password", [], [x for x in (P, w.PASS, one.split(":")[1], reset.split(":")[1]) if x in (lambda r: r.stdout + r.stderr)(subprocess.run(["podman", "logs", "forgerbil-dev"], capture_output=True, text=True))])
 # another password first
 d = Who(); d.login("drew", w.PASS); db("UPDATE user SET must_change_password = 1 WHERE id = 1", True)
@@ -90,4 +96,8 @@ for e in ("e@example.test", "e@notgood.test", "e@good.test.evil", "e@x.good.test
 is_("only these domains", n, people()); x = Who(); x.join("Eve", "e@good.test"); Who().join("Bea", "b@a.fine.test"); is_("those they are", str(int(n) + 2), people()); is_("an administrator has to let in", ("0", False, 401), (db("SELECT is_active FROM user WHERE lower_name = 'eve'"), x.inside(), basic("Eve", P))); x.login("Eve"); is_("until then nothing", False, x.inside())
 start("[service]\nENABLE_INTERNAL_SIGNIN = false\n"); is_("no passwords here", (403, False), ((x := Who()).ask("/user/login", {"user_name": "drew", "password": w.PASS})[0], x.inside()))
 start(""); x = Who(); x.join("Eve"); is_("without a mail server one is in at once", ("1", True), (db("SELECT is_active FROM user WHERE lower_name = 'eve'"), x.inside()))
+mine = lambda: db("SELECT lower_email FROM email_address WHERE uid = (SELECT id FROM user WHERE lower_name = 'eve') ORDER BY id").split("\n")[1:]
+for e in ("drew@noreply.localhost", "Kim@NoReply.localhost"):
+    x.ask("/user/settings/account/email", {"email": e}); r = Who().ask("/api/v1/user/emails", json.dumps({"emails": [e]}).encode(), Content_Type="application/json", Authorization="Basic " + base64.b64encode(f"Eve:{P}".encode()).decode()); is_("nobody adds another's hidden address, by page or API: " + e, (422, [""]), (r[0], mine() or [""]))
+x.ask("/user/settings/account/email", {"email": "eve@noreply.localhost"}); is_("but one's own", ["eve@noreply.localhost"], mine())
 print(f"{count} checks, {bad} failed"); sys.exit(bad > 0)

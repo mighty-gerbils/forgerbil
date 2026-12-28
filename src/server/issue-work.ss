@@ -70,7 +70,8 @@
       (let* ((other (issue-by-id (number-in form "removeDependencyID"))) (way (go-text (form-value form "dependencyType"))))
         (cond
          ((not (member way '("blockedBy" "blocking"))) (plain 400 "GetDependencyType\n"))
-         ((not other) (no "dep_not_exist"))
+         ;; one in another repository is changed too, and gets a line: who can't read it changes nothing there, and what waits is its writers' to say
+         ((not (let (there (and other (repo-by-id (hash-ref other 'repo_id)))) (and there (can? (mode-of u (id-of there)) there (if (pull? other) 3 2) (if (string=? way "blocking") 2 1))))) (no "dep_not_exist"))
          ((if (string=? way "blockedBy") (undepend! u i other) (undepend! u other i from: i)) (back-to repo i))
          (else (no "dep_not_exist")))))
      (else (not-found rq)))))

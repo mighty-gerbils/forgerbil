@@ -1,7 +1,7 @@
 ;;; lfs-away.ss: files kept in LFS on other servers: brought here with a repository, and sent to where it is pushed (modules/lfs/client.go,
 ;;; http_client.go, endpoint.go, modules/repository/repo.go). A SECURITY BOUNDARY: another server says where a file lies, so each address it names
-;;; is looked at like one that somebody typed; and a file this server has already is only given to who may read a repository that has it, else it
-;;; has to come from there, whole and by its right name. Nothing here is asked inside a transaction.
+;;; is looked at like one that somebody typed; and a file has to come from there, whole and by its right name, also when this server has it already:
+;;; who writes there may name any file, and whoever brings that here may read more than those who then see it. Nothing here is asked inside a transaction.
 (import :std/io :std/string/misc :std/encoding/json "../text/patterns" "../template/value" "settings" "helpers" "db" (only-in "quota" room-for?) "git" "model" (only-in "web" log-line) (only-in "issue-write" id-of)
         (only-in "hook-sender" ask-by make-rules read-by-parts why) "mirror-rows" "remotes" (only-in "forges" where-allowed tls parsed-answer whole-answer whole-setting fault-of-forge? fault-of-forge-words) (only-in "storage" kept-whole) "lfs")
 (export lfs-endpoint check-endpoint! bring-lfs! send-lfs!)
@@ -56,12 +56,11 @@
 ;;; Bringing. What can't be had is said in the log and tried again the next time; the repository is there all the same
 
 (def (bring-lfs! repo doer endpoint until)
-  (let* ((id (id-of repo)) (most (largest-lfs)) (reads? (lambda (owner repo) (can? (access-mode doer owner repo) repo 1 1))) (room? (lambda () (room-for? (hash-ref repo 'owner_id) "size:git:lfs"))))
+  (let* ((id (id-of repo)) (most (largest-lfs)) (room? (lambda () (room-for? (hash-ref repo 'owner_id) "size:git:lfs"))))
     (try repo "bringing its files"
       (lambda ()
         (let* ((there (filter (lambda (f) (not (lfs-row id (car f)))) (each-once (map cdr (pointers-in (repo-path repo))))))
-               (small (filter (lambda (f) (or (zero? most) (<= (cdr f) most))) there))
-               (wanted (filter (lambda (f) (not (and (lfs-there? (car f) (cdr f)) (reachable? (car f) reads?) (room?) (not (take-lfs! id (car f) (cdr f) void #f))))) small)))
+               (wanted (filter (lambda (f) (or (zero? most) (<= (cdr f) most))) there)))
           (cond
            ((null? wanted) (void))
            ((not endpoint) (error "there is no address to get them from"))

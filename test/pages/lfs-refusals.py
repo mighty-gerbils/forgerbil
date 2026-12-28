@@ -32,6 +32,8 @@ pointer = f"version https://git-lfs.github.com/spec/v1\noid sha256:{sha(H)}\nsiz
 media = lambda who, p: api(who, "GET", p, status=False); is_("shows the pointer only", (200, pointer), media("robin-all", f"repos/{F}/media/p.bin")); is_("by page", (200, pointer), page("robin", f"/{F}/media/branch/main/p.bin")[:2]); is_("not in the page", False, "hidden from" in page("robin", f"/{F}/src/branch/main/p.bin")[1])
 page("robin", f"/{F}/settings/lfs/pointers/associate", {"oid": f"{sha(H)} {len(H)}"}); is_("nor taken by the settings", was, all_()); s, t, _ = page("robin", f"/{F}/settings/lfs/pointers"); is_("nor offered there", (200, False), (s, "associate" in t and f'value="{sha(H)}' in t)); is_("404 there", 404, page("robin", f"/{F}/settings/lfs/show/{sha(H)}")[0])
 
+is_("files that go to LFS by the API", 201, api("all", "POST", f"repos/{S}/contents/.gitattributes", {"content": b64("*.big filter=lfs diff=lfs merge=lfs -text\n"), "message": "m"})); is_("no larger ones that way", True, api("all", "POST", f"repos/{S}/contents/x.big", {"content": b64(b"x" * 3000001), "message": "m"}) in (413, 422)); is_("none was kept", was, all_())
+
 # names and sizes that aren't
 for o in ("../../forgejo.db", "..%2f..%2fforgejo.db", "%2e%2e", "a" * 63, "a" * 65, "A" * 64, "g" * 64, "a" * 63 + "%00", sha(A)[:62] + "..", "%0a" + sha(A)):
     is_(f"not a name: {o[:20]}", True, {ask("drew", "GET", S, "objects/" + o), ask("drew", "PUT", S, f"objects/{o}/3", b"abc")} <= {400, 404, 422})

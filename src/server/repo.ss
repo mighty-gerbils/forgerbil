@@ -50,8 +50,8 @@
                     (and bytes (text? bytes)
                       (let* ((lines (lines-of (text-of bytes))) (there (- (length lines) (- first 1))))
                         (and (> there 0)
-                          (let*-values (((wanted) (- last (- first 1))) ((some) (take (list-tail lines (- first 1)) (min wanted most there))) ((l _) (file-colours path #f (string-concatenate some))))
-                            [(or l (map (lambda (l) (let-values (((h f) (mark-odd l))) (cons h f))) some)) (> wanted most) (not (string=? (shown-as path) ""))]))))))))))))))
+                          (let*-values (((wanted) (- last (- first 1))) ((some) (take (list-tail lines (- first 1)) (min wanted most there))) ((small?) (<= (foldl (lambda (l n) (+ n (string-length l))) 0 some) 65536)) ((l _) (if small? (file-colours path #f (string-concatenate some)) (values #f #f))))
+                            (and small? [(or l (map (lambda (l) (let-values (((h f) (mark-odd l))) (cons h f))) some)) (> wanted most) (not (string=? (shown-as path) ""))])))))))))))))))
 ;; for a file of the repository: #1 is no issue there, and no more than a hundred commits are looked for
 (def (document-names repo doer directory)
   (let ((n (reference-names repo doer directory)) (left 100))
@@ -229,7 +229,7 @@
 
 (def (signature name email time zone) (new-object 'Signature 'Name name 'Email email 'When (make-moment time zone)))
 (def (commit-object c)
-  (new-object 'Commit 'Message (lambda () (commit-message c)) 'CommitMessage (commit-message c) 'Summary (first-line (commit-message c)) 'Signature (void)
+  (new-object 'Commit 'Message (lambda () (commit-message c)) 'CommitMessage (commit-message c) 'Summary (let (s (first-line (commit-message c))) (if (> (string-length s) 2000) (string-append (substring s 0 2000) "…") s)) 'Signature (void)
     'Author (signature (commit-author-name c) (commit-author-email c) (commit-author-time c) (commit-author-zone c)) 'Committer (signature (commit-committer-name c) (commit-committer-email c) (commit-committer-time c) (commit-committer-zone c)) 'ParentCount (length (commit-parents c))))
 (def (first-line m) (let (i (string-index m #\newline)) (if i (substring m 0 i) m)))
 
@@ -443,7 +443,7 @@
       'RawFileLink (if lfs (string-append (repo-link* rq) ".git/info/lfs/objects/" lfs "/" (url-base64 (string->utf8 (entry-name e)))) ""))
     (when (text? bytes) (if (< size 8388608) (show-text! rq (entry-name e) bytes folder) (put! rq 'IsFileTooLarge #t 'IsTextFile #t 'FileSize size)))))
 
-;; what is wrong with a file, said above it: (lambda (path text) …) => words, or #f
+;; what is wrong with a file, said above it: (lambda (path text repo-id) …) => words, or #f
 (def file-warnings (make-parameter []))
 ;; (path text) => a sentence and a list of more, or #f
 (def file-faults (make-parameter [(lambda (path s) (and (funding-path? path) (funding-faults s)))]))
@@ -464,7 +464,7 @@
     (put! rq 'IsViewFile #t 'HideRepoInfo #t 'Title title 'OpenGraphTitle title 'OpenGraphURL (string-append (app-url) (hash-ref data 'Link)) 'OpenGraphNoDescription #t 'FileName name 'FileIsSymlink (equal? (entry-mode e) "120000") 'RawFileLink raw 'FileSize size 'IsLFSFile (and lfs #t)
       'IsTextFile (and text? (not svg?)) 'IsRepresentableAsText text? 'IsDisplayingSource source? 'IsDisplayingRendered (not source?) 'IsTextSource (and text? (or source? (not svg?))) 'IsImageFile svg? 'CanCopyContent text? 'IsExecutable (equal? (entry-mode e) "100755") 'EscapeStatus plain-status 'HasSourceRenderedToggle (or markup? svg?)
       'CanEditFile (and text? may-edit? (not lfs) (not locked?)) 'CanDeleteFile (and may-edit? (not locked?)) 'EditFileTooltip (if lfs (tr "repo.editor.cannot_edit_lfs_files") (if text? (tip "repo.editor.edit_this_file" "repo.editor.fork_before_edit") (tr "repo.editor.cannot_edit_non_text_files"))) 'DeleteFileTooltip (tip "repo.editor.delete_this_file" "repo.editor.must_have_write_access"))
-    (when (and text? (not large?)) (let (l (filter-map (lambda (look) (look path (text-of bytes))) (file-warnings))) (unless (null? l) (put! rq 'FileWarning (joined l "\n")))))
+    (when (and text? (not large?)) (let (l (filter-map (lambda (look) (look path (text-of bytes) repo-id)) (file-warnings))) (unless (null? l) (put! rq 'FileWarning (joined l "\n")))))
     (when (and text? (not large?))          ; the first of these that finds something
       (let (f (ormap (lambda (look) (look path (text-of bytes))) (file-faults))) (when f (put! rq 'FileError (car f)) (when (pair? (cdr f)) (put! rq 'FileErrorDetails (cdr f))))))
     (when (and (string=? path ".gitmodules") (> size 65536)) (put! rq 'FileWarning (tr "repo.view.gitmodules_too_large")))

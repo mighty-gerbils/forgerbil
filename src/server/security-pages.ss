@@ -88,7 +88,7 @@
        ((not secret) (told rq at "error" (words "settings.twofa_failed_get_secret")))
        ((not (right-step secret (string-trim (form-value f "passcode")))) (told rq at "error" (words "settings.passcode_invalid")))
        (else
-        (let (scratch (in-transaction (lambda () (and (eq? again? (has-codes? u)) (enroll! u secret)))))
+        (let (scratch (in-transaction (lambda () (and (eq? again? (has-codes? u)) (enroll! u secret (string-trim (form-value f "passcode")))))))
           (take-kept! (rq-session rq) 'enrolling) (unless scratch (raise (back rq "error" (words "settings.twofa_is_enrolled")))) ; somebody was faster
           (log-line "one-time codes switched on: " (hash-ref u 'name))
           (mailed! u "auth/totp_enrolled" "mail.totp_enrolled.subject" 'HasWebAuthn (has-security-key? u)) (back rq "success" (words "settings.twofa_enrolled" scratch))))))))

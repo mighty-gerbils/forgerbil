@@ -49,9 +49,8 @@
 (def (stale-for? directory pr commit)
   (let ((head (commit-id directory (head-ref pr))) (base (branch-commit directory (text (hash-ref pr 'base_branch)))))
     (and (not (equal? head commit)) (or (not head) (not base) (eq? 'yes (differs? directory head commit base))))))
-(def (differs? directory head commit base)  ; yes or no; what git can't say is a yes, and isn't kept
-  (with-catch (lambda (_) 'yes)
-    (lambda () (remembered [directory 'differs head commit base] (lambda () (let-values (((code out _) (whole-git directory ["diff" "--name-only" "-z" head commit base "--"] seconds: (if (in-one?) 5 120)))) (if (and (eqv? code 0) (zero? (u8vector-length out))) 'no 'yes)))))))
+(def (differs? directory head commit base)  ; yes or no; a yes isn't kept: it may be git that couldn't say
+  (or (remembered [directory 'differs head commit base] (lambda () (and (not (brings-other? directory base commit head)) 'no))) 'yes))
 ;; the same once more, in the transaction that keeps the review: commits may have come since its caller asked, and those nobody approved
 (def (moved-since? i commit) (let* ((pr (row "SELECT * FROM pull_request WHERE issue_id = ?" (id-of i))) (base (and pr (repo-by-id (hash-ref pr 'base_repo_id))))) (and base (stale-for? (repo-path base) pr commit))))
 ;; words for a review that is still being written, which nobody else sees. => its id

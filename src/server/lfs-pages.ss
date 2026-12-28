@@ -9,7 +9,7 @@
 (def media-type "application/vnd.git-lfs+json")
 (def (lfs-json status v . headers) (make-answer status (append headers (list (cons "Content-Type" media-type))) (string->utf8 (string-append (go-json v) "\n"))))
 (def names '((200 . "OK") (400 . "Bad Request") (401 . "Unauthorized") (403 . "Forbidden") (404 . "Not Found") (413 . "Request Entity Too Large") (415 . "Unsupported Media Type") (416 . "Requested Range Not Satisfiable") (422 . "Unprocessable Entity") (500 . "Internal Server Error")))
-(def (said status (words* (cdr (assv status names))) . headers) (apply lfs-json status (vector "Message" words* "documentation_url" "https://codeberg.org/forgejo/forgejo/issues") headers))
+(def (said status (words* (cdr (assv status names))) . headers) (apply lfs-json status (vector "Message" words* "documentation_url" "https://git.cons.io/mighty-gerbils/forgerbil/issues") headers))
 (def ask-again '("WWW-Authenticate" . "Basic realm=gitea-lfs"))
 
 ;;; Who asks

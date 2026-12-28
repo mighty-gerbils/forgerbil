@@ -56,18 +56,18 @@
 (def (pub-base at) (string-append (registry-address at) "/api/packages"))
 (def (pub-version at name v) (let (spec (hash-get (metadata v) "pubspec")) (without-empty 'always "version" (hash-ref v 'version) 'always "archive_url" (string-append (pub-base at) "/" (path-escape name) "/files/" (path-escape (hash-ref v 'version)) ".tar.gz") 'always "published" (made v) "pubspec" (and spec (as-go spec)))))
 (def (read-pubspec path)                    ; => name version metadata
-  (let ((spec #f) (readme ""))
+  (let ((spec #f) (readme #f))
     (read-tar path
       (lambda (name size read)
-        (cond ((string=? name "pubspec.yaml") (when (> size 131072) (loses! 400 "Pubspec file is too large")) (set! spec (read 131072)) #f)
-              ((string=? (string-downcase name) "readme.md") (set! readme (file-text (read 1048576))) #f) (else #f))))
+        (cond ((string=? name "pubspec.yaml") (when spec (bad-archive "it says twice what it is")) (when (> size 131072) (loses! 400 "Pubspec file is too large")) (set! spec (read 131072)) #f)
+              ((and (not readme) (string=? (string-downcase name) "readme.md")) (set! readme (file-text (read 1048576))) #f) (else #f))))
     (unless spec (loses! 400 "Pubspec file is missing"))
     (let* ((h (yaml-of spec)) (name (get-text h "name")) (version (let (v (hash-get (yaml-of spec #t) "version")) (and v (read-version (chart-text v) #t)))))
       (unless (rx-find "^[a-zA-Z_][a-zA-Z0-9_]*$" name) (loses! 400 "package name is invalid"))
       (unless version (loses! 400 "package version is invalid"))
       [name (version-text version)
        (without-empty "description" (get-text h "description") "project_url" (web-link (get-text h "homepage")) "repository_url" (web-link (get-text h "repository"))
-         "documentation_url" (web-link (get-text h "documentation")) "readme" readme 'always "pubspec" (as-go h))])))
+         "documentation_url" (web-link (get-text h "documentation")) "readme" (or readme "") 'always "pubspec" (as-go h))])))
 (define-registry! "pub" pub-fault
   (lambda (at method rest)
     (def get? (equal? method "GET"))
@@ -142,15 +142,17 @@
 
 ;;; CRAN, for R: src/contrib/PACKAGES[.gz], src/contrib/<file>, PUT src; bin/<platform>/contrib/<version of R>/…, PUT bin?platform=…&rversion=…
 
-(def (comma-list s) (map string-trim (split-by s ", ")))
-(def (split-by s by) (let (i (text-at s by)) (if i (cons (substring s 0 i) (split-by (substring s (+ i (string-length by)) (string-length s)) by)) [s])))
+(def (comma-list s)                         ; parted by ", "
+  (let (n (string-length s))
+    (let loop ((i 0) (from 0) (out []))
+      (cond ((>= (+ i 1) n) (map string-trim (reverse (cons (substring s from n) out)))) ((and (char=? (string-ref s i) #\,) (char=? (string-ref s (+ i 1)) #\space)) (loop (+ i 2) (+ i 2) (cons (substring s from i) out))) (else (loop (+ i 1) from out))))))
 (def (read-r-description s)                 ; => name version metadata
   (let (h (make-hash-table))
-    (def (keep! field) (let (i (string-index field #\:)) (when i (hash-put! h (string-trim (substring field 0 i)) (string-trim (substring field (+ i 1) (string-length field)))))))
-    (let loop ((l (string-split s #\newline)) (field ""))
+    (def (keep! parts) (let* ((field (string-concatenate (reverse parts))) (i (string-index field #\:))) (when i (hash-put! h (string-trim (substring field 0 i)) (string-trim (substring field (+ i 1) (string-length field)))))))
+    (let loop ((l (string-split s #\newline)) (field []))
       (if (null? l) (keep! field)
         (let (line (string-trim (car l)))
-          (cond ((string=? line "") (loop (cdr l) field)) ((rx-find "^\\S+:" line) (keep! field) (loop (cdr l) line)) (else (loop (cdr l) (string-append field " " line)))))))
+          (cond ((string=? line "") (loop (cdr l) field)) ((rx-find "^\\S+:" line) (keep! field) (loop (cdr l) [line])) (else (loop (cdr l) (cons* line " " field)))))))
     (let* ((of (lambda (k) (hash-ref h k ""))) (l-of (lambda (k) (if (hash-key? h k) (comma-list (of k)) []))) (name (of "Package")) (version (of "Version")))
       (unless (rx-find "^[a-zA-Z][a-zA-Z0-9.]*[a-zA-Z0-9]$" name) (loses! 400 "package name is invalid"))
       (unless (rx-find "^[0-9]+(?:[.\\-][0-9]+){1,3}$" version) (loses! 400 "package version is invalid"))
@@ -214,6 +216,7 @@
             (with-catch (lambda (e) (if (or (fault? e) (bad-archive? e)) (raise e) (loses! 400 "package structure is invalid"))) (lambda () (zstd-unpacked (zip-file path z 33554432) 67108864))))
           (unpacked-by "/usr/bin/bunzip2" "-c" path))
         (lambda (name size read)
+          (when (or (and index (string=? name "info/index.json")) (and about (string=? name "info/about.json"))) (bad-archive "it says twice what it is"))
           (cond ((string=? name "info/index.json") (set! index (json-of (file-text (read 1048576))))) ((string=? name "info/about.json") (set! about (json-of (file-text (read 1048576))))))
           (and index about)))))
     (unless index (loses! 400 "package structure is invalid"))
@@ -375,7 +378,7 @@
 (def (swift-fault status words*) (make-answer status (list '("Content-Type" . "application/problem+json") swift-version) (string->utf8 (string-append (go-json (vector "status" status "detail" words*)) "\n"))))
 (def (short-version v) (let (l (car v)) (string-append (number->string (car l)) "." (number->string (cadr l)) (if (zero? (caddr l)) "" (string-append "." (number->string (caddr l)))))))
 (def (read-swift path about)                ; => what is kept, and the addresses of its repositories
-  (let (found (make-hash-table))
+  (let ((found (make-hash-table)) (n 0))
     (from-archive
      (lambda ()
        (for-each
@@ -383,7 +386,7 @@
           (let (m (rx-find "^Package(?:@swift-([0-9]+(?:\\.[0-9]+)?(?:\\.[0-9]+)?))?\\.swift$" (base-name (zipped-name z))))
             (when m
               (when (> (zipped-size z) 131072) (loses! 400 "Package.swift file is too large"))
-              (when (> (hash-length found) 50) (loses! 400 "manifest version is invalid"))
+              (set! n (+ n 1)) (when (> n 50) (loses! 400 "manifest version is invalid"))
               (let* ((s (file-text (zip-file path z 131072))) (tools (rx-find "^// swift-tools-version:([0-9]+(?:\\.[0-9]+)?(?:\\.[0-9]+)?)" s)) (short (lambda (x) (short-version (or (read-version x #t) (loses! 400 "manifest version is invalid"))))))
                 (hash-put! found (string->symbol (if (cadr m) (short (cadr m)) "")) (without-empty 'always "content" s "tools_version" (if tools (short (cadr tools)) "")))))))
         (zip-entries path))))
@@ -464,8 +467,9 @@
             (else (let (b (marshalled (caddr v))) (byte 117) (name (cadr v)) (number (u8vector-length b)) (bytes b)))))
     (byte 4) (byte 8) (go v) (get-output-u8vector out)))
 (def (list-index* s l) (let loop ((l l) (i 0)) (cond ((null? l) #f) ((string=? (car l) s) i) (else (loop (cdr l) (+ i 1))))))
+;; what a gem needs is written into lines for others' programs: nothing in it may end one or part it otherwise
 (def (requirements r)                       ; [[">=", {version: "0"}] …]
-  (filter-map (lambda (x) (and (list? x) (= (length x) 2) (string? (car x)) (hash-table? (cadr x)) (let (v (hash-get (cadr x) "version")) (and (string? v) (not (and (string=? (car x) ">=") (string=? v "0"))) (vector "restriction" (car x) "version" v))))) (get-list r "requirements")))
+  (filter-map (lambda (x) (and (list? x) (= (length x) 2) (string? (car x)) (hash-table? (cadr x)) (let (v (hash-get (cadr x) "version")) (and (string? v) (or (and (member (car x) '("=" "!=" ">" "<" ">=" "<=" "~>")) (rx-find "^[0-9A-Za-z.\\-]*$" v)) (loses! 400 "package requirement is invalid")) (not (and (string=? (car x) ">=") (string=? v "0"))) (vector "restriction" (car x) "version" v))))) (get-list r "requirements")))
 (def (read-gem path)                        ; => name version platform metadata
   (let* ((packed (or (read-tar path (lambda (name size read) (and (string=? name "metadata.gz") (read 4194304)))) (loses! 400 "metadata.gz file is missing")))
          (h (yaml-of (from-archive (lambda () (let (b (call-with-reader* packed (cut read-up-to <> 8388609))) (if (> (u8vector-length b) 8388608) (bad-archive "a file in it is too big") b)))) #t))
@@ -473,7 +477,7 @@
     (unless (and (plain-name? name) (not (rx-find "[\\s,|]" name))) (loses! 400 "package name is invalid"))
     (unless (rx-find "^[0-9]+(?:\\.[0-9a-zA-Z]+)*(?:-[0-9A-Za-z\\-]+(?:\\.[0-9A-Za-z\\-]+)*)?$" version) (loses! 400 "package version is invalid"))
     (unless (rx-find "^[A-Za-z0-9._\\-]*$" (of "platform")) (loses! 400 "package platform is invalid"))
-    (let* ((deps (filter hash-table? (get-list h "dependencies"))) (these (lambda (runtime?) (filter-map (lambda (d) (and (eq? runtime? (string=? (get-text d "type") ":runtime")) (vector "name" (get-text d "name") "version" (requirements (get-table d "requirement"))))) deps))))
+    (let* ((deps (filter hash-table? (get-list h "dependencies"))) (these (lambda (runtime?) (filter-map (lambda (d) (and (eq? runtime? (string=? (get-text d "type") ":runtime")) (or (rx-find "^[A-Za-z0-9._\\-]+$" (get-text d "name")) (loses! 400 "package dependency is invalid")) (vector "name" (get-text d "name") "version" (requirements (get-table d "requirement"))))) deps))))
       [name version (of "platform")
        (without-empty "platform" (of "platform") "description" (of "description") "summary" (of "summary") "authors" (get-texts h "authors") "licenses" (get-texts h "licenses") "required_ruby_version" (requirements (get-table h "required_ruby_version"))
          "required_rubygems_version" (requirements (get-table h "required_rubygems_version")) "project_url" (web-link (of "homepage")) "runtime_dependencies" (these #t) "development_dependencies" (these #f))])))
@@ -487,7 +491,7 @@
 (def (written l) (joined (map (lambda (r) (string-append (get-text r "restriction") " " (get-text r "version"))) (if (null? l) [(hash ("restriction" ">=") ("version" "0"))] l)) "&"))
 (def (gem-info name l)
   (string-append "---\n"
-    (apply string-append
+    (string-concatenate
       (map (lambda (v)
              (let* ((m (metadata v)) (platform (get-text m "platform")) (f (file-named v (gem-file name (hash-ref v 'version) platform))) (b (and f (blob-by-id (hash-ref f 'blob_id)))) (more (lambda (k title) (let (l (get-list m k)) (if (null? l) "" (string-append "," title ":" (written l)))))))
                (string-append (hash-ref v 'version) (if (member platform '("" "ruby")) "" (string-append "-" platform)) " " (joined (map (lambda (d) (string-append (get-text d "name") ":" (written (get-list d "version")))) (get-list m "runtime_dependencies")) ",")

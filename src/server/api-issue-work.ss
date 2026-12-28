@@ -80,9 +80,10 @@
     (let (u (or (user-by-name name) (missing)))
       (unless (or (admin? c) (eqv? (row-id u) (row-id (call-user c)))) (refuse "query by user not allowed; not enough rights"))
       (ok (map (cut time-json c <> #t) (rows "SELECT tracked_time.* FROM tracked_time JOIN issue ON issue.id = tracked_time.issue_id WHERE issue.repo_id = ? AND tracked_time.user_id = ? AND tracked_time.deleted = FALSE ORDER BY tracked_time.id" (row-id (call-repo c)) (row-id u)))))))
-;; one's own times are told also where one may no longer read: the issue itself then isn't
+;; one's own times are told also where one may no longer read: the issue itself then isn't, nor to a token that can't read issues, unless everybody may
 (def (sees-issue? c id)
-  (let* ((i (issue-by-id id)) (r (and i (repo-by-id (hash-ref i 'repo_id))))) (and r (can? (mode-by c (user-by-id (hash-ref r 'owner_id)) r) r (unit-of i) 1))))
+  (let* ((i (issue-by-id id)) (r (and i (repo-by-id (hash-ref i 'repo_id)))) (scope (call-scope c)))
+    (and r (or (not scope) (has-scope? scope #f "issue") (can? (access-mode #f (user-by-id (hash-ref r 'owner_id)) r) r (unit-of i) 1)) (can? (mode-by c (user-by-id (hash-ref r 'owner_id)) r) r (unit-of i) 1))))
 (define-api! "GET" "user/times" ["user"]
   (lambda (c)
     (signed! c)

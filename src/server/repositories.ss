@@ -183,7 +183,7 @@
        (when init?
          (let* ((row (hash (owner_name (hash-ref owner 'name)) (name name))) (who (identity owner)) (https (string-append (app-url) (hash-ref owner 'name) "/" name ".git"))
                 (readme (readme-text (if (string=? (of "readme") "") "Default" (of "readme")) (list (cons "Name" name) (cons "Description" (of "description")) (cons "CloneURL.SSH" (ssh-link row)) (cons "CloneURL.HTTPS" https) (cons "OwnerName" (hash-ref owner 'name)))))
-                (ignored (string-append* (map (lambda (n) (string-append "# ---> " n "\n" (option-text "gitignore" n) "\n")) (if (string=? (of "gitignores") "") [] (string-split (of "gitignores") #\,)))))
+                (ignored (string-append* (map (lambda (n) (string-append "# ---> " n "\n" (option-text "gitignore" n) "\n")) (if (string=? (of "gitignores") "") [] (once-each (string-split (of "gitignores") #\,))))))
                 (license (if (string=? (of "license") "") "" (license-text (of "license") (hash-ref owner 'name) (cdr who) name))) (line (lambda (file s) (if (string=? s "") [] [(file-line aside file "100644" (string->utf8 s))]))))
            (first-commit! doer (trust-number (of "trust")) aside #f (append [(file-line aside "README.md" "100644" (string->utf8 readme))] (line ".gitignore" ignored) (line "LICENSE" license)) (identity doer) branch)))
        (finish-folder! aside (shown? private? owner))
@@ -194,6 +194,7 @@
                         (for-each (lambda (l) (with ([name colour words exclusive?] l) (new-label! repo name words colour exclusive?))) labels)
                         repo))))
          (announced! doer (if init? (branches-known! repo doer) repo)))))))
+(def (once-each l) (let (seen (make-hash-table-string)) (filter (lambda (s) (and (not (hash-get seen s)) (begin (hash-put! seen s #t) #t))) l))) ; a form may name one a million times
 (def (announced! doer repo) (tell! doer repo 'repository "created") repo)
 (def (check-free! owner name)               ; before the work; the transaction looks again
   (when (repo-by-name owner name) (fault! 'exists name)) (when (in-the-way? (folder-of owner name)) (fault! 'files name)))

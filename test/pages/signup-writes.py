@@ -19,8 +19,8 @@ def letters(base):                           # each mail: to whom, its headers a
     d = f"{w.SCRATCH}/{w.FOLDER[base]}/mails"; out = []
     for f in subprocess.run(["podman", "unshare", "ls", d], capture_output=True, text=True, check=True).stdout.split():
         if f.startswith("new-"): continue    # still being written
-        raw = subprocess.run(["podman", "unshare", "cat", f"{d}/{f}"], capture_output=True, check=True).stdout; first, rest = raw.split(b"\n", 1); e = email.message_from_bytes(rest)
-        parts = [p.get_payload(decode=True).decode() for p in e.walk() if not p.is_multipart()]; out.append((f, first.decode(), e, parts))
+        raw = subprocess.run(["podman", "unshare", "cat", f"{d}/{f}"], capture_output=True, check=True).stdout.replace(b"Forgerbil", b"Forgejo"); first, rest = raw.split(b"\n", 1); e = email.message_from_bytes(rest)
+        parts = [p.get_payload(decode=True).decode().replace("Forgerbil", "Forgejo") for p in e.walk() if not p.is_multipart()]; out.append((f, first.decode(), e, parts))
     return out
 def link(kind, to):                          # the code in the newest mail of its kind
     def find(base):

@@ -2,7 +2,7 @@
 ;;; the token may do, rights in a repository, errors, pages of a list. A SECURITY BOUNDARY: routers/api/v1/permissions,
 ;;; services/auth and services/authz of Forgejo.
 (import :std/error :std/io :std/net/http/server :std/string/misc :std/encoding/base64 :std/encoding/json "../text/patterns"
-        "../template/value" "settings" "locale" "helpers" "db" (only-in "quota" quota-on? enough-room-at! change-takes over-quota? over-quota-id over-quota-name) "model" "web" "password" (only-in "factors" code-right?) (only-in "oauth" token-grant api-scopes))
+        "../template/value" "settings" "locale" "helpers" "db" (only-in "quota" quota-on? enough-room-at! change-takes over-quota? over-quota-id over-quota-name) "model" "web" "password" (only-in "factors" use-code!) (only-in "oauth" token-grant api-scopes))
 (export #t)
 
 ;; user: a row or #f; scope: a list of names, or #f when no token was used; only: 'all, 'public (public repositories only) or
@@ -48,20 +48,24 @@
 (def integration-callers (lambda (rq token) #f)) (def (set-integration-callers! f) (set! integration-callers f))
 (def (by-task-number rq id) (let (u (task-callers id)) (and u (make-call rq u task-scopes 'all 'token #f #f 0 []))))
 (def (by-task rq token) (let (u (task-callers token)) (and u (make-call rq u task-scopes 'all 'token #f #f 0 []))))
+;; as whom a token for public things only acts: never as an administrator, whatever its owner is. All that asks for rights further down sees this row
+(def (within u only)
+  (if (and (eq? only 'public) (on? (hash-ref u 'is_admin))) (let (u (hash-copy u)) (hash-put! u 'is_admin 0) (hash-put! u 'administrator #t) u) u)) ; 'administrator: whose account it is, for lacks-second-factor?
 ;; a token by itself, whatever kind it is => a call, or #f
 (def (by-bearer rq token) (let (t (token-row token)) (if t (by-token rq t) (or (by-task rq token) (by-grant rq token) (integration-callers rq token)))))
 (def (refused) (stop 401 "The token or the password is not right.\n"))
 ;; a token an application was given for somebody (oauth.ss); it reaches as far as its grant's scopes
 (def (by-grant rq token)                    ; => a call, or #f
   (let* ((p (token-grant token 0)) (u (and p (user-by-id (hash-ref (car p) 'user_id)))))
-    (and u (let (scope (api-scopes (car p) known-scope?)) (make-call rq u scope (if (member "public-only" scope) 'public 'all) 'token #f #f 0 [])))))
+    (and u (let* ((scope (api-scopes (car p) known-scope?)) (only (if (member "public-only" scope) 'public 'all))) (make-call rq (within u only) scope only 'token #f #f 0 [])))))
 (def (known-scope? s) (or (and (member s '("all" "public-only")) #t) (let (p (string-split s #\:)) (and (= (length p) 2) (member (car p) '("read" "write")) (member (cadr p) categories) #t))))
 (def (by-token rq t)                        ; => a call, or #f: its owner is gone
   (let (u (user-by-id (hash-ref t 'uid)))
     (and u
-         (let (scope (scopes-of (text (hash-ref t 'scope))))
+         (let* ((scope (scopes-of (text (hash-ref t 'scope))))
+                (only (cond ((not (on? (hash-ref t 'resource_all_repos))) (map (cut hash-ref <> 'repo_id) (rows "SELECT repo_id FROM access_token_resource_repo WHERE token_id = ?" (hash-ref t 'id)))) ((member "public-only" scope) 'public) (else 'all))))
            (when (> (- (current-seconds) (or (hash-ref t 'updated_unix) 0)) 60) (run! "UPDATE access_token SET updated_unix = ? WHERE id = ?" (current-seconds) (hash-ref t 'id)))
-           (make-call rq u scope (cond ((not (on? (hash-ref t 'resource_all_repos))) (map (cut hash-ref <> 'repo_id) (rows "SELECT repo_id FROM access_token_resource_repo WHERE token_id = ?" (hash-ref t 'id)))) ((member "public-only" scope) 'public) (else 'all)) 'token #f #f 0 [])))))
+           (make-call rq (within u only) scope only 'token #f #f 0 [])))))
 ;; "Basic …": a name and a password, or a token in the place of either. => a call, or why not: wrong, tries, factor
 (def (by-basic rq h)
   (let (pair (basic-pair h))
@@ -71,9 +75,9 @@
          ((and (not t) (or (by-task rq secret) (by-grant rq secret) (integration-callers rq secret))) => identity)
          (t (or (by-token rq t) 'wrong)) ((not (setting-on? "service.ENABLE_BASIC_AUTHENTICATION" #t)) 'wrong) 
          (else (let (u (tried name (lambda () (checked-user name password)))) (cond ((not u) 'wrong) ((eq? u 'many) 'tries) ((second-factor-fault rq u) => identity) (else (make-call rq u #f 'all 'password #f #f 0 []))))))))))
-;; a password isn't enough for who has a second factor: a one-time code has to come with it (X-Forgejo-OTP), and who has security keys needs a token
+;; a password isn't enough for who has a second factor: a one-time code has to come with it (X-Forgejo-OTP; each counts once), and who has security keys needs a token
 (def (second-factor-fault rq u)             ; => #f, or why not
-  (cond ((not-asked-here? u) #f) ((has-security-key? u) 'factor) ((not (has-codes? u)) #f)         (else (let (said (or (header rq "X-Forgejo-OTP") (header rq "X-Gitea-OTP") "")) (cond ((string=? said "") 'factor) (else (case (tried (code-tries u) (lambda () (code-right? u said))) ((many) 'tries) ((#f) 'factor) (else #f))))))))
+  (cond ((not-asked-here? u) #f) ((has-security-key? u) 'factor) ((not (has-codes? u)) #f)         (else (let (said (or (header rq "X-Forgejo-OTP") (header rq "X-Gitea-OTP") "")) (cond ((string=? said "") 'factor) (else (case (tried (code-tries u) (lambda () (use-code! u said))) ((many) 'tries) ((#f) 'factor) (else #f))))))))
 ;; who git over HTTP is for: the same names, passwords and tokens, as "Basic", and tokens as "token …" and "Bearer …". => a call, or #f: nobody, or not right
 (def (git-caller rq)
   (let* ((h (string-trim (or (header rq "Authorization") ""))) (words (filter (lambda (w) (not (string=? w ""))) (string-split h #\space))))
@@ -117,10 +121,11 @@
         (when (and (call-scope c) (not (has-scope? (call-scope c) #f "repository"))) (stop 403 "This token needs another scope for this."))
         (let* ((owner (user-by-name owner-name)) (repo (and owner (repo-by-name owner repo-name)))) (unless repo (sent-on! c owner-name repo-name (string-append "/" (joined (map path-escape (cddr (rq-path rq))) "/")) #f)) (when (or (not repo) (not (at-least? (mode-by c owner repo) 1))) (raise (not-found rq))))
         (set! (rq-user rq) (call-user c)) (put! rq 'SignedUser (user-object (call-user c)))))))
-(def (sudo! c)
+(def (sudo! c)                              ; a token needs the administrators' scope too: in another's name it does what only they may
   (let* ((rq (call-rq c)) (asked (query rq "sudo")) (name (if (string=? asked "") (or (header rq "Sudo") "") asked)))
     (unless (string=? name "")
       (unless (site-admin? c) (raise (json 403 (vector "message" "Only administrators allowed to sudo."))))
+      (check-scopes! c '("admin"))
       (set! (call-user c) (or (user-by-name name) (missing))))))
 
 ;;; Rights
@@ -139,6 +144,10 @@
       (values (cond ((eq? only 'all) condition) ((or (eq? only 'public) (null? only)) (string-append condition " AND " open))
                     (else (string-append condition " AND (" open " OR repository.id IN (" (joined (map number->string only) ", ") "))")))
               values*))))
+;; what reaches private repositories too, whichever it is asked for: their webhooks, runners, secrets, teams
+(def (private-too! c) (unless (eq? (call-only c) 'all) (stop 403 "token scope is limited, and this reaches private repositories too")))
+;; one's own account: addresses, settings, keys, applications, whom one doesn't want to hear from. A token for public things has none of it
+(def (own-too! c) (when (eq? (call-only c) 'public) (stop 403 "token scope is limited to public things, and this is private")))
 (def (admin? c) (or (site-admin? c) (and (eq? (call-only c) 'all) (at-least? (call-mode c) 3))))
 (def (signed! c) (unless (call-user c) (stop 401 "token is required")))
 (def (has-unit? c unit) (and (memv unit (repo-units (call-repo c))) #t))

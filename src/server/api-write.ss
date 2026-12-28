@@ -231,7 +231,7 @@
 (def (their-comment c id)                   ; one they may change
   (let-values (((m i) (the-comment c id)))
     (unless (or (eqv? (row-id (call-user c)) (hash-ref m 'poster_id)) (writes? c i)) (refuse "This is someone else's comment."))
-    (values m i)))
+    (unlocked! c i) (values m i)))
 (define-repo-change! "POST" "issues/:/comments" ["issue"] #f
   (lambda (c index)
     (let (i (the-issue c index))

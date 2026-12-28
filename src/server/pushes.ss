@@ -111,8 +111,10 @@
         (foretell! repo (cons new (first-of ids 50)))
         (unless old (in-transaction (lambda () (feed! u repo 'code 5 "" 0 ref) (tell! u repo 'create ref new))))
         ;; some at a time, so that others get their turn at the database
-        (for-each (lambda (some) (careful "commits that name issues" (lambda () (reading (map commit-message some) (lambda () (in-transaction (lambda () (for-each (lambda (c) (follow-references! u repo branch c)) some))))))))
-                  (in-lots (filter (lambda (c) (names-something? (commit-message c))) (reverse commits)) 100))
+        ;; and a minute at most is spent on reading them: every other push waits behind this one
+        (let ((left (box 60)) (few? (lambda (c) (<= (string-length (commit-message c)) 262144))))
+         (for-each (lambda (some) (when (> (unbox left) 0) (careful "commits that name issues" (lambda () (reading-within left (map commit-message some) (lambda () (in-transaction (lambda () (for-each (lambda (c) (follow-references! u repo branch c)) some)))))))))
+                  (in-lots (filter (lambda (c) (and (few? c) (names-something? (commit-message c)))) (reverse commits)) 100)))
         (in-transaction
          (lambda ()
            (feed! u repo 'code 5 said 0 ref)
@@ -224,10 +226,10 @@
 (def (move-head! u pr new closed?: (closed? #f) unplan?: (unplan? #f))
   (let* ((base (repo-by-id (hash-ref pr 'base_repo_id))) (directory (repo-path base)) (i (issue-by-id (hash-ref pr 'issue_id))) (to (head-ref pr)) (old (commit-id directory to)) (moved? #f))
     (if (equal? old new) (begin (when closed? (stale-reviews! u base directory i pr new)) #f)
-      (let* ((base-id (branch-commit directory (text (hash-ref pr 'base_branch)))) (sure (lambda (thunk) (with-catch (lambda (_) #t) thunk))) ; what git can't say has changed
+      (let* ((base-id (branch-commit directory (text (hash-ref pr 'base_branch))))
              (forced? (and old (not (equal? (merge-base directory old new) old))))
              (ids (cond ((not old) []) (forced? [old new]) (else (reverse (filter object-id? (string-split (or (git-text directory "rev-list" (string-append "--max-count=" (number->string most-pushed)) (string-append old ".." new) (string-append "^" (or base-id old)) "--") "") #\newline))))))
-             (differs? (sure (lambda () (or (not old) (not base-id) (not (equal? (git-text directory "diff" "--name-only" "-z" new old base-id "--") ""))))))
+             (differs? (or (not old) (not base-id) (brings-other? directory base-id old new)))
              (outdated (outdated-comments directory i new)))
         (with-catch
          (lambda (e) (when moved? (if old (git-text directory "update-ref" to old new) (git-text directory "update-ref" "-d" to new))) (if (eq? e 'not-now) #f (raise e)))
@@ -254,7 +256,7 @@
 ;; were written for other commits, with other changes than those there now, are made up for when it is opened the next time
 (def (stale-reviews! u base directory i pr new)
   (let* ((base-id (branch-commit directory (text (hash-ref pr 'base_branch)))) (rule (rule-of pr)) (known (make-hash-table-string))
-         (differs? (lambda (id) (with-catch (lambda (_) #t) (lambda () (or (not base-id) (not (equal? (git-text directory "diff" "--name-only" "-z" new id base-id "--") "")))))))
+         (differs? (lambda (id) (or (not base-id) (brings-other? directory base-id id new))))
          (old? (lambda (r) (let (id (text (hash-ref r 'commit_id))) (and (not (string=? id "")) (not (string=? id new)) (car (or (hash-get known id) (let (d [(differs? id)]) (hash-put! known id d) d))))))))
     (for-each
      (lambda (r)

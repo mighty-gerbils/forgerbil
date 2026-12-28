@@ -160,7 +160,7 @@
   (let (given (body c (append needed team-fields))) (short! given '("name" 255) '("description" 255)) given))
 (define-org! "POST" "/teams"
   (lambda (c org)
-    (member! c org) (owner! c org)
+    (member! c org) (owner! c org) (private-too! c)
     (let* ((given (team-asked c ['("name" text #t)])) (sent (mode-named (or (given "permission") ""))) (units (units-asked given sent)) (mode (if (and (< sent 3) (pair? (or (given "units_map") []))) (least units sent) sent)))
       (team-name! (given "name"))
       (unless (or units (>= mode 3)) (stop 422 "units permission should not be empty"))
@@ -174,8 +174,10 @@
     (unless (or (eq? (call-only c) 'all) (public? org)) (stop 403 "token scope is limited to public orgs"))
     (values t org)))
 (def (define-team! method pattern handler) (define-api! method (string-append "teams/:" pattern) needed (lambda (c id . rest) (let-values (((t org) (enter-team! c id))) (apply handler c t org rest)))))
-(def (team-owner! c org) (unless (owner? c org) (missing)) (whole-token! c))
+(def (team-owner! c org) (unless (owner? c org) (missing)) (private-too! c)) ; a team, and who is in it, has the private repositories too
 (define-team! "GET" "" (lambda (c t org) (ok (team-json c t #t))))
+;; its units when only a permission is sent: none may stay above it (Forgejo leaves them, and the members go on writing)
+(def (at-most t mode) (map (lambda (r) (cons (hash-ref r 'type) (min mode (or (hash-ref r 'access_mode) 0)))) (rows "SELECT type, access_mode FROM team_unit WHERE team_id = ? ORDER BY id" (row-id t))))
 (define-team! "PATCH" ""
   (lambda (c t org)
     (team-owner! c org)
@@ -183,7 +185,7 @@
       (let* ((units (units-asked given (or asked old))) (mode (cond ((not asked) old) ((and (< asked 3) (pair? (or (given "units_map") []))) (least units asked)) (else asked))))
         (when (and (>= old 3) (< mode 3) (not units)) (stop 422 "units permission should not be empty")) ; Forgejo leaves them the units of an administrator
         (ok (team-json c (change (lambda () (change-team! t name (or (given "description") (text (hash-ref t 'description))) mode (if owners? #t (given "includes_all_repositories" (on? (hash-ref t 'includes_all_repositories)))) (or owners? (given "can_create_org_repo" (on? (hash-ref t 'can_create_org_repo))))
-                                                        (if (>= mode 3) (all-units 3) units)))) #f))))))
+                                                        (cond ((>= mode 3) (all-units 3)) (units) (asked (at-most t asked)) (else #f))))) #f))))))
 (define-team! "DELETE" "" (lambda (c t org) (team-owner! c org) (change (lambda () (delete-team! t))) (nothing 204)))
 
 (define-team! "GET" "/members"
@@ -246,6 +248,6 @@
 (define-org! "PUT" "/block/:" (lambda (c org name) (owner! c org) (blocking c org name block!)))
 (define-org! "PUT" "/unblock/:" (lambda (c org name) (owner! c org) (blocking c org name unblock!)))
 ;; the same for oneself
-(define-api! "GET" "user/list_blocked" ["user"] (lambda (c) (signed! c) (blocked-by c (call-user c))))
-(define-api! "PUT" "user/block/:" ["user"] (lambda (c name) (signed! c) (blocking c (call-user c) name block!)))
-(define-api! "PUT" "user/unblock/:" ["user"] (lambda (c name) (signed! c) (blocking c (call-user c) name unblock!)))
+(define-api! "GET" "user/list_blocked" ["user"] (lambda (c) (signed! c) (own-too! c) (blocked-by c (call-user c))))
+(define-api! "PUT" "user/block/:" ["user"] (lambda (c name) (signed! c) (private-too! c) (blocking c (call-user c) name block!)))
+(define-api! "PUT" "user/unblock/:" ["user"] (lambda (c name) (signed! c) (private-too! c) (blocking c (call-user c) name unblock!)))

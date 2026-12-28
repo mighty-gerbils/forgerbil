@@ -86,7 +86,7 @@
 (def (headers-for u repo index url reason w)
   (let* ((name (hash-ref repo 'name)) (full (full-name repo)) (n (number->string index)) (to (list (cons "Reason" reason) (cons "Sender" (hash-ref u 'name)) (cons "Recipient" (hash-ref w 'name)) (cons "Recipient-Address" (hash-ref w 'email)))) (at (list (cons "Repository" name) (cons "Repository-Path" full) (cons "Repository-Link" (url-of repo)) (cons "Issue-ID" n) (cons "Issue-Link" url)))
          (named (lambda (prefix l) (map (lambda (p) (cons (string-append prefix (car p)) (cdr p))) l))))
-    (append (list (cons "List-ID" (string-append full " <" name "." (hash-ref repo 'owner_name) "." (domain) ">")) (cons "List-Archive" (string-append "<" (url-of repo) ">")) (cons "X-Mailer" "Forgejo"))
+    (append (list (cons "List-ID" (string-append full " <" name "." (hash-ref repo 'owner_name) "." (domain) ">")) (cons "List-Archive" (string-append "<" (url-of repo) ">")) (cons "X-Mailer" "Forgerbil"))
             (named "X-Gitea-" (append to at)) (named "X-Forgejo-" (append to at)) (named "X-GitHub-" to)
             (list (cons "X-GitLab-NotificationReason" reason) (cons "X-GitLab-Project" name) (cons "X-GitLab-Project-Path" full) (cons "X-GitLab-Issue-IID" n)))))
 (def (subject-text s) (let (s (string-trim (rx-replace* "[\r\n]+" (with-aliases s) " "))) (if (> (string-length s) 256) (substring s 0 256) s)))
