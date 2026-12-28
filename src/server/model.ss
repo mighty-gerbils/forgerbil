@@ -1,5 +1,5 @@
 ;;; model.ss: users and repositories as the templates see them, and who may do what.
-(import "../text/lists" :std/string/misc "../text/patterns" "../template/value" "settings" "locale" "helpers" "db" "choices")
+(import "../text/lists" :std/string/misc "../text/patterns" "../template/value" "settings" "locale" "helpers" "db" "choices" (only-in "places" own-name))
 (export #t outside-link email-picture hash-picture default-picture)
 
 (def (text v) (or v ""))
@@ -161,7 +161,7 @@
   (value "SELECT count(*) FROM issue WHERE repo_id = ? AND is_pull = ? AND is_closed = ?" (hash-ref repo 'id) (if pull? 1 0) (if closed? 1 0)))
 
 (def (ssh-link repo)
-  (let ((user (setting "server.SSH_USER" (setting "server.BUILTIN_SSH_SERVER_USER" (setting "RUN_USER" "git")))) (domain (setting "server.SSH_DOMAIN" (setting "server.DOMAIN" "localhost"))) (port (setting "server.SSH_PORT" "22"))
+  (let ((user (setting "server.SSH_USER" (setting "server.BUILTIN_SSH_SERVER_USER" (setting "RUN_USER" (own-name))))) (domain (setting "server.SSH_DOMAIN" (setting "server.DOMAIN" "localhost"))) (port (setting "server.SSH_PORT" "22"))
         (path (string-append (path-escape (hash-ref repo 'owner_name)) "/" (path-escape (hash-ref repo 'name)) ".git")))
     (let (domain (if (and (string-index domain #\:) (not (string-prefix? "[" domain))) (string-append "[" domain "]") domain))
       (cond ((not (string=? port "22")) (string-append "ssh://" user "@" domain ":" port "/" path)) ((setting-on? "repository.USE_COMPAT_SSH_URI" #t) (string-append "ssh://" user "@" domain "/" path)) (else (string-append user "@" domain ":" path))))))

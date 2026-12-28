@@ -39,7 +39,7 @@
          (for-each
           (lambda (s)
             (let (e (row "SELECT * FROM email_address WHERE uid = ? AND lower_email = ?" (row-id (call-user c)) (string-downcase s)))
-              (cond ((not e) (stop 404 (string-append "Email address does not exist: " s))) ((flag? (hash-ref e 'is_primary)) (stop 422 (string-append "Primary email address cannot be deleted: " s))) (else (delete-email! e)))))
+              (cond ((not e) (void)) ((flag? (hash-ref e 'is_primary)) (stop 422 (string-append "Primary email address cannot be deleted: " s))) (else (delete-email! e)))))
           l)))
       (done))))
 
@@ -114,8 +114,9 @@
            (if (and r (at-least? (mode-by c o r) 1)) r (stop 400 (string-append "repository " owner "/" name " does not exist")))))
        l))
 (def scopes-for-some '("read:issue" "write:issue" "read:repository" "write:repository"))
-(def (token-routes! pattern scopes whose)
-  (def (by-password! c) (signed! c) (unless (eq? (call-how c) 'password) (stop 401 "auth required")))
+;; password?: only with the password. An administrator's token for everything may have a new one made for others, as it may set their password
+(def (token-routes! pattern scopes whose password?)
+  (def (by-password! c) (signed! c) (when (and password? (not (eq? (call-how c) 'password))) (stop 401 "auth required")))
   (define-api! "GET" pattern scopes
     (lambda (c name)
       (let-values (((l total) (let (u (whose c name)) (found-page c "access_token" "access_token.uid = ?" [(row-id u)] "access_token.created_unix DESC, access_token.id")))) (paged! c total #f) (ok (map (cut token-json c <> "") l)))))
@@ -143,7 +144,7 @@
           (done))))))
 (token-routes! "users/:/tokens" ["user"]
   (lambda (c name)
-    (let (u (user-named c name)) (unless (and (call-user c) (or (site-admin? c) (eqv? (row-id u) (row-id (call-user c))))) (stop 403 "doer should be the site admin or be same as the contextUser")) (when (organization? u) (missing)) u)))
+    (let (u (user-named c name)) (unless (and (call-user c) (or (site-admin? c) (eqv? (row-id u) (row-id (call-user c))))) (stop 403 "doer should be the site admin or be same as the contextUser")) (when (organization? u) (missing)) u)) #t)
 
 ;;; What happened
 

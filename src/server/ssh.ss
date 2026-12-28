@@ -3,7 +3,7 @@
 ;;; server whose a key is, and what a session may do, at /api/internal/ssh/…, with a secret made at each start (cmd/serv.go,
 ;;; routers/private/serv.go). The script then runs the one git command it is told, and says when a push is over.
 (import (only-in "lfs" lfs-on? lfs-token) :std/error :std/io :std/os/process :std/string/misc "../text/patterns" :std/encoding/hex :std/encoding/base64 (only-in :std/crypto/random random-bytes) (only-in :std/crypto/digest sha256)
-        "../template/value" "settings" "helpers" "db" "git" (only-in "places" beside program-at scratch) (only-in "git-hooks" own-hooks?) "model" "web" "repo" "protection" "pushes" (only-in "password" same?) (only-in "repositories" push-maker))
+        "../template/value" "settings" "helpers" "db" "git" (only-in "places" beside own-name program-at scratch) (only-in "git-hooks" own-hooks?) "model" "web" "repo" "protection" "pushes" (only-in "password" same?) (only-in "repositories" push-maker))
 (export start-ssh! stop-ssh! ssh-call)
 
 (def (folder) (string-append (scratch) "/forgerbil-ssh"))
@@ -105,17 +105,20 @@
     (if (not (and repo (push-moved? p repo))) ""
       (begin
         (after-push repo u) ((follower) u repo before)
-        (if (setting-on? "git.PULL_REQUEST_PUSH_MESSAGE" #t) (invitations repo (ref-changes before (all-refs (repo-path repo)))) "")))))
+        (invitations repo before)))))
 ;; a script that was killed never says that its push is over
 (def (sweep!)
   (for-each (lambda (name) (let (p (push-ended! name)) (when p (with-catch (lambda (e) (log-line "error: after a push by ssh: " (call-with-output-string (cut display-exception e <>)))) (lambda () (finish! p))))))
             (forgotten-pushes 86400)))
 
 ;; what git shows after a push: where to open a pull request, or the ones there are (hook_post_receive.go)
-(def (invitations repo changes)
-  (let* ((repo (repo-by-id (hash-ref repo 'id))) (fork? (on? (hash-ref repo 'is_fork))) (parent (and fork? (repo-by-id (hash-ref repo 'fork_id)))) (base (if (and parent (memv 3 (repo-units parent))) parent repo))
+(def (invitations repo before) (if (setting-on? "git.PULL_REQUEST_PUSH_MESSAGE" #t) (invited repo (ref-changes before (all-refs (repo-path repo))) (null? (ref-names before "refs/heads/"))) ""))
+(inviter invitations)                      ; for pushes by HTTP
+(def (takes-pulls? r) (and (memv 3 (repo-units r)) (not (on? (hash-ref r 'is_mirror)))))
+(def (invited repo changes was-empty?)     ; what was empty until now takes no pull requests yet
+  (let* ((repo (repo-by-id (hash-ref repo 'id))) (fork? (on? (hash-ref repo 'is_fork))) (parent (and fork? (repo-by-id (hash-ref repo 'fork_id)))) (base (if (and parent (takes-pulls? parent) (not (on? (hash-ref parent 'is_empty)))) parent repo))
          (page (string-append (app-url) (path-escape (hash-ref base 'owner_name)) "/" (path-escape (hash-ref base 'name)))) (home (text (hash-ref base 'default_branch))))
-    (if (not (memv 3 (repo-units base))) ""
+    (if (or (not (takes-pulls? base)) (and was-empty? (eq? base repo))) ""
       (joined
        (filter-map
         (lambda (c)
@@ -153,7 +156,7 @@
      (line "PidFile" "none") (line "PrintMotd" "no") (line "UseDNS" "no"))))
 
 (def (start-ssh!)
-  (let* ((user (setting "server.BUILTIN_SSH_SERVER_USER" (setting "RUN_USER" "git"))) (port (setting "server.SSH_LISTEN_PORT" (setting "server.SSH_PORT" "22"))) (no (lambda words (apply log-line "forgerbil: no git over SSH: " words))))
+  (let* ((user (setting "server.BUILTIN_SSH_SERVER_USER" (setting "RUN_USER" (own-name)))) (port (setting "server.SSH_LISTEN_PORT" (setting "server.SSH_PORT" "22"))) (no (lambda words (apply log-line "forgerbil: no git over SSH: " words))))
     (cond
      ((or (setting-on? "server.DISABLE_SSH" #f) (not (setting-on? "server.START_SSH_SERVER" #f))) (no "app.ini doesn't ask for it (START_SSH_SERVER)"))
      ((not (and (file-exists? daemon) (file-exists? script))) (no "there is no " (if (file-exists? daemon) script daemon) " here"))

@@ -23,6 +23,11 @@ no "a visitor can't push" "could not read Username" git push origin main
 git remote set-url origin $U/drew/sample.git
 ok "push a commit" git push -q origin main
 ok "push a new branch" git push -q origin main:refs/heads/topic/one
+same "who pushes is told where to open a pull request" "$(grep -c "remote: Create a new pull request for 'topic/one':" out) $(grep -c 'remote:   http.*/drew/sample/compare/main\.\.\.topic/one' out)" "1 1"
+ok "a push of many branches" sh -c 'for i in $(seq 1200); do echo "create refs/heads/many/$i HEAD"; done | git update-ref --stdin && git push -q origin "refs/heads/many/*"'
+same "names each, in more than one packet" "$(grep -c 'remote: Create a new' out) $(grep -c 'remote:   http.*/compare/main\.\.\.many/[0-9]* *$' out)" "1200 1200"
+ok "and takes them back, told nothing" sh -c 'git push -q origin $(seq -f ":many/%g" 1200) 2>&1 | grep -c Create | grep -qx 0'
+ok "a push that asks for no side band" sh -c 'GIT_TRACE_PACKET=0 git -c sendpack.sideband=false push -q origin main:refs/heads/topic/plain && git push -q origin :topic/plain'
 same "the database has the branch" "$(db "select commit_id from branch where name='topic/one' and is_deleted=0")" "$(git rev-parse HEAD)"
 same "and where main points" "$(db "select commit_id from branch where name='main' and repo_id=1")" "$(git rev-parse HEAD)"
 ok "delete the branch" git push -q origin :topic/one

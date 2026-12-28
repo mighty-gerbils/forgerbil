@@ -1,7 +1,7 @@
 ;;; fresh.ss: a server that is new: its app.ini, its secrets, its tables, and the page that asks for all of it (routers/install, and what
 ;;; Forgejo's image does before it starts). A SECURITY BOUNDARY: while app.ini doesn't say INSTALL_LOCK = true, who comes first decides, as
 ;;; with Forgejo; afterwards nothing here can be reached. Tables are only made in a database without any.
-(import (only-in "places" own-uid) :std/net/http/server :std/net/uri :std/string/misc :std/log :std/interface (only-in :std/crypto/random random-bytes) "../text/patterns" "../template/value" "settings" "locale" "helpers" "db" "model" "web" (only-in "password" known-algorithm) (only-in "webauthn" url-base64) (only-in "jwt" sign-token make-key)
+(import (only-in "places" own-uid own-name) :std/net/http/server :std/net/uri :std/string/misc :std/log :std/interface (only-in :std/crypto/random random-bytes) "../text/patterns" "../template/value" "settings" "locale" "helpers" "db" "model" "web" (only-in "password" known-algorithm) (only-in "webauthn" url-base64) (only-in "jwt" sign-token make-key)
         (only-in "upgrade" known-changes) (only-in "vulnerabilities" own-tables-there? look-for-own-tables!) (only-in "choices" choose!) (only-in "accounts" random-text) (only-in "people-changes" make-account!) (only-in "signing" wrong! typed!) (only-in "issue-write" id-of))
 (export new-settings! lasting-secrets! open-the-database! new-database! own-tables! no-tables? install! sqlite? new-secret-key new-jwt-secret new-internal-token)
 
@@ -14,7 +14,7 @@
 ;;; app.ini
 
 (def (new-text path)                           ; the one Forgejo's rootless image begins with
-  (let ((work (or (getenv "GITEA_WORK_DIR" #f) (getenv "FORGEJO_WORK_DIR" #f) (cond ((rx-find "^(/.+)/custom/conf/app\\.ini$" path) => cadr) (else (work-path))))) (user (user-name)))
+  (let ((work (or (getenv "GITEA_WORK_DIR" #f) (getenv "FORGEJO_WORK_DIR" #f) (cond ((rx-find "^(/.+)/custom/conf/app\\.ini$" path) => cadr) (else (work-path))))) (user (own-name)))
     (string-append "APP_NAME = Forgerbil: A forge in Gerbil Scheme\nRUN_USER = " user "\nRUN_MODE = prod\nWORK_PATH = " work "\n\n[repository]\nROOT = " work "/git/repositories\n\n"
       "[server]\nAPP_DATA_PATH = " work "\nSSH_DOMAIN = localhost\nHTTP_PORT = 3000\nROOT_URL = \nDISABLE_SSH = false\nSTART_SSH_SERVER = true\nSSH_PORT = 2222\nSSH_LISTEN_PORT = 2222\nBUILTIN_SSH_SERVER_USER = " user "\nLFS_START_SERVER = \n\n"
       "[database]\nPATH = " work "/data/gitea.db\nDB_TYPE = sqlite3\nHOST = \nNAME = gitea\nUSER = root\nPASSWD = \n\n[session]\nPROVIDER_CONFIG = " work "/data/sessions\n\n[picture]\nAVATAR_UPLOAD_PATH = " work "/data/avatars\nREPOSITORY_AVATAR_UPLOAD_PATH = " work "/data/repo-avatars\n\n"
@@ -99,7 +99,7 @@
   (common! rq path)
   (let ((of (lambda (name default) (setting name default))) (on (lambda (name default) (setting-on? name default))))
     (put! rq 'CurDbType (if (sqlite?) "sqlite3" "postgres") 'db_host (of "database.HOST" "127.0.0.1:5432") 'db_user (of "database.USER" "") 'db_passwd (of "database.PASSWD" "") 'db_name (of "database.NAME" "") 'db_path (sqlite-file) 'db_schema (of "database.SCHEMA" "") 'ssl_mode (of "database.SSL_MODE" "disable")
-      'app_name "Forgerbil" 'app_slogan "A forge in Gerbil Scheme" 'repo_root_path (repositories) 'lfs_root_path (of "lfs.PATH" (string-append (data-path) "/lfs")) 'run_user (of "RUN_USER" (user-name)) 'domain (of "server.DOMAIN" "localhost") 'ssh_port (or (string->number (of "server.SSH_PORT" "22")) 22) 'http_port (of "server.HTTP_PORT" "3000") 'app_url (app-url)
+      'app_name "Forgerbil" 'app_slogan "A forge in Gerbil Scheme" 'repo_root_path (repositories) 'lfs_root_path (of "lfs.PATH" (string-append (data-path) "/lfs")) 'run_user (of "RUN_USER" (own-name)) 'domain (of "server.DOMAIN" "localhost") 'ssh_port (or (string->number (of "server.SSH_PORT" "22")) 22) 'http_port (of "server.HTTP_PORT" "3000") 'app_url (app-url)
       'log_root_path (of "log.ROOT_PATH" (string-append (work-path) "/log")) 'smtp_addr (of "mailer.SMTP_ADDR" "") 'smtp_port (of "mailer.SMTP_PORT" "") 'smtp_from (of "mailer.FROM" "") 'smtp_user (of "mailer.USER" "") 'smtp_passwd (of "mailer.PASSWD" "")
       'register_confirm (on "service.REGISTER_EMAIL_CONFIRM" #f) 'mail_notify (on "service.ENABLE_NOTIFY_MAIL" #f) 'offline_mode (on "server.OFFLINE_MODE" #t) 'disable_gravatar (on "picture.DISABLE_GRAVATAR" (on "server.OFFLINE_MODE" #t)) 'enable_federated_avatar (on "picture.ENABLE_FEDERATED_AVATAR" #f)
       'disable_registration #t 'allow_only_external_registration (on "service.ALLOW_ONLY_EXTERNAL_REGISTRATION" #f) 'enable_captcha (on "service.ENABLE_CAPTCHA" #f) 'require_sign_in_view (on "service.REQUIRE_SIGNIN_VIEW" #f) 'default_keep_email_private (on "service.DEFAULT_KEEP_EMAIL_PRIVATE" #f)
@@ -129,7 +129,7 @@
        (when (and (string=? (of 'db_type) "sqlite3") (string=? (of 'db_path) "")) (stop! '(Err_DbPath) "install.err_empty_db_path"))
        (let* ((url (let (s (of 'app_url)) (if (string-suffix? "/" s) s (string-append s "/")))) (ssh (or (string->number (of 'ssh_port)) 0)) (lfs (of 'lfs_root_path)) (smtp (of 'smtp_addr)) (admin (of 'admin_name)) (yes (lambda (n) (if (on n) "true" "false"))) (set (lambda (section . l) (let loop ((l l)) (if (null? l) [] (cons (cons* section (car l) (cadr l)) (loop (cddr l)))))))
               (_ (unless (rx-find "^https?://[^/\\s]+(/[^\\s]*)?$" url) (stop! '(Err_AppURL) "install.save_config_failed" "the base URL has to begin with http:// or https://")))
-              (_ (unless (own-user? (of 'run_user)) (stop! '(Err_RunUser) "install.run_user_not_match" (of 'run_user) (user-name))))
+              (_ (unless (own-user? (of 'run_user)) (stop! '(Err_RunUser) "install.run_user_not_match" (of 'run_user) (own-name))))
               (_ (when (and (on 'disable_registration) (string=? admin "")) (stop! '(Err_DisabledRegistration Err_Admin) "install.no_admin_and_disable_registration")))
               (_ (when (and (not (string=? smtp "")) (not (rx-find "^([^<>]*<)?[^@<>\\s]+@[^@<>\\s]+>?$" (of 'smtp_from)))) (stop! [] "install.smtp_from_invalid")))
               (_ (unless (member (of 'password_algorithm) (cons "" algorithms*)) (unless (known-algorithm (of 'password_algorithm)) (stop! [] "install.invalid_password_algorithm"))))
@@ -178,7 +178,6 @@
   (cond ((string=? said (tr-text "user.form.name_reserved" lower)) (tr-text "install.err_admin_name_is_reserved"))
         ((ormap (lambda (end) (string=? said (tr-text "user.form.name_pattern_not_allowed" (string-append "*" end)))) '(".keys" ".gpg" ".rss" ".atom" ".png")) (tr-text "install.err_admin_name_pattern_not_allowed"))
         (else said)))
-(def (user-name) (with-catch (lambda (_) (getenv "USER" "git")) (lambda () (user-info-name (user-info (own-uid))))))
 (def (own-user? name) (with-catch (lambda (_) #f) (lambda () (= (user-info-uid (user-info name)) (own-uid)))))
 
 (defstruct handler-for-all ((it :- RequestHandler)) final: #t)

@@ -21,7 +21,7 @@ Addresses without a number (`git@code.example.org:ada/tools.git`) need port 22. 
 
 ## The user in the address
 
-`BUILTIN_SSH_SERVER_USER`, or else `RUN_USER`. It has to be a user of the system: `git`, `gitea`, `forgejo` and `gogs` are in the image, `forgerbil` comes with a package.
+`BUILTIN_SSH_SERVER_USER`, or else `RUN_USER`, or else the user the server runs as. It has to be a user of the system: `git`, `gitea`, `forgejo` and `gogs` are in the image, `forgerbil` comes with a package.
 
 ## The server's own keys
 

@@ -21,9 +21,10 @@ def words(body):                             # what a page says went wrong, and 
 m.words = words
 label = w.LABEL
 w.LABEL = lambda folder, text: re.sub(r"(Cannot verify your SSH key:).*", r"\1 …", re.sub(r"flash=(info=\w+)&(success=.*)", r"flash=\2&\1", re.sub(r"\b[0-9a-f]{64}\b", "TEXT", re.sub(r"\b[0-9a-f]{40}\b", "TOKEN", label(folder, text.replace("+", " "))))))   # the note's cookie is escaped once by one, twice by the other
-def api(who, method, path, body=None, password=w.PASS, meant=None):
+def api(who, method, path, body=None, password=w.PASS, meant=None):   # who: "token NAME" is one of make-tokens.py
+    asks = lambda: "token " + json.load(open(w.SCRATCH + "/tokens.json"))[who[6:]] if who.startswith("token ") else "Basic " + base64.b64encode(f"{who}:{password}".encode()).decode()
     def step(base):
-        q = urllib.request.Request(base + "/api/v1" + path, None if body is None else json.dumps(body).encode(), {"Content-Type": "application/json", **({"Authorization": "Basic " + base64.b64encode(f"{who}:{password}".encode()).decode()} if who else {})}, method=method)
+        q = urllib.request.Request(base + "/api/v1" + path, None if body is None else json.dumps(body).encode(), {"Content-Type": "application/json", **({"Authorization": asks()} if who else {})}, method=method)
         try: r = urllib.request.urlopen(q, timeout=60)
         except urllib.error.HTTPError as e: r = e
         t = r.read()

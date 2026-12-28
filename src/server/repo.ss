@@ -1,7 +1,7 @@
 ;;; repo.ss: a repository's code pages, and git over HTTP.
 (import "../text/lists" (only-in "webauthn" url-base64) (only-in "lfs" lfs-place pointed-to lock-on first-of-lfs) (only-in "storage" kept-answer sent-on) :std/error :std/io :std/net/http/server :std/string/misc :std/encoding/zlib :std/crypto/digest "../text/patterns"
         "../template/value" "settings" "locale" "helpers" "db" "model" (only-in "choices" chosen-editors usual-editors) (only-in "signatures" verification-of-row signed-commit?) "reports" "git" "web" "mirror-rows" "language" (only-in "code-index" index-on? index-ready?) (only-in "diff" sniff-image sniff-played) "colours" "markup" "renderers" "odd" "funding" (only-in "vulnerabilities" security-tab?) "protection" (only-in "editorconfig" parse-editorconfig editorconfig-for tab-width-of) (only-in "api" git-caller git-allowed? call-user call-only mode-by reach))
-(export rows-of-many shown-below file-warnings file-faults media-file lines-of plain-status editorconfig-in no-such-path sections-of fork-state status-object statuses-said put-statuses! pull-statuses! seen-elsewhere watching text? proposals! can-propose? document-names raw-headers named-inline after-push follower with-repo assign-repo! reference-names previewer anywhere no-such-page set-push-maker! repo-page git-request define-repo-page! assign-ref! resolve ref-commit known-commit commit-object author first-line take lines-of raw-file without-git natural<? plain-status init-wiki! wiki-name)
+(export rows-of-many shown-below file-warnings file-faults media-file lines-of plain-status editorconfig-in no-such-path sections-of fork-state status-object statuses-said put-statuses! pull-statuses! seen-elsewhere watching text? proposals! can-propose? document-names raw-headers named-inline after-push inviter follower with-repo assign-repo! reference-names previewer anywhere no-such-page set-push-maker! repo-page git-request define-repo-page! assign-ref! resolve ref-commit known-commit commit-object author first-line take lines-of raw-file without-git natural<? plain-status init-wiki! wiki-name)
 
 ;; the pages other modules serve below a repository: the first name after it => (rq repo o mode directory refs home rest)
 (def repo-pages (make-hash-table-string))
@@ -534,11 +534,34 @@
         (begin (log-line "git " service ": " errors) (plain 500 "git failed\n"))))))
 
 (def follower (make-parameter void))       ; (doer repo the-refs-before): pushes.ss
+(def inviter (make-parameter (lambda _ ""))) ; (repo the-refs-before): what who pushed is told afterwards, ssh.ss
+;; a text in git's side band for messages, which it shows after "remote: "; at most 65,520 bytes in each packet
+(def (said-aside words)
+  (let (b (string->utf8 words))
+    (let loop ((at 0) (out []))
+      (if (= at (u8vector-length b)) (u8vector-concatenate (reverse out))
+        (let (end (min (u8vector-length b) (+ at 65515)))
+          (loop end (cons (u8vector-append (string->utf8 (pad (number->string (+ 5 (- end at)) 16) 4 #f #t)) (u8vector 2) (subu8vector b at end)) out)))))))
+;; keeps back the last four bytes of git's answer to a push: "0000" ends it, and what is said aside comes before that
+(def (hold-end tell)
+  (let ((held (u8vector)) (aside? #f) (first? #t))
+    (values
+     (lambda (b n)
+       (let (all (u8vector-append held (subu8vector b 0 n)))
+         (when (and first? (>= (u8vector-length all) 5)) (set! first? #f) (set! aside? (and (memv (u8vector-ref all 4) '(1 2)) #t))) ; git and the client agreed on side bands
+         (let (end (max 0 (- (u8vector-length all) 4)))
+           (set! held (subu8vector all end (u8vector-length all)))
+           (when (> end 0) (tell all end)))))
+     (lambda (words)
+       (when (and aside? (not (string=? words "")) (equal? held (string->utf8 "0000"))) (let (b (said-aside words)) (tell b (u8vector-length b))))
+       (when (> (u8vector-length held) 0) (tell held (u8vector-length held)))))))
 (def (serve rq (req : Request) (res : ResponseHandler) repo doer service push? (name (and push? (push-begins! doer repo #f))))
   (using (writer (res.begin! (status-code->status 200) (cons (cons "Content-Type" (string-append "application/x-" service "-result")) no-cache)) : BufferedWriter)
     ;; the branches moved, whether who pushed is still there to hear of it or not
-    (def (follow!) (when push? (let ((p (push-ended! name)) (repo (and (not (wiki? repo)) (repo-by-id (hash-ref repo 'id))))) (when (and repo (push-moved? p repo)) (after-push repo doer) ((follower) doer repo (push-before p)))))) ; it may have been renamed meanwhile
+    (def (follow!) (when push? (let ((p (push-ended! name)) (repo (and (not (wiki? repo)) (repo-by-id (hash-ref repo 'id))))) (if (and repo (push-moved? p repo)) (begin (after-push repo doer) ((follower) doer repo (push-before p)) (cons repo (push-before p))) #f)))) ; it may have been renamed meanwhile
     (def gone? #f)
+    (def (tell b n) (unless gone? (with-catch (lambda (_) (set! gone? #t)) (lambda () (writer.write b 0 n) (writer.flush)))))
+    (defvalues (pass end!) (hold-end tell))
     (let-values (((code errors)
                  (with-catch (lambda (e) (follow!) (raise e)) (lambda ()
                   (run-git (repo-path repo) (append (if push? (push-arguments-for (repo-path repo)) []) [(substring service 4 (string-length service)) "--stateless-rpc" "."])
@@ -546,10 +569,12 @@
                              (if (equal? (header rq "Content-Encoding") "gzip")
                                (using (body (open-inflate-reader req.body) : Reader) (drain body (lambda (b n) (stdin.write b 0 n))))
                                (drain req.body (lambda (b n) (stdin.write b 0 n)))))
-                           (lambda (out) (drain out (lambda (b n) (let (tell (lambda () (writer.write b 0 n) (writer.flush))) (cond ((not push?) (tell)) (gone? (void)) (else (with-catch (lambda (_) (set! gone? #t)) tell)))))))
+                           (lambda (out) (drain out (if push? pass (lambda (b n) (writer.write b 0 n) (writer.flush)))))
                            env: (append (if push? (push-environment name) []) (protocol rq)))))))
       (unless (eqv? code 0) (log-line "git " service " in " (repo-path repo) ": " errors))
-      (follow!)
+      (let (moved (follow!))
+        (when push?
+          (end! (if (and moved (not gone?)) (with-catch (lambda (e) (log-line "error: after a push: " (call-with-output-string (cut display-exception e <>))) "") (lambda () ((inviter) (car moved) (cdr moved)))) ""))))
       (writer.close))))
 
 (def (unread id) (make-commit id "" [] "" "" 0 "+0000" "" "" 0 "+0000" "")) ; one that can't be read keeps nobody from pushing

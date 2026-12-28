@@ -118,11 +118,11 @@
          (for-each
           (lambda (s)
             (let (e (row "SELECT * FROM email_address WHERE uid = ? AND lower_email = ?" (row-id u) (string-downcase s)))
-              (cond ((not e) (stop 404 (string-append "Email address does not exist: " s))) ((on? (hash-ref e 'is_primary)) (stop 422 (string-append "Primary email address cannot be deleted: " s))) (else (delete-email! e)))))
+              (cond ((not e) (void)) ((on? (hash-ref e 'is_primary)) (stop 422 (string-append "Primary email address cannot be deleted: " s))) (else (delete-email! e)))))
           l)))
       (nothing* 204))))
 
-(token-routes! "admin/users/:/tokens" ["admin"] (lambda (c name) (admin! c) (account name)))
+(token-routes! "admin/users/:/tokens" ["admin"] (lambda (c name) (admin! c) (account name)) #f)
 
 ;;; Tasks
 

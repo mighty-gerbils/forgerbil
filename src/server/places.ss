@@ -1,7 +1,7 @@
 ;;; places.ss: where this program's own files and the programs it starts are. In the image the environment says so (FORGERBIL_…); unpacked
 ;;; from an archive they are beside the program: bin/forgerbil, libexec/forgerbil/…, share/forgerbil/…; else where a package puts them.
 (import (only-in :std/encoding/hex hex-encode) (only-in :std/crypto/random random-bytes) (only-in :std/string/misc string-split string-join))
-(export beside program-at path-line scratch in-scratch own-uid own-program)
+(export beside program-at path-line scratch in-scratch own-uid own-name own-program)
 
 (def (own-program) (path-normalize (##os-executable-path)))
 ;; beside: a name below the folder that has bin/, such as "share/forgerbil"
@@ -42,3 +42,5 @@
 (def (own-uid)
   (with-catch (lambda (_) (let (path (in-scratch "owner-")) (create-directory path) (let (n (file-info-owner (file-info path))) (delete-directory path) n)))
     (lambda () (file-info-owner (file-info "/proc/self")))))
+(def own-name                               ; what app.ini's RUN_USER is when nobody says so
+  (let (known #f) (lambda () (or known (let (name (with-catch (lambda (_) (getenv "USER" "git")) (lambda () (user-info-name (user-info (own-uid)))))) (set! known name) name)))))

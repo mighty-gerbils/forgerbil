@@ -59,7 +59,8 @@
 (def (runners-of c where given)
   (let-values (((l total) (apply-found c where given))) (listed! c (map runner-json l) total)))
 (def (apply-found c where given) (found-page c "action_runner" (string-append "(deleted IS NULL OR deleted = 0) AND " where) given "last_online DESC, id DESC"))
-(def (the-runner place id) (or (runner-here place (id-of id)) (missing "runner does not exist")))
+(def (not-there what id) (string-append what id ": resource does not exist"))
+(def (the-runner place id) (or (runner-here place (id-of id)) (stop 404 (not-there "runner with ID " id))))
 (def (registered c place)
   (let* ((given (body c '(("name" text #t) ("description" text) ("ephemeral" yes)))) (name (string-trim (given "name"))))
     (when (string=? name "") (stop 422 "[Name]: Required"))
@@ -86,7 +87,7 @@
   (define! "POST" "runners" (lambda (c . x) (registered c (apply place-of c x))))
   (define! "GET" "runners/:" (lambda (c . x) (let-values (((id x) (split-last x))) (ok (runner-json (the-runner (apply place-of c x) id))))))
   (define! "DELETE" "runners/:"
-    (lambda (c . x) (let*-values (((id x) (split-last x)) ((place) (apply place-of c x)) ((r) (the-runner place id))) (unless (own? place r) (missing "No permission to delete this runner")) (in-transaction (lambda () (delete-runner! (row-id r)))) (nothing 204)))))
+    (lambda (c . x) (let*-values (((id x) (split-last x)) ((place) (apply place-of c x)) ((r) (the-runner place id))) (unless (own? place r) (stop 404 "No permission to delete this runner")) (in-transaction (lambda () (delete-runner! (row-id r)))) (nothing 204)))))
 (def (split-last l) (let (r (reverse l)) (values (car r) (reverse (cdr r)))))
 
 (def (define-values-of! define! whose-of)
@@ -94,7 +95,7 @@
   (define! "PUT" "secrets/:"
     (lambda (c . x) (let-values (((name x) (split-last x))) (let* ((given (body c '(("data" text #t)))) (data (data-of (given "data")))) (name-or-stop secret-name? name) (nothing (if (set-secret! (apply whose-of c x) name data) 201 204))))))
   (define! "DELETE" "secrets/:"
-    (lambda (c . x) (let-values (((name x) (split-last x))) (name-or-stop secret-name? name) (drop-secret! (or (value-by-name "secret" (apply whose-of c x) name) (missing "the secret does not exist"))) (nothing 204))))
+    (lambda (c . x) (let-values (((name x) (split-last x))) (name-or-stop secret-name? name) (drop-secret! (or (value-by-name "secret" (apply whose-of c x) name) (stop 404 "secret was not found [name: ]"))) (nothing 204))))
   (define! "GET" "variables" (lambda (c . x) (many c (whose-values "action_variable" (apply whose-of c x)) variable-json)))
   (define! "GET" "variables/:" (lambda (c . x) (let-values (((name x) (split-last x))) (ok (variable-json (the-variable (apply whose-of c x) name))))))
   (define! "DELETE" "variables/:" (lambda (c . x) (let-values (((name x) (split-last x))) (name-or-stop variable-name? name) (drop-variable! (the-variable (apply whose-of c x) name)) (nothing 204))))
@@ -109,7 +110,7 @@
         (let* ((whose (apply whose-of c x)) (given (body c '(("name" text) ("value" text #t)))) (data (data-of (given "value"))) (v (the-variable whose name)) (new (let (s (given "name" "")) (if (string=? s "") name s))))
           (name-or-stop variable-name? new) (unless (change-variable! whose v new data) (stop 409 (string-append "variable name " new " already exists"))) (nothing 204))))))
 (def (variable-json v) (vector "owner_id" (n-of v 'owner_id) "repo_id" (n-of v 'repo_id) "name" (hash-ref v 'name) "data" (text (hash-ref v 'data))))
-(def (the-variable whose name) (or (value-by-name "action_variable" whose name) (missing "variable does not exist")))
+(def (the-variable whose name) (or (value-by-name "action_variable" whose name) (stop 404 "variable not found")))
 
 (def (enabled!) (unless (actions-on?) (missing)))
 (def (repo-owner! c) (signed! c) (unless (has-unit? c actions-unit) (missing)) (unless (or (site-admin? c) (and (eq? (call-only c) 'all) (at-least? (call-mode c) 4))) (stop 403 "user should be the owner of the repo")))
@@ -140,8 +141,8 @@
 (def (define-work! method pattern handler (least 2))
   (define-repo-change! method (string-append "actions/" pattern) code actions-unit
     (lambda (c . rest) (enabled!) (unless (or (site-admin? c) (if (= least 3) (admin? c) (can? (call-mode c) (call-repo c) actions-unit 2))) (stop 403 "user should have a permission to write to a repo")) (apply handler c rest))))
-(def (the-run c id) (let (r (run-by-id (id-of id))) (if (and r (eqv? (hash-ref r 'repo_id) (row-id (call-repo c)))) r (missing "run with id does not exist"))))
-(def (the-job c id) (let (j (job-by-id (id-of id))) (if (and j (eqv? (hash-ref j 'repo_id) (row-id (call-repo c)))) j (missing "run job with id does not exist"))))
+(def (the-run c id) (let (r (run-by-id (id-of id))) (if (and r (eqv? (hash-ref r 'repo_id) (row-id (call-repo c)))) r (stop 404 (not-there "run with id " id)))))
+(def (the-job c id) (let (j (job-by-id (id-of id))) (if (and j (eqv? (hash-ref j 'repo_id) (row-id (call-repo c)))) j (stop 404 (not-there "run job with id " id)))))
 (def (all-asked c name) (map (lambda (p) (or (cdr p) "")) (filter (lambda (p) (string=? (car p) name)) (rq-query (call-rq c)))))
 (def (statuses-asked c) (map (lambda (s) (or (status-number s) (stop 400 (string-append "unknown status: " s)))) (all-asked c "status")))
 (def (marks l) (joined (map (lambda (_) "?") l) ", "))
@@ -171,7 +172,7 @@
   (lambda (c name)
     (let* ((given (body c '(("ref" text) ("inputs" map) ("return_run_info" yes)))) (ref (given "ref" "")) (inputs (given "inputs" [])))
       (when (string=? ref "") (stop 400 "ref is empty"))
-      (let-values (((run jobs) (with-catch (lambda (e) (if (not-started? e) (if (memq (not-started-kind e) '(invalid input ref)) (stop 400 (not-started-words e)) (missing (not-started-words e))) (raise e)))
+      (let-values (((run jobs) (with-catch (lambda (e) (if (not-started? e) (if (memq (not-started-kind e) '(invalid input ref)) (stop 400 (not-started-words e)) (stop 404 (not-started-words e))) (raise e)))
                                            (lambda () (start-by-hand! (call-user c) (call-repo c) ref name (lambda (key) (let (p (assoc key inputs)) (if p (cdr p) ""))))))))
         (if (given "return_run_info" #f) (json 201 (vector "id" (row-id run) "run_number" (hash-ref run 'index) "jobs" jobs)) (nothing 204))))))
 
@@ -182,14 +183,14 @@
     (listed! c (map (cut artifact-json (call-repo c) <>) (apply rows (string-append artifact-fields where " ORDER BY min(id) DESC LIMIT ? OFFSET ?") (append given [size (* size (- (page-at c) 1))]))) total)))
 (def (the-artifact c id)                    ; known by the first of its files' numbers
   (let* ((one (row "SELECT run_id, artifact_name FROM action_artifact WHERE id = ? AND repo_id = ?" (id-of id) (row-id (call-repo c)))) (a (and one (row (string-append artifact-fields " AND run_id = ? AND artifact_name = ? GROUP BY run_id, artifact_name") (row-id (call-repo c)) (hash-ref one 'run_id) (hash-ref one 'artifact_name)))))
-    (if (and a (eqv? (row-id a) (id-of id))) a (missing "artifact does not exist"))))
+    (if (and a (eqv? (row-id a) (id-of id))) a (stop 404 "resource does not exist"))))
 (define-look! "artifacts" (lambda (c) (artifacts-listed c #f)))
 (define-look! "runs/:/artifacts" (lambda (c id) (artifacts-listed c (the-run c id))))
 (define-look! "artifacts/:" (lambda (c id) (ok (artifact-json (call-repo c) (the-artifact c id)))))
 (define-look! "artifacts/:/zip"
   (lambda (c id)
     (let* ((a (the-artifact c id)) (l (rows "SELECT * FROM action_artifact WHERE run_id = ? AND artifact_name = ? ORDER BY id" (hash-ref a 'run_id) (hash-ref a 'artifact_name))))
-      (unless (andmap (lambda (f) (eqv? (hash-ref f 'status) 2)) l) (missing "artifact not confirmed"))
+      (unless (andmap (lambda (f) (eqv? (hash-ref f 'status) 2)) l) (stop 404 "artifact not confirmed"))
       (give-artifacts (call-rq c) l))))
 (define-work! "DELETE" "artifacts/:"
   (lambda (c id) (let (a (the-artifact c id)) (run! "UPDATE action_artifact SET status = 5, updated_unix = ? WHERE run_id = ? AND artifact_name = ? AND status = 2" (now) (hash-ref a 'run_id) (hash-ref a 'artifact_name)) (nothing 204))))
@@ -201,11 +202,11 @@
   (let loop ((at from)) (when (< at to) (let (b (log-slice task at (min to (+ at slice)))) (when (or (not b) (zero? (u8vector-length b))) (error "a log is missing" (row-id task))) (use b) (loop (+ at (u8vector-length b)))))))
 (def (with-log c id use)                    ; use: task, its name as a file, where it begins and ends
   (let* ((job (the-job c id)) (attempt (asked c "attempt")) (step (asked c "step")) (name (string-append "job-" (number->string (row-id job)) "-attempt-"))
-         (task (cond ((not (string=? attempt "")) (or (task-of-attempt job (asked-number c "attempt")) (missing "there is no such attempt"))) ((zero? (n-of job 'task_id)) (missing "job has not been executed yet")) (else (row "SELECT * FROM action_task WHERE id = ?" (hash-ref job 'task_id))))))
-    (when (or (not task) (on? (hash-ref task 'log_expired))) (missing "logs have expired")) (unless (has-log? task) (missing "there are no logs"))
+         (task (cond ((not (string=? attempt "")) (or (task-of-attempt job (asked-number c "attempt")) (stop 404 "there is no such attempt"))) ((zero? (n-of job 'task_id)) (stop 404 "job has not been executed yet")) (else (row "SELECT * FROM action_task WHERE id = ?" (hash-ref job 'task_id))))))
+    (when (or (not task) (on? (hash-ref task 'log_expired))) (stop 404 "logs have expired")) (unless (has-log? task) (stop 404 "there are no logs"))
     (let ((name (string-append name (number->string (n-of task 'attempt)))) (size (n-of task 'log_size)))
       (if (string=? step "") (use task (string-append name ".log") 0 size)
-          (let* ((steps (all-steps task)) (n (and (rx-find "^[0-9]{1,9}$" step) (string->number step))) (s (if (and n (< n (length steps))) (list-ref steps n) (missing "step index out of range"))) (places (list->vector (indexes-of task)))
+          (let* ((steps (all-steps task)) (n (and (rx-find "^[0-9]{1,9}$" step) (string->number step))) (s (if (and n (< n (length steps))) (list-ref steps n) (stop 404 "step index out of range"))) (places (list->vector (indexes-of task)))
                  (at (lambda (line) (if (< line (vector-length places)) (vector-ref places line) size))) (first (n-of s 'log_index)) (count (n-of s 'log_length)))
             (use task (string-append name "-step-" (number->string n) ".log") (if (zero? count) 0 (at first)) (if (zero? count) 0 (at (+ first count)))))))))
 (def (text-of-line b) (let (s (with-catch (lambda (_) #f) (lambda () (utf8->string b)))) (or s (list->string (map integer->char (map (lambda (n) (if (< n 128) n 63)) (u8vector->list b)))))))
