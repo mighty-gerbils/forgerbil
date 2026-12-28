@@ -10,7 +10,7 @@ def run(*a, data=None): return subprocess.run(a, input=data, capture_output=True
 def inside(*c, env=()): r = run("podman", "exec", *(x for e in env for x in ("-e", e)), "forgerbil-dev", *c); return r.returncode, r.stdout, r.stderr.decode("utf8", "replace")
 def dump(*a, env=()):
     r = inside("forgejo", "dump", *a, env=env)
-    if V: print("dump", *a, "=>", r[0], "\n" + r[2])
+    if V or r[0] and "LACKS" not in r[2]: print("dump", *a, "=>", r[0], "\n" + r[2][-600:])   # one that fails otherwise than by lacking something says why
     return r
 def on_disk(script): return run("podman", "unshare", "sh", "-c", f"cd {ROOT} && {script}").stdout.decode("utf8", "replace").strip()
 def psql(base, *a, data=None): return run("podman", "exec", "-i", "forgerbil-pg", "psql", "-U", "gitea", "-qAt", "-v", "ON_ERROR_STOP=1", *a, base, data=data)

@@ -134,10 +134,10 @@ is_("in German", True, "Forgerbil" in foot(lang="de-DE") and "Forgejo 17.0.4" in
 # what is said of this program names it, in the pages of the image (tools/names.sh); what other programs go by stays Forgejo's
 if mode == "image":
     rest = lambda path, lang="en-US": re.sub(r"(?s)<footer.*?</footer>", "", re.sub(r"X-Forgejo-\w+|Forgejo Runner", "", sent(path, lang)))
-    is_("the first page promises nothing for Forgejo", (False, 0), ("forgejo.org/download" in sent("/"), rest("/").count("stackable middle")))
+    is_("the first page leads to nothing of Forgejo's, and says what is ours", (False, True), ("forgejo.org" in rest("/"), 'href="/-/help/security"' in rest("/")))
     for l in ("en-US", "de-DE", "ru-RU", "zh-CN"): is_("words in " + l, [], [k for k in ("Forgejo",) if k in re.sub(r'content="[^"]*"|(?s:<title>.*?</title>)', "", rest("/user/login", l))])
     said = lambda path: subprocess.run(["podman", "exec", "forgerbil-dev", "sh", "-c", f"cd /usr/share/forgerbil && {path}"], capture_output=True, text=True).stdout
-    is_("words that go on saying Forgejo", ["config.app_ver", "enable_update_checker_helper_forgejo", "license_desc", "settings.web_hook_name_forgejo"], sorted(re.findall(r"(?m)^(\S+?)\s*=", re.sub(r"Forgejo[ -]?[Rr]unner", "", said("grep Forgejo options/locale/locale_en-US.ini | sed 's/Forgejo.[Rr]unner//g' | grep Forgejo")))))
+    is_("words that go on saying Forgejo", ["config.app_ver", "enable_update_checker_helper_forgejo", "secure_desc", "settings.web_hook_name_forgejo"], sorted(re.findall(r"(?m)^(\S+?)\s*=", re.sub(r"Forgejo[ -]?[Rr]unner", "", said("grep Forgejo options/locale/locale_en-US.ini | sed 's/Forgejo.[Rr]unner//g' | grep Forgejo")))))
     is_("the API's description", (True, False), ("Forgerbil API" in sent("/swagger.v1.json"), '"Forgejo API"' in sent("/swagger.v1.json"))); is_("logo and icons", [True] * 3, [b"gerbil" in x for x in (said("cat public/assets/img/logo.svg").encode(), said("cat templates/status/500.tmpl").encode(), said("cat public/assets/img/README.md").lower().encode())])
 is_("the server lives", 200, page(None, "/" + R)[0])
 done()

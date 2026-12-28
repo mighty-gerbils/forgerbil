@@ -39,7 +39,7 @@
                 (page rq 200 (if h "repo/settings/githook_edit" "repo/settings/githooks"))))))
 (def (actions-here repo) (make-actions-place (cons 0 (id-of repo)) 'repo (settings-link repo "/actions") void))
 (def (hooks-here rq repo)
-  (make-hooked (cons 'repo (id-of repo)) (settings-link repo "/hooks") "repo/settings/webhook/base" "repo/settings/webhook/new" (tr-text "repo.settings.hooks") (tr "repo.settings.hooks_desc" "https://forgejo.org/docs/v17.0/user/repository/webhooks/") repo void))
+  (make-hooked (cons 'repo (id-of repo)) (settings-link repo "/hooks") "repo/settings/webhook/base" "repo/settings/webhook/new" (tr-text "repo.settings.hooks") (tr "repo.settings.hooks_desc" (docs-link "user/repository/webhooks/")) repo void))
 
 (def (options-page rq repo o mode)
   (let* ((u (rq-user rq)) (owner (user-by-id (hash-ref repo 'owner_id))) (indexed (row "SELECT commit_sha FROM repo_indexer_status WHERE repo_id = ? AND indexer_type = 1" (id-of repo))))

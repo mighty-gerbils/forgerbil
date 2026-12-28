@@ -3,13 +3,13 @@
 ;;; server whose a key is, and what a session may do, at /api/internal/ssh/…, with a secret made at each start (cmd/serv.go,
 ;;; routers/private/serv.go). The script then runs the one git command it is told, and says when a push is over.
 (import (only-in "lfs" lfs-on? lfs-token) :std/error :std/io :std/os/process :std/string/misc "../text/patterns" :std/encoding/hex :std/encoding/base64 (only-in :std/crypto/random random-bytes) (only-in :std/crypto/digest sha256)
-        "../template/value" "settings" "helpers" "db" "git" (only-in "git-hooks" own-hooks?) "model" "web" "repo" "protection" "pushes" (only-in "password" same?) (only-in "repositories" push-maker))
+        "../template/value" "settings" "helpers" "db" "git" (only-in "places" beside program-at scratch) (only-in "git-hooks" own-hooks?) "model" "web" "repo" "protection" "pushes" (only-in "password" same?) (only-in "repositories" push-maker))
 (export start-ssh! stop-ssh! ssh-call)
 
-(def folder "/tmp/forgerbil-ssh")
-(def script (getenv "FORGERBIL_SSH" "/usr/local/bin/forgerbil-ssh"))
-(def daemon (getenv "FORGERBIL_SSHD" "/usr/sbin/sshd"))
-(def keygen (getenv "FORGERBIL_SSH_KEYGEN" "/usr/bin/ssh-keygen"))
+(def (folder) (string-append (scratch) "/forgerbil-ssh"))
+(def script (beside "FORGERBIL_SSH" "libexec/forgerbil/forgerbil-ssh" "/usr/local/bin/forgerbil-ssh"))
+(def daemon (getenv "FORGERBIL_SSHD" (program-at "/usr/sbin/sshd")))
+(def keygen (getenv "FORGERBIL_SSH_KEYGEN" (program-at "/usr/bin/ssh-keygen")))
 (def secret #f)                            ; #f: no SSH here, and nothing is answered
 
 ;;; What the script asks
@@ -146,7 +146,7 @@
      (listed "Ciphers" "server.SSH_SERVER_CIPHERS") (listed "KexAlgorithms" "server.SSH_SERVER_KEY_EXCHANGES") (listed "MACs" "server.SSH_SERVER_MACS")
      ;; one way in: a key this server knows; and one thing to do there
      (line "AllowUsers" user) (line "AuthenticationMethods" "publickey") (line "PubkeyAuthentication" "yes") (line "PasswordAuthentication" "no") (line "KbdInteractiveAuthentication" "no") (line "HostbasedAuthentication" "no")
-     (line "AuthorizedKeysFile" "none") (line "AuthorizedKeysCommand" script " key " folder " %t %k") (line "AuthorizedKeysCommandUser" user) (line "ForceCommand" script " serve " folder)
+     (line "AuthorizedKeysFile" "none") (line "AuthorizedKeysCommand" script " key " (folder) " %t %k") (line "AuthorizedKeysCommandUser" user) (line "ForceCommand" script " serve " (folder))
      (line "PermitUserEnvironment" "FORGERBIL_KEY") (line "AcceptEnv" "GIT_PROTOCOL") (line "PermitUserRC" "no") (line "PermitTTY" "no") (line "DisableForwarding" "yes")
      ;; behind a proxy or podman's own network everybody has one address: nobody is shut out for what another one did
      (line "PerSourcePenalties" "no") (line "MaxStartups" "100:30:200") (line "LoginGraceTime" "60") (line "ClientAliveInterval" "60") (line "ClientAliveCountMax" "5")
@@ -160,18 +160,18 @@
      ((not (and (rx-find "^[A-Za-z_][A-Za-z0-9_.-]*$" user) (rx-find "^[0-9]{1,5}$" port))) (no "BUILTIN_SSH_SERVER_USER or SSH_LISTEN_PORT isn't one"))
      ((setting-on? "server.SSH_SERVER_USE_PROXY_PROTOCOL" #f) (no "SSH_SERVER_USE_PROXY_PROTOCOL can't be done"))
      (else
-      (unless (file-exists? folder) (create-directory [path: folder permissions: #o700]))
-      (let ((mine (file-info-owner (file-info folder))) (account (with-catch false (lambda () (user-info user)))))
+      (unless (file-exists? (folder)) (create-directory [path: (folder) permissions: #o700]))
+      (let ((mine (file-info-owner (file-info (folder)))) (account (with-catch false (lambda () (user-info user)))))
         (if (not (and account (eqv? mine (user-info-uid account)))) (no "the user " user " (BUILTIN_SSH_SERVER_USER, RUN_USER) isn't one of this container with the number " mine ", which it runs as")
           (let* ((found (filter file-exists? (host-keys))) (keys (if (pair? found) found (let (k (car (host-keys))) (create-directory* (path-directory k)) (if (run-program keygen "-q" "-t" "rsa" "-b" "4096" "-m" "PEM" "-N" "" "-C" "" "-f" k) [k] [])))))
             (if (null? keys) (no "no host key could be made")
               (begin
                 (set! secret (hex-encode (random-bytes 32)))
-                (write-private! (string-append folder "/secret") (string-append secret "\n"))
-                (write-private! (string-append folder "/address") (string-append (server-address) "\n"))
-                (write-private! (string-append folder "/environment") (joined (cons (string-append "FORGERBIL_ADDRESS=" (server-address)) (environment [])) "\n"))
-                (write-private! (string-append folder "/receive") (joined push-arguments " ")) (write-private! (string-append folder "/receive-own") (joined (with-own push-arguments) " "))
-                (write-private! (string-append folder "/config") (settings-text user port keys))
+                (write-private! (string-append (folder) "/secret") (string-append secret "\n"))
+                (write-private! (string-append (folder) "/address") (string-append (server-address) "\n"))
+                (write-private! (string-append (folder) "/environment") (joined (cons (string-append "FORGERBIL_ADDRESS=" (server-address)) (environment [])) "\n"))
+                (write-private! (string-append (folder) "/receive") (joined push-arguments " ")) (write-private! (string-append (folder) "/receive-own") (joined (with-own push-arguments) " "))
+                (write-private! (string-append (folder) "/config") (settings-text user port keys))
                 (spawn keep-running!) (spawn (lambda () (let loop () (thread-sleep! 3600) (sweep!) (loop))))
                 (log-line "forgerbil: git over SSH at port " port " as " user)))))))))) 
 (def sshd #f) (def ended? #f)
@@ -181,7 +181,7 @@
   (let loop ()
     (with-catch (lambda (e) (unless ended? (log-line "error: sshd: " (call-with-output-string (cut display-exception e <>))))) ; it was closed by stop-ssh!, while it was read
       (lambda ()
-        (using (p (start-process! daemon [daemon "-D" "-e" "-f" (string-append folder "/config")] gxexec: starter? helper: starter) : Process)
+        (using (p (start-process! daemon [daemon "-D" "-e" "-f" (string-append (folder) "/config")] gxexec: starter? helper: starter) : Process)
           (set! sshd p)
           (unwind-protect
            (let (keep "")

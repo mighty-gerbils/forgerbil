@@ -1,0 +1,33 @@
+[Unit]
+Description=Forgerbil, a forge for git
+Documentation=https://git.cons.io/mighty-gerbils/forgerbil
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+User=forgerbil
+Group=forgerbil
+WorkingDirectory=/var/lib/forgerbil
+Environment=GITEA_WORK_DIR=/var/lib/forgerbil HOME=/var/lib/forgerbil LANG=C.UTF-8
+# what this server answers on, and settings: FORGERBIL_LISTEN=…, FORGEJO__section__KEY=…
+EnvironmentFile=-/etc/forgerbil/environment
+ExecStart=/usr/bin/forgerbil web
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=60
+LimitNOFILE=65536
+StateDirectory=forgerbil
+StateDirectoryMode=0750
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=multi-user.target

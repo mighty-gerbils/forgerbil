@@ -35,9 +35,9 @@ class Server:
     def sql(self, q):
         if PG: return self.pg(self.db, q).stdout
         f = run("podman", "unshare", "sh", "-c", f"ls {self.dir}/data/*.db").stdout.strip().split("\n")[0]; r = run("podman", "unshare", "sqlite3", "-cmd", ".timeout 5000", f, q); return r.stdout + r.stderr
-    def tables(self):
-        if PG: return sorted(l for l in run("podman", "exec", "forgerbil-pg", "pg_dump", "-U", "gitea", "--schema-only", "--no-owner", self.db).stdout.split("\n") if not re.match(r"\\|--|$", l))
-        return sorted(" ".join(l.split()) for l in self.sql("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL").split("\n"))
+    def tables(self):                        # but for those of our own, for private reports, which Forgejo has none of
+        if PG: return sorted(l for l in run("podman", "exec", "forgerbil-pg", "pg_dump", "-U", "gitea", "--schema-only", "--no-owner", "--exclude-table=forgerbil_*", self.db).stdout.split("\n") if not re.match(r"\\|--|$", l))
+        return sorted(" ".join(l.split()) for l in self.sql("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL AND tbl_name NOT LIKE 'forgerbil%'").split("\n"))
     def ini(self):
         out, now = {}, ""
         for l in self.read("custom/conf/app.ini").split("\n"):

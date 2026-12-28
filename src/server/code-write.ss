@@ -1,7 +1,7 @@
 ;;; code-write.ss: what changes a repository's code from here: files, branches, tags (services/repository/files/update.go,
 ;;; branch.go, services/release/release.go). Commits are made of git's objects in the bare repository, with an index of
 ;;; their own in /tmp; then the branch moves, if it is still where it was. Callers check who may.
-(import (only-in "lfs" lfs-on? into-lfs! pointed-to lock-on) :std/string/misc "../text/patterns" :std/encoding/hex (only-in :std/crypto/random random-bytes)
+(import (only-in "places" in-scratch) (only-in "lfs" lfs-on? into-lfs! pointed-to lock-on) :std/string/misc "../text/patterns" :std/encoding/hex (only-in :std/crypto/random random-bytes)
         "../template/value" "settings" "locale" "helpers" "db" "events" "git" "model" "protection" "web" "repo" "issues" "issue-write" "pulls" "pushes" "holding" "merges" "will-sign" (only-in "signatures" trust-model))
 (export #t)
 
@@ -27,12 +27,12 @@
           (else (cons (if (string=? name "") (string-append "user-" (number->string (id-of u))) name) address)))))
 
 (def (with-index directory proc)            ; proc: (lambda (git) …), git: a command and its input, with an index of its own; a third: the folder it runs in
-  (let (path (string-append "/tmp/forgerbil-index-" (hex-encode (random-bytes 12))))
+  (let (path (in-scratch "forgerbil-index-"))
     (unwind-protect (proc (lambda (arguments input (folder directory)) (git-fed folder arguments input [(string-append "GIT_INDEX_FILE=" path) (string-append "GIT_DIR=" directory)])))
       (for-each (lambda (p) (when (file-exists? p) (delete-file p))) [path (string-append path ".lock")]))))
 ;; Only with --index, and from an empty folder, git merges a patch into what has changed since (-3); inside the repository it says the index doesn't match
 (def (git-applied git patch)
-  (let (folder (string-append "/tmp/forgerbil-empty-" (hex-encode (random-bytes 12))))
+  (let (folder (in-scratch "forgerbil-empty-"))
     (create-directory folder)
     (unwind-protect (git ["apply" "--index" "--cached" "--recount" "--ignore-whitespace" "--whitespace=fix" "--binary" "-3"] patch folder)
       (with-catch void (lambda () (empty-out! folder)))))) ; where a patch doesn't fit git leaves the file there, with the marks of both sides

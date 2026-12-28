@@ -1,0 +1,5 @@
+{{- if .HasSecurityTab}}
+<a class="{{if .PageIsSecurity}}active {{end}}item" href="{{.RepoLink}}/security">
+	{{svg "octicon-shield"}} {{ctx.Locale.Tr "forgerbil.security"}}
+</a>
+{{end -}}

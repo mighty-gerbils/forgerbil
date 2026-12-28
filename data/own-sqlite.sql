@@ -1,0 +1,8 @@
+CREATE TABLE `forgerbil_vulnerability` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `repo_id` INTEGER NOT NULL, `number` INTEGER NOT NULL, `reporter_id` INTEGER NOT NULL, `state` INTEGER NOT NULL, `title` TEXT NOT NULL, `severity` INTEGER NOT NULL, `affected` TEXT NOT NULL, `content` TEXT NOT NULL, `created_unix` INTEGER NOT NULL, `updated_unix` INTEGER NOT NULL, `public_title` TEXT NOT NULL, `public_severity` INTEGER NOT NULL, `public_affected` TEXT NOT NULL, `public_fixed` TEXT NOT NULL, `public_cve` TEXT NOT NULL, `public_content` TEXT NOT NULL, `public_names` INTEGER NOT NULL, `published_unix` INTEGER NOT NULL, `corrected_unix` INTEGER NOT NULL)
+CREATE TABLE `forgerbil_vulnerability_comment` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `repo_id` INTEGER NOT NULL, `vulnerability_id` INTEGER NOT NULL, `poster_id` INTEGER NOT NULL, `content` TEXT NOT NULL, `created_unix` INTEGER NOT NULL, `updated_unix` INTEGER NOT NULL)
+CREATE TABLE `forgerbil_vulnerability_repo` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `repo_id` INTEGER NOT NULL, `created_unix` INTEGER NOT NULL)
+CREATE UNIQUE INDEX `UQE_forgerbil_vulnerability_number` ON `forgerbil_vulnerability` (`repo_id`, `number`)
+CREATE INDEX `IDX_forgerbil_vulnerability_reporter_id` ON `forgerbil_vulnerability` (`reporter_id`)
+CREATE INDEX `IDX_forgerbil_vulnerability_comment_vulnerability_id` ON `forgerbil_vulnerability_comment` (`vulnerability_id`)
+CREATE INDEX `IDX_forgerbil_vulnerability_comment_poster_id` ON `forgerbil_vulnerability_comment` (`poster_id`)
+CREATE UNIQUE INDEX `UQE_forgerbil_vulnerability_repo_repo_id` ON `forgerbil_vulnerability_repo` (`repo_id`)

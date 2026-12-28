@@ -2,7 +2,7 @@
 ;;; delete.go, models/user/redirect.go). Callers have checked who may; what can't be done is raised as a `refusal` (orgs.ss) or a
 ;;; `fault-of-repo`. Rows and folders change together or not at all.
 (import (only-in "../text/lists" append-all) (only-in "packages" rename-images! remove-packages-of!) (only-in "projects" delete-projects-of!) :std/string/misc "../text/patterns" (only-in :std/encoding/json string->json)
-        (only-in "git" forget-folder!) "../template/value" "settings" "helpers" "db" "model" "web" "orgs" "accounts" "factors" "mail" "locale" "repositories" "repo-changes" (only-in "issue-view" issue-by-id) (only-in "issue-write" insert! id-of delete-comment! delete-issue!) (only-in "issue-forms" after-delete))
+        (only-in "git" forget-folder!) "../template/value" "settings" "helpers" "db" "model" "web" "orgs" "accounts" "factors" "mail" "locale" "repositories" "repo-changes" (only-in "issue-view" issue-by-id) (only-in "issue-write" insert! id-of delete-comment! delete-issue!) (only-in "issue-forms" after-delete) (only-in "vulnerabilities" forget-reports-by! forget-comments-by!))
 (export #t)
 
 ;;; A new name. The old one leads on; also an organisation's
@@ -115,9 +115,11 @@
     (remove-packages-of! u)))
 (def (young-enough? u) (let (most (or (parse-duration (setting "service.USER_DELETE_WITH_COMMENTS_MAX_TIME" "0")) 0)) (and (> most 0) (> (+ (hash-ref u 'created_unix) (quotient most 1000000000)) (current-seconds)))))
 (def (their-texts! doer u)
+  (forget-reports-by! (id-of u))
   (their-comments! doer u)
   (for-each (lambda (i) (let (repo (repo-by-id (hash-ref i 'repo_id))) (delete-issue! i) (when repo ((after-delete) (repo-path repo) i)))) (rows "SELECT * FROM issue WHERE poster_id = ? ORDER BY id" (id-of u))))
 (def (their-comments! doer u)
+  (forget-comments-by! (id-of u))
   (for-each (lambda (c) (let* ((i (issue-by-id (hash-ref c 'issue_id))) (repo (and i (repo-by-id (hash-ref i 'repo_id))))) (when repo (delete-comment! doer repo c #f)))) (rows "SELECT * FROM comment WHERE type = 0 AND poster_id = ? ORDER BY id" (id-of u))))
 
 ;;; One made by an administrator: no mail to confirm, and rules for registering don't count, only those for names

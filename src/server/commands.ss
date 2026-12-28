@@ -3,11 +3,13 @@
 (import :std/string/misc :std/encoding/hex (only-in :std/crypto/random random-bytes) "../text/lists" "../template/value" "settings" "helpers" "db" "model" "password" "fresh"
         "command-line" "dump" "doctor" "source-commands" "other-commands" (only-in "manage" manager-command) (only-in "orgs" refusal?) (only-in "accounts" check-new-password! set-password! new-token! token-named?)
         (only-in "people-changes" make-account! delete-account! drop-factors!) (only-in "action-settings" registration make-actions-place) (only-in "api" salt-hex) (only-in "issue-write" id-of insert!))
-(export command! command-words)
+(export command! command-words help-for)
 
 (def command-words "forgerbil: Forgejo 17.0.4 in Gerbil
 
   forgerbil [--config app.ini]                 the server (also: web)
+  forgerbil help [COMMAND]                     this, or what is said here of one command (also: forgerbil COMMAND --help)
+  forgerbil --version
   forgerbil check                              what app.ini asks for and isn't there
   forgerbil migrate                            makes the tables of a new database, or those of an older Forgejo into 17.0.4's
   forgerbil dump [--file NAME | --file -] [--type zip|tar|tar.gz|tar.zst|tar.xz|tar.bz2] [--database sqlite3|postgres] [--tempdir FOLDER] [--quiet | --verbose]
@@ -34,6 +36,16 @@
   forgerbil forgejo-cli actions (generate-runner-token | generate-secret | register --secret … [--scope …] [--name …] [--labels …])
   forgerbil generate secret (SECRET_KEY | INTERNAL_TOKEN | JWT_SECRET)
 ")
+
+;; what command-words says of one command: its lines, or all when there is none. words: as typed, options and all
+(def (help-for words)
+  (def (plain l) (let loop ((l l)) (if (or (null? l) (string=? (car l) "") (memv (string-ref (car l) 0) '(#\- #\( #\[))) [] (cons (car l) (loop (cdr l))))))
+  (def (about? line asked) (let loop ((l (plain (string-split (substring line 12 (string-length line)) #\space))) (asked asked) (same 0)) (if (or (null? l) (null? asked)) (> same 0) (and (string=? (car l) (car asked)) (loop (cdr l) (cdr asked) (+ same 1))))))
+  (let (asked (plain words))
+    (if (null? asked) command-words
+      (let loop ((l (string-split command-words #\newline)) (in? #f) (out []))
+        (cond ((null? l) (if (null? out) command-words (string-append (string-join (reverse out) "\n") "\n")))
+              (else (let (in? (cond ((string-prefix? "  forgerbil " (car l)) (about? (car l) asked)) ((string=? (car l) "") #f) (else in?))) (loop (cdr l) in? (if in? (cons (car l) out) out)))))))))
 
 ;;; admin user
 

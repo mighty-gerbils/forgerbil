@@ -2,6 +2,10 @@
 # proc-receive: git hands over what is pushed to refs/for/ and refs/pull/. It decides nothing: src/server/agit.ss does, asked over HTTP with
 # the push's own name. git and this script speak in packets (gitprotocol-common: four hexadecimal digits say how long one is, 0000 ends a list).
 [ "$1" = 'here?' ] && { echo here; exit 0; }
+post() { # a file, an address: what comes back. A Mac has curl, Alpine's image only its small wget
+  if command -v curl > /dev/null 2>&1; then curl -fsS --noproxy '*' --data-binary "@$1" "$2"
+  elif wget --help 2>&1 | grep -q no-proxy; then wget -q -O - --no-proxy --post-file "$1" "$2"; else wget -q -O - -Y off --post-file "$1" "$2"; fi
+}
 umask 077
 f=$(mktemp /tmp/forgerbil-push-XXXXXX) || exit 1
 trap 'rm -f "$f"' EXIT
@@ -18,7 +22,7 @@ list() { # one list of packets, as it is
 list > /dev/null || exit 1
 printf '001aversion=1\000push-options0000'
 { printf '%s\n' "$FORGERBIL_PUSH"; list && list; } > "$f" || exit 1
-answer=$(wget -q -O - -Y off --post-file "$f" "$FORGERBIL_ADDRESS/api/internal/receive") || exit 1
+answer=$(post "$f" "$FORGERBIL_ADDRESS/api/internal/receive") || exit 1
 printf '%s\n' "$answer" | sed -n 's/^#//p' >&2
 printf '%s\n' "$answer" | grep '^[0-9a-f]'
 printf 0000

@@ -24,6 +24,13 @@ for to in '//evil.test' 'https://evil.test' '/\evil.test'; do
   l=$(curl -s -o /dev/null -D - -b "redirect_to=$(printf %s "$to" | sed 's/%/%25/g; s/\\/%5C/g; s/:/%3A/g; s/\//%2F/g')" -d 'user_name=drew&password=reference-Pass1' $B/user/login | tr -d '\r' | sed -n 's/^Location: //p'); is "after signing in, not to $to" / "$l"; done
 is "the pages' scripts are led on" "303 $B/drew/sample/issues/1" "$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' --data-urlencode redirect=/drew/sample/issues/1 $B/-/fetch-redirect)"
 for to in '//evil.test' 'https://evil.test/' '/\evil.test' 'javascript:alert(1)' ''; do is "but not to $to" 400 "$(code --data-urlencode "redirect=$to" $B/-/fetch-redirect)"; done
+# the manual at /-/help: nothing but its own pages, whatever is asked for
+is "a visitor may read the manual" 200 "$(code $B/-/help)"; is "it is the manual" 1 "$(grep -c '<h1 id="forgerbil-s-manual">' body)"
+is "a page of it" 200 "$(code $B/-/help/tokens)"; is "with this server's address" 0 "$(grep -c 'code\.example\.org' body)"
+for p in no-such-page index README.md nav.ss ../../../data/app.ini ..%2f..%2fdata%2fletters.txt %2e%2e/README '..%00' tokens.md tokens/x TOKENS migrate-git.cons.io docs/tokens; do is "not a page of the manual: $p" 404 "$(code "$B/-/help/$p")"; done
+is "nothing is sent there" 404 "$(code -d x=1 $B/-/help)"
+is "what is looked for in it is only text" "200 0" "$(code -G --data-urlencode 'q="><script>x</script>' $B/-/help) $(grep -c '<script>x' body)"
+is "it finds pages" 1 "$(code -o body -G --data-urlencode 'q=token scope' $B/-/help >/dev/null; grep -c 'href="/-/help/tokens"><strong>' body)"
 is "an odd Host doesn't become a link" 0 "$(curl -s -H 'Host: evil.test' $B/drew/sample | grep -c evil.test)"
 C=$(curl -s $B/drew/diffs/commits/branch/main | grep -o 'commit/[0-9a-f]\{40\}' | head -1); P=$(git --git-dir ~/.cache/forgerbil-scratch/copy/git/repositories/drew/secret.git rev-parse HEAD 2>/dev/null)
 is "a commit is there" 200 "$(code $B/drew/diffs/$C)"

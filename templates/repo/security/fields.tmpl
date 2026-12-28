@@ -1,0 +1,17 @@
+<div class="field">
+	<label for="{{.id}}-title">{{ctx.Locale.Tr "forgerbil.title"}}</label>
+	<input id="{{.id}}-title" name="title" value="{{.title}}" required maxlength="255" autocomplete="off">
+</div>
+<div class="field">
+	<label for="{{.id}}-severity">{{ctx.Locale.Tr "forgerbil.severity"}}</label>
+	<select id="{{.id}}-severity" name="severity" class="ui selection dropdown" required>
+		<option value="">{{ctx.Locale.Tr "forgerbil.choose"}}</option>
+		{{range .severities}}
+			<option value="{{.Number}}"{{if .Chosen}} selected{{end}}>{{.Name}}</option>
+		{{end}}
+	</select>
+</div>
+<div class="field">
+	<label for="{{.id}}-affected">{{ctx.Locale.Tr "forgerbil.affected"}}</label>
+	<input id="{{.id}}-affected" name="affected" value="{{.affected}}" maxlength="255" placeholder="{{ctx.Locale.Tr "forgerbil.affected_example"}}" autocomplete="off">
+</div>

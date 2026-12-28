@@ -1,5 +1,5 @@
 ;;; settings.ss: Forgejo's app.ini, with Forgejo's defaults given where a setting is asked for.
-(import :std/string/misc "../text/patterns")
+(import (only-in "places" beside) :std/string/misc "../text/patterns")
 (extern namespace: #f ##os-environ)
 (export #t)
 
@@ -122,7 +122,7 @@
 
 ;; where this server listens, FORGERBIL_LISTEN: "inet4:0.0.0.0:3000", also without its kind ("0.0.0.0:3000", ":3000", "[::1]:3000")
 (def (listening-at)                         ; as Gerbil wants it, without brackets
-  (let (s (getenv "FORGERBIL_LISTEN" "inet4:127.0.0.1:3018"))
+  (let (s (getenv "FORGERBIL_LISTEN" "inet4:127.0.0.1:3000"))
     (cond ((rx-find "^(?:inet6:)?\\[([^\\]]*)\\]:([0-9]+)$" s) => (lambda (m) (string-append "inet6:" (cadr m) ":" (caddr m)))) ((rx-find "^[a-z][a-z0-9]*:.*:" s) s)
           ((rx-find "^\\*?:?([0-9]+)$" s) => (lambda (m) (string-append "inet4:0.0.0.0:" (cadr m)))) ((rx-find "^localhost:([0-9]+)$" s) => (lambda (m) (string-append "inet4:127.0.0.1:" (cadr m)))) (else (string-append "inet4:" s)))))
 (def (reached-at)                           ; by who asks from this machine: "127.0.0.1:3000", "[::1]:3000"
@@ -143,7 +143,8 @@
   (let (slogan (setting "APP_SLOGAN" ""))
     (if (string=? slogan "") (app-name) (text-subst (text-subst (setting "APP_DISPLAY_NAME_FORMAT" "{APP_NAME}: {APP_SLOGAN}") "{APP_NAME}" (app-name)) "{APP_SLOGAN}" slogan))))
 ;; what Forgejo was unpacked into: templates, public, options
-(def (assets) (getenv "FORGERBIL_ASSETS" "/usr/share/forgerbil"))
+(def own-assets (beside "FORGERBIL_ASSETS" "share/forgerbil" "/usr/share/forgerbil"))
+(def (assets) own-assets)
 
 ;; where part starts in s, or #f. (string-contains, whose type the compiler doesn't narrow to a number after a test)
 (def (text-at s part) => :t (string-contains s part))

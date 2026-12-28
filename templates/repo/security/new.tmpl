@@ -1,0 +1,35 @@
+{{template "base/head" .}}
+{{/* "milestone": Forgejo's scripts start the editor only on pages they know, and there exactly one; without them its hidden dialogs keep the form from being sent */}}
+<div role="main" aria-label="{{.Title}}" class="page-content repository milestone security">
+	{{template "repo/header" .}}
+	<div class="ui container">
+		<h2 class="ui dividing header">
+			{{.Title}}
+			<div class="sub header">{{if .IsRepositoryAdmin}}{{ctx.Locale.Tr "forgerbil.new_advisory_desc"}}{{else}}{{ctx.Locale.Tr "forgerbil.report_desc"}}{{end}}</div>
+		</h2>
+		{{template "base/alert" .}}
+		{{if .IsBlocked}}
+			<div class="ui warning message">{{ctx.Locale.Tr "forgerbil.blocked"}}</div>
+		{{else}}
+			<form class="ui form form-fetch-action" action="{{.SecurityLink}}/new" method="post">
+				{{template "repo/security/fields" (dict "id" "report" "title" "" "affected" "" "severities" .Severities)}}
+				<div class="field">
+					{{template "shared/combomarkdowneditor" (dict
+						"MarkdownPreviewUrl" (print .Repository.Link "/markup")
+						"MarkdownPreviewContext" .RepoLink
+						"TextareaName" "content"
+						"TextareaContent" ""
+						"TextareaPlaceholder" (ctx.Locale.Tr "forgerbil.description_hint")
+						"TextareaAriaLabel" (ctx.Locale.Tr "forgerbil.description")
+						"DropzoneParentContainer" ""
+					)}}
+				</div>
+				<div class="text right">
+					<a class="ui cancel button" href="{{.SecurityLink}}">{{ctx.Locale.Tr "cancel"}}</a>
+					<button class="ui primary button">{{if .IsRepositoryAdmin}}{{ctx.Locale.Tr "forgerbil.create_draft"}}{{else}}{{ctx.Locale.Tr "forgerbil.send_report"}}{{end}}</button>
+				</div>
+			</form>
+		{{end}}
+	</div>
+</div>
+{{template "base/footer" .}}

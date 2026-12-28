@@ -1,6 +1,6 @@
 ;;; unpack.ss: looks into archives somebody sent: a .zip's list and single files, a .tar's files one after the other, plain or gzip.
 ;;; Nothing is ever written to the disk, names are only compared, and what comes out is counted: a small file that unpacks to a huge one is refused.
-(import :std/io :std/encoding/zlib :std/string/misc :std/os/process (only-in "git" starter starter?))
+(import (only-in "places" program-at path-line scratch) :std/io :std/encoding/zlib :std/string/misc :std/os/process (only-in "git" starter starter?))
 (export #t)
 
 (def (bad-archive why) (error (string-append "bad archive: " why)))
@@ -76,7 +76,7 @@
 ;; what a program makes of a file, to be read like one: (tar-find (unpacked-by "/usr/bin/bunzip2" "-c" path) …)
 (def (unpacked-by program . args)
   (lambda (use)
-    (using (p (start-process! program (cons (path-strip-directory program) args) directory: "/tmp" environment: ["PATH=/usr/bin:/bin"] gxexec: starter? helper: starter) : Process)
+    (using (p (start-process! (program-at program) (cons (path-strip-directory program) args) directory: (scratch) environment: [path-line] gxexec: starter? helper: starter) : Process)
       (unwind-protect
        (begin (with-catch void (lambda () (Closer-close (p.stdin)))) (use (p.stdout)))
        (begin (with-catch void (lambda () (p.signal 9))) (with-catch void (lambda () (p.wait))) (p.close))))))

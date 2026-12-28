@@ -1,7 +1,7 @@
 ;;; funding.ss: where one can give money for a repository: FUNDING.yml read, for the button beside its name (services/funding). It says where a
 ;;; link leads: only to the schemes [service].VALID_SITE_URL_SCHEMES names.
 (import "../text/lists" :std/string/misc (except-in "../actions/yaml-tree" between) "../text/patterns" "../template/value" "settings" "locale" "helpers" "db" "git" "model")
-(export put-funding! funding-path? funding-faults)
+(export entry-folded put-funding! funding-path? funding-faults)
 
 (def places '(".forgejo/funding.yaml" ".forgejo/funding.yml" ".github/funding.yaml" ".github/funding.yml" "funding.yaml" "funding.yml"))
 (def (funding-path? path) (and (member (string-downcase path) places) #t))

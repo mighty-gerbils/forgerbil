@@ -1,5 +1,5 @@
 ;;; renderers.ss: files that are shown as more than their text: Markdown, Org, tables, recorded terminals and what one showed (modules/markup).
-(import :std/string/misc :std/io :std/os/process :std/crypto/random :std/encoding/hex "../text/patterns" "settings" (only-in "web" log-line) (only-in "sanitize" set-more-rules! set-schemes! rules-besides) "../template/value" "helpers" "git" "markup" "csv" "terminal")
+(import (only-in "places" scratch in-scratch) :std/string/misc :std/io :std/os/process :std/crypto/random :std/encoding/hex "../text/patterns" "settings" (only-in "web" log-line) (only-in "sanitize" set-more-rules! set-schemes! rules-besides) "../template/value" "helpers" "git" "markup" "csv" "terminal")
 (export file->html shown-as previewable read-programs!)
 
 (def endings (map (cut cons <> "markdown") '(".md" ".markdown" ".mdown" ".mkd" ".livemd"))) ; [markdown] FILE_EXTENSIONS puts others in their place
@@ -48,13 +48,13 @@
   (or (and (not (string-index name #\/)) (ormap (lambda (d) (let (p (string-append d "/" name)) (and (not (string=? d "")) (file-exists? p) p))) (string-split (getenv "PATH" "/usr/local/bin:/usr/bin:/bin") #\:))) name))
 (def (made-by p bytes l raw)                ; => what the program says, or #f
   (let* ((src (string-append (links-base l) "/src/" (links-branch l))) (raw-link (string-append (links-base l) "/raw/" (links-branch l))) (fill (lambda (s) (text-subst (text-subst s "$GITEA_PREFIX_SRC" src) "$GITEA_PREFIX_RAW" raw-link)))
-         (at (and (program-file? p) (string-append "/tmp/forgerbil-shown-" (hex-encode (random-bytes 12))))) (command (append (map fill (program-command p)) (if at [at] []))) (over? #f) (out #f))
+         (at (and (program-file? p) (in-scratch "forgerbil-shown-"))) (command (append (map fill (program-command p)) (if at [at] []))) (over? #f) (out #f))
     (unwind-protect
      (with-catch
       (lambda (e) (log-line "warning: markup." (program-name p) ": " (call-with-output-string (cut display-exception e <>))) #f)
       (lambda ()
         (when at (call-with-output-file [path: at permissions: #o600 create: #t] (lambda (o) (write-subu8vector bytes 0 (u8vector-length bytes) o))))
-        (using (q (start-process! (in-path (car command)) command directory: "/tmp" environment: [(string-append "PATH=" (getenv "PATH" "/usr/local/bin:/usr/bin:/bin")) "LANG=C.UTF-8" "HOME=/tmp" (string-append "GITEA_PREFIX_SRC=" src) (string-append "GITEA_PREFIX_RAW=" raw-link)] gxexec: starter? helper: starter) : Process)
+        (using (q (start-process! (in-path (car command)) command directory: (scratch) environment: [(string-append "PATH=" (getenv "PATH" "/usr/local/bin:/usr/bin:/bin")) "LANG=C.UTF-8" "HOME=/tmp" (string-append "GITEA_PREFIX_SRC=" src) (string-append "GITEA_PREFIX_RAW=" raw-link)] gxexec: starter? helper: starter) : Process)
           (spawn (lambda () (thread-sleep! 30) (unless over? (with-catch void (lambda () (q.signal 9))))))
           (unwind-protect
            (let ((errors (spawn (lambda () (with-catch (lambda (_) (u8vector)) (lambda () (some-of (q.stderr) 65536)))))))

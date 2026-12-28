@@ -4,7 +4,7 @@
 ;;; `fault-of-repo` (repositories.ss). Rows and folders change together or not at all: folders move last, and back when anything fails.
 (import (only-in "lfs" drop-orphans!) :std/string/misc "../text/patterns" :std/encoding/hex :std/encoding/json (only-in :std/crypto/random random-bytes)
         (only-in "issue-view" issue-by-id) "../template/value" "settings" "helpers" "db" (only-in "quota" enough-room!) "reports" "events" "git" "model" "web" "issues" "issue-write" "pushes" "holding" "orgs" "repositories"
-        (only-in "accounts" key-line-of fingerprint-of) (only-in "files" uuid? place-of-file) (only-in "storage" forget-kept! forget-below!) (only-in "git" branch-commit))
+        (only-in "accounts" key-line-of fingerprint-of) (only-in "files" uuid? place-of-file) (only-in "storage" forget-kept! forget-below!) (only-in "git" branch-commit) (only-in "vulnerabilities" forget-reports-of!))
 (export #t)
 
 ;;; Rows and folders together
@@ -270,6 +270,7 @@
          (when (on? (hash-ref repo 'is_fork)) (run! "UPDATE repository SET num_forks = num_forks - 1 WHERE id = ?" (hash-ref repo 'fork_id)))
          (run! "UPDATE repository SET fork_id = 0, is_fork = 0 WHERE fork_id = ?" id) (run! "UPDATE package SET repo_id = 0 WHERE repo_id = ?" id)
          (forget-teams! id)
+         (forget-reports-of! id)            ; private reports of holes: vulnerabilities.ss
          (for-each (lambda (t) (run! (string-append "DELETE FROM " t) id)) its-tables)
          (for-each forget-key! keys)
          (when (in-the-way? (repo-path repo)) (move! (repo-path repo) aside)) (when (in-the-way? (wiki-path repo)) (move! (wiki-path repo) aside-wiki))

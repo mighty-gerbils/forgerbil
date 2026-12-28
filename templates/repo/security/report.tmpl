@@ -1,0 +1,131 @@
+{{template "base/head" .}}
+{{/* "milestone": Forgejo's scripts start the editor only on pages they know, and there exactly one; without them its hidden dialogs keep the form from being sent */}}
+<div role="main" aria-label="{{.Title}}" class="page-content repository milestone security">
+	{{template "repo/header" .}}
+	<div class="ui container">
+		{{template "base/alert" .}}
+		<p><a href="{{.SecurityLink}}">{{svg "octicon-arrow-left"}} {{ctx.Locale.Tr "forgerbil.security"}}</a></p>
+		<h2 class="tw-mb-2">{{.Report.Title}} <span class="text grey">{{.Report.Number}}</span></h2>
+		<p>
+			<span class="ui {{.Report.StateColor}} label">{{svg .Report.StateIcon}} {{.Report.State}}</span>
+			{{template "repo/security/severity" .Report}}
+			{{if .Affected}}{{ctx.Locale.Tr "forgerbil.affected"}}: {{.Affected}}{{end}}
+		</p>
+		<div class="ui info message">{{svg "octicon-lock"}} {{ctx.Locale.Tr "forgerbil.who_sees"}}</div>
+
+		<h4 class="ui top attached header">
+			{{template "shared/user/authorlink" .Report.Poster}} <span class="text grey">{{DateUtils.TimeSince .Report.CreatedUnix}}</span>
+		</h4>
+		<div class="ui attached segment">
+			<div class="render-content markup">{{.Rendered}}</div>
+			{{if and .MayWrite (or .IsWriter .IsRepositoryAdmin)}}
+				<details class="tw-mt-4">
+					<summary>{{ctx.Locale.Tr "edit"}}</summary>
+					<form class="ui form form-fetch-action tw-mt-2" action="{{.Report.Link}}/edit" method="post">
+						{{template "repo/security/fields" (dict "id" "edit" "title" .Report.Title "affected" .Affected "severities" .Severities)}}
+						{{if .IsWriter}}
+							<div class="field">
+								<label for="edit-content">{{ctx.Locale.Tr "forgerbil.description"}}</label>
+								<textarea id="edit-content" name="content" rows="12" required>{{.Original}}</textarea>
+							</div>
+						{{end}}
+						<button class="ui primary button">{{ctx.Locale.Tr "save"}}</button>
+					</form>
+				</details>
+			{{end}}
+		</div>
+
+		{{range .Words}}
+			<h4 class="ui top attached header" id="word-{{.ID}}">
+				{{template "shared/user/authorlink" .Poster}} <span class="text grey">{{DateUtils.TimeSince .CreatedUnix}}{{if .IsEdited}} · {{ctx.Locale.Tr "forgerbil.changed"}}{{end}}</span>
+			</h4>
+			<div class="ui attached segment">
+				<div class="render-content markup">{{.Rendered}}</div>
+				{{if and .IsMine $.MayWrite}}
+					<details class="tw-mt-4">
+						<summary>{{ctx.Locale.Tr "edit"}}</summary>
+						<form class="ui form form-fetch-action tw-mt-2" action="{{$.Report.Link}}/comments/{{.ID}}" method="post">
+							<div class="field">
+								<textarea name="content" rows="6" aria-label="{{ctx.Locale.Tr "edit"}}" required>{{.Content}}</textarea>
+							</div>
+							<button class="ui primary button">{{ctx.Locale.Tr "save"}}</button>
+						</form>
+					</details>
+				{{end}}
+			</div>
+		{{end}}
+
+		{{if .Repository.IsArchived}}
+			<div class="ui warning message">{{ctx.Locale.Tr "repo.archive.nocomment"}}</div>
+		{{else if .IsBlocked}}
+			<div class="ui warning message">{{ctx.Locale.Tr "forgerbil.blocked"}}</div>
+		{{else}}
+			<form class="ui segment form form-fetch-action" action="{{.Report.Link}}/comments" method="post">
+				<div class="field">
+					{{template "shared/combomarkdowneditor" (dict
+						"MarkdownPreviewUrl" (print .Repository.Link "/markup")
+						"MarkdownPreviewContext" .RepoLink
+						"TextareaName" "content"
+						"TextareaContent" ""
+						"TextareaPlaceholder" (ctx.Locale.Tr "repo.diff.comment.placeholder")
+						"TextareaAriaLabel" (ctx.Locale.Tr "repo.issues.create_comment")
+						"DropzoneParentContainer" ""
+					)}}
+				</div>
+				<div class="text right"><button class="ui primary button">{{ctx.Locale.Tr "repo.issues.create_comment"}}</button></div>
+			</form>
+		{{end}}
+
+		{{if .IsPublished}}
+			<h4 class="ui top attached header">{{svg "octicon-megaphone"}} {{ctx.Locale.Tr "forgerbil.what_is_public"}}: {{.Advisory.Title}}</h4>
+			<div class="ui attached segment">{{template "repo/security/published" .Advisory}}</div>
+		{{end}}
+
+		{{if and .IsRepositoryAdmin .MayWrite}}
+			{{if not .IsPublished}}
+				<h4 class="ui top attached header">{{ctx.Locale.Tr "forgerbil.state"}}</h4>
+				<div class="ui attached segment">
+					<form class="ui form form-fetch-action" action="{{.Report.Link}}/state" method="post">
+						{{if not .IsOpen}}<button class="ui small basic button" name="state" value="open">{{ctx.Locale.Tr "forgerbil.make_open"}}</button>{{end}}
+						{{if not .IsAccepted}}<button class="ui small primary button" name="state" value="accepted">{{ctx.Locale.Tr "forgerbil.make_accepted"}}</button>{{end}}
+						{{if not .IsClosed}}<button class="ui small red button" name="state" value="closed">{{ctx.Locale.Tr "forgerbil.make_closed"}}</button>{{end}}
+					</form>
+				</div>
+			{{end}}
+
+			<h4 class="ui top attached header">{{if .IsPublished}}{{ctx.Locale.Tr "forgerbil.edit_public"}}{{else}}{{ctx.Locale.Tr "forgerbil.publish"}}{{end}}</h4>
+			<div class="ui attached segment">
+				<p>{{ctx.Locale.Tr "forgerbil.publish_desc"}}</p>
+				<form class="ui form form-fetch-action" action="{{.Report.Link}}/publish" method="post">
+					{{template "repo/security/fields" (dict "id" "public" "title" .PublicTitle "affected" .PublicAffected "severities" .PublicSeverities)}}
+					<div class="field">
+						<label for="public-fixed">{{ctx.Locale.Tr "forgerbil.fixed"}}</label>
+						<input id="public-fixed" name="fixed" value="{{.PublicFixed}}" maxlength="255" autocomplete="off">
+					</div>
+					<div class="field">
+						<label for="public-cve">CVE</label>
+						<input id="public-cve" name="cve" value="{{.PublicCVE}}" maxlength="28" placeholder="CVE-2026-12345" autocomplete="off">
+					</div>
+					<div class="field">
+						<label for="public-content">{{ctx.Locale.Tr "forgerbil.public_description"}}</label>
+						<textarea id="public-content" name="content" rows="12" required>{{.PublicContent}}</textarea>
+					</div>
+					<div class="field">
+						<div class="ui checkbox">
+							<input id="public-names" name="names" type="checkbox"{{if .PublicNames}} checked{{end}}>
+							<label for="public-names">{{ctx.Locale.Tr "forgerbil.name_reporter"}}</label>
+						</div>
+					</div>
+					<button class="ui basic button" name="do" value="save">{{if .IsPublished}}{{ctx.Locale.Tr "forgerbil.save_public"}}{{else}}{{ctx.Locale.Tr "forgerbil.save_draft"}}{{end}}</button>
+					{{if not .IsPublished}}<button class="ui primary button" name="do" value="publish">{{ctx.Locale.Tr "forgerbil.publish"}}</button>{{end}}
+				</form>
+				{{if .IsPublished}}
+					<form class="ui form form-fetch-action tw-mt-4" action="{{.Report.Link}}/withdraw" method="post">
+						<button class="ui red button">{{ctx.Locale.Tr "forgerbil.withdraw"}}</button>
+					</form>
+				{{end}}
+			</div>
+		{{end}}
+	</div>
+</div>
+{{template "base/footer" .}}

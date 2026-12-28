@@ -1,16 +1,16 @@
 ;;; git.ss: the git program, run without a shell. Nothing a visitor writes is given to it as an option: revisions are
 ;;; resolved behind --end-of-options, and after that only object ids are used.
-(import :std/error :std/io :std/os/process :std/string/misc (only-in "../text/lists" append-all) (only-in "../text/patterns" rx-find) (only-in "settings" ini settings-under))
+(import :std/error :std/io :std/os/process :std/string/misc (only-in "../text/lists" append-all) (only-in "../text/patterns" rx-find) (only-in "settings" ini settings-under) (only-in "places" program-at path-line scratch beside))
 (export #t)
 
-(def git-program (getenv "FORGERBIL_GIT" "/usr/bin/git"))
+(def git-program (getenv "FORGERBIL_GIT" (program-at "/usr/bin/git")))
 ;; gxexec starts git for us: a fork of the server itself costs 15 ms and more, this under one; and git goes when the server does
-(def starter (getenv "FORGERBIL_GXEXEC" (path-expand "~~bin/gxexec")))
+(def starter (beside "FORGERBIL_GXEXEC" "libexec/forgerbil/gxexec" "/usr/local/bin/gxexec"))
 (def starter? (file-exists? starter))
 (unless starter? (displayln "forgerbil: no " starter ", so every git command takes 15 ms longer"))
 (def more-environment (make-parameter []))   ; variables for the git commands started meanwhile
 (def (environment more)
-  (append more (more-environment) ["PATH=/usr/local/bin:/usr/bin:/bin" "LANG=C.UTF-8" (string-append "HOME=" (getenv "FORGERBIL_GIT_HOME" "/tmp")) "GIT_CONFIG_NOSYSTEM=1" "GIT_TERMINAL_PROMPT=0"
+  (append more (more-environment) [path-line "LANG=C.UTF-8" (string-append "HOME=" (getenv "FORGERBIL_GIT_HOME" (scratch))) "GIT_CONFIG_NOSYSTEM=1" "GIT_TERMINAL_PROMPT=0"
                  "GIT_NO_REPLACE_OBJECTS=1" ; or refs/replace/… would show one commit in the place of another, also to whoever asks what a push changes
                  ] (git-settings)))
 ;; git's settings: Forgejo's own, then an administrator's ([git.config]), then what this server can't do without: of two for one key git takes the later.

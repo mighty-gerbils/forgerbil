@@ -2,9 +2,13 @@
 # git runs a hook in the repository's folder. This server's own answer comes first (../pre-receive): what it refuses, no hook of theirs sees.
 here=${0%/*}; name=${0##*/}
 kept=$(mktemp /tmp/forgerbil-own-XXXXXX) || { echo "Forgerbil: the hooks of this repository can't be run." >&2; exit 1; }
-trap 'rm -f "$kept"' EXIT
+trap 'rm -f "$kept" "$kept.ask"' EXIT
+post() { # a file, an address: what comes back. A Mac has curl, Alpine's image only its small wget
+  if command -v curl > /dev/null 2>&1; then curl -fsS --noproxy '*' --data-binary "@$1" "$2"
+  elif wget --help 2>&1 | grep -q no-proxy; then wget -q -O - --no-proxy --post-file "$1" "$2"; else wget -q -O - -Y off --post-file "$1" "$2"; fi
+}
 run_own() { # the hook's arguments; what git sent is in $kept
-  about=$(printf '%s\n' "$FORGERBIL_PUSH" | wget -q -O - -Y off --post-file /dev/stdin "$FORGERBIL_ADDRESS/api/internal/pushing") || { echo "Forgerbil: the hooks of this repository can't be run." >&2; exit 1; }
+  about=$(printf '%s\n' "$FORGERBIL_PUSH" > "$kept.ask" && post "$kept.ask" "$FORGERBIL_ADDRESS/api/internal/pushing") || { echo "Forgerbil: the hooks of this repository can't be run." >&2; exit 1; }
   while IFS= read -r line; do case $line in GITEA_*=*) export "$line" ;; esac; done <<END
 $about
 END

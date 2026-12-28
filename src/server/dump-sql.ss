@@ -113,7 +113,9 @@
 
 ;;; From one kind to the other: the tables are Forgejo 17.0.4's, from data/, the values are changed to what they are there
 
-(def (schema-lines target) (filter (lambda (l) (not (string=? (string-trim l) ""))) (string-split (read-text (string-append (assets) "/data/schema-" (if (eq? target 'postgres) "postgres" "sqlite") ".sql")) #\newline)))
+(def (schema-lines target)                  ; Forgejo's, and those of this program (own-*.sql)
+  (let (of (lambda (which) (filter (lambda (l) (not (string=? (string-trim l) ""))) (string-split (read-text (string-append (assets) "/data/" which "-" (if (eq? target 'postgres) "postgres" "sqlite") ".sql")) #\newline))))
+    (append (of "schema") (of "own"))))
 (def (tables-of lines target)               ; => ((table (column . type) …) …)
   (filter-map
    (lambda (l)

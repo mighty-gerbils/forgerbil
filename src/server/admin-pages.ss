@@ -262,7 +262,7 @@
   (titled! rq "admin.hooks" 'PageIsAdminSystemHooks 'PageIsAdminDefaultHooks)
   (let (one (lambda (kind words* link)
               (let (t (make-hash-table)) (hash-for-each (cut hash-put! t <> <>) (rq-data rq))
-                (for-each (lambda (k v) (hash-put! t k v)) '(Title Description Webhooks BaseLink BaseLinkNew WebhookList) [(tr-text words*) (tr (string-append words* ".desc") "https://forgejo.org/docs/v17.0/user/repository/webhooks/") (map hook-shown (hooks-of (if (eq? kind 'system) '(system) '(default only)))) "/admin/hooks" link (map handler-object types)])
+                (for-each (lambda (k v) (hash-put! t k v)) '(Title Description Webhooks BaseLink BaseLinkNew WebhookList) [(tr-text words*) (tr (string-append words* ".desc") (docs-link "user/repository/webhooks/")) (map hook-shown (hooks-of (if (eq? kind 'system) '(system) '(default only)))) "/admin/hooks" link (map handler-object types)])
                 t)))
     (put! rq 'DefaultWebhooks (one 'default "admin.defaulthooks" "/admin/default-hooks") 'SystemWebhooks (one 'system "admin.systemhooks" "/admin/system-hooks"))
     (page rq 200 "admin/hooks")))

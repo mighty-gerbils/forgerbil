@@ -1,9 +1,9 @@
 ;;; fresh.ss: a server that is new: its app.ini, its secrets, its tables, and the page that asks for all of it (routers/install, and what
 ;;; Forgejo's image does before it starts). A SECURITY BOUNDARY: while app.ini doesn't say INSTALL_LOCK = true, who comes first decides, as
 ;;; with Forgejo; afterwards nothing here can be reached. Tables are only made in a database without any.
-(import :std/net/http/server :std/net/uri :std/string/misc :std/log :std/interface (only-in :std/crypto/random random-bytes) "../text/patterns" "../template/value" "settings" "locale" "helpers" "db" "model" "web" (only-in "password" known-algorithm) (only-in "webauthn" url-base64) (only-in "jwt" sign-token make-key)
-        (only-in "upgrade" known-changes) (only-in "choices" choose!) (only-in "accounts" random-text) (only-in "people-changes" make-account!) (only-in "signing" wrong! typed!) (only-in "issue-write" id-of))
-(export new-settings! lasting-secrets! open-the-database! new-database! no-tables? install! sqlite? new-secret-key new-jwt-secret new-internal-token)
+(import (only-in "places" own-uid) :std/net/http/server :std/net/uri :std/string/misc :std/log :std/interface (only-in :std/crypto/random random-bytes) "../text/patterns" "../template/value" "settings" "locale" "helpers" "db" "model" "web" (only-in "password" known-algorithm) (only-in "webauthn" url-base64) (only-in "jwt" sign-token make-key)
+        (only-in "upgrade" known-changes) (only-in "vulnerabilities" own-tables-there? look-for-own-tables!) (only-in "choices" choose!) (only-in "accounts" random-text) (only-in "people-changes" make-account!) (only-in "signing" wrong! typed!) (only-in "issue-write" id-of))
+(export new-settings! lasting-secrets! open-the-database! new-database! own-tables! no-tables? install! sqlite? new-secret-key new-jwt-secret new-internal-token)
 
 ;;; Secrets, in the forms of Forgejo's `generate secret`
 
@@ -13,8 +13,8 @@
 
 ;;; app.ini
 
-(def (new-text)                             ; the one Forgejo's rootless image begins with
-  (let ((work (or (getenv "GITEA_WORK_DIR" #f) (getenv "FORGEJO_WORK_DIR" #f) (work-path))) (user (user-name)))
+(def (new-text path)                           ; the one Forgejo's rootless image begins with
+  (let ((work (or (getenv "GITEA_WORK_DIR" #f) (getenv "FORGEJO_WORK_DIR" #f) (cond ((rx-find "^(/.+)/custom/conf/app\\.ini$" path) => cadr) (else (work-path))))) (user (user-name)))
     (string-append "APP_NAME = Forgerbil: A forge in Gerbil Scheme\nRUN_USER = " user "\nRUN_MODE = prod\nWORK_PATH = " work "\n\n[repository]\nROOT = " work "/git/repositories\n\n"
       "[server]\nAPP_DATA_PATH = " work "\nSSH_DOMAIN = localhost\nHTTP_PORT = 3000\nROOT_URL = \nDISABLE_SSH = false\nSTART_SSH_SERVER = true\nSSH_PORT = 2222\nSSH_LISTEN_PORT = 2222\nBUILTIN_SSH_SERVER_USER = " user "\nLFS_START_SERVER = \n\n"
       "[database]\nPATH = " work "/data/gitea.db\nDB_TYPE = sqlite3\nHOST = \nNAME = gitea\nUSER = root\nPASSWD = \n\n[session]\nPROVIDER_CONFIG = " work "/data/sessions\n\n[picture]\nAVATAR_UPLOAD_PATH = " work "/data/avatars\nREPOSITORY_AVATAR_UPLOAD_PATH = " work "/data/repo-avatars\n\n"
@@ -25,7 +25,7 @@
   (unless (file-exists? path)
     (log-line "forgerbil: there is no " path ": making one")
     (with-catch (lambda (e) (error (string-append "There is no " path ", and it can't be made. Is the folder writable for this user? " (words-of e))))
-      (lambda () (create-directory* (path-directory path)) (write-settings! path (ini-with (new-text) (said-by-environment)))))))
+      (lambda () (create-directory* (path-directory path)) (write-settings! path (ini-with (new-text path) (said-by-environment)))))))
 (def (words-of e) (let (s (call-with-output-string (cut display-exception e <>))) (string-trim (text-subst s "\n" " "))))
 
 ;; what has to be the same after the next start is written into app.ini, if it isn't there. new?: there is nothing yet that SECRET_KEY could have sealed
@@ -71,6 +71,20 @@
               (run! "INSERT INTO version (version) VALUES (305)")))) ; last: without it nobody takes these tables for whole
          (log-line "forgerbil: made the tables of a new Forgejo 17.0.4")
          #t)))
+
+;; Tables of this program's own, for private reports of holes, in whatever database there is: made when they aren't there. Forgejo passes them over.
+;; Without them everything else goes on: AUTO_MIGRATION = false, or somebody who may not make any
+(def (own-tables! may?)
+  (look-for-own-tables!)
+  (unless (own-tables-there?)
+    (if (not may?) (log-line "warning: there can't be private reports of holes: app.ini says AUTO_MIGRATION = false, and their tables aren't there")
+      (with-catch
+       (lambda (e) (log-line "warning: there can't be private reports of holes, their tables can't be made: " (words-of e)))
+       (lambda ()
+         (in-transaction
+          (lambda () (for-each (lambda (l) (unless (string=? l "") (run-as-it-is! l))) (string-split (read-text (string-append (assets) (if (sqlite?) "/data/own-sqlite.sql" "/data/own-postgres.sql"))) #\newline))))
+         (look-at-tables-again!) (look-for-own-tables!)
+         (log-line "forgerbil: made the tables for private reports of holes"))))))
 
 ;;; The page
 
@@ -165,7 +179,6 @@
         ((ormap (lambda (end) (string=? said (tr-text "user.form.name_pattern_not_allowed" (string-append "*" end)))) '(".keys" ".gpg" ".rss" ".atom" ".png")) (tr-text "install.err_admin_name_pattern_not_allowed"))
         (else said)))
 (def (user-name) (with-catch (lambda (_) (getenv "USER" "git")) (lambda () (user-info-name (user-info (own-uid))))))
-(def (own-uid) (file-info-owner (file-info "/proc/self")))
 (def (own-user? name) (with-catch (lambda (_) #f) (lambda () (= (user-info-uid (user-info name)) (own-uid)))))
 
 (defstruct handler-for-all ((it :- RequestHandler)) final: #t)

@@ -1,6 +1,6 @@
 ;;; own-key.ss: the key this server itself signs commits with, as [repository.signing] in app.ini has it: one of gpg's, in Forgejo's own folder
 ;;; for it, or an SSH key's file. A SECURITY BOUNDARY: the private part is only ever touched by gpg and ssh-keygen, which git starts.
-(import :std/error :std/io :std/os/process :std/string/misc :std/encoding/base64 (only-in :std/crypto/digest sha256) "../text/patterns" "settings" "git" "openpgp")
+(import (only-in "places" program-at path-line) :std/error :std/io :std/os/process :std/string/misc :std/encoding/base64 (only-in :std/crypto/digest sha256) "../text/patterns" "settings" "git" "openpgp")
 (export own-key (struct-out own) signing-with sign-arguments sign-environment own-key-right?)
 
 ;; id: as gpg or git's -S takes it; format: openpgp or ssh; public: the text others may have; keys: pgp-keys, or the line of the SSH key; mark: its fingerprint, for SSH
@@ -10,7 +10,7 @@
 (def (said-by program args env)             ; => what it writes, or #f when it fails or isn't there
   (with-catch (lambda (_) #f)
     (lambda ()
-      (using (p (start-process! program (cons program args) directory: "/" environment: (append env ["PATH=/usr/local/bin:/usr/bin:/bin" "LANG=C.UTF-8"]) gxexec: starter? helper: starter) : Process)
+      (using (p (start-process! program (cons program args) directory: "/" environment: (append env [path-line "LANG=C.UTF-8"]) gxexec: starter? helper: starter) : Process)
         (unwind-protect
          (let (errors (spawn (lambda () (with-catch void (lambda () (all-of (p.stderr)))))))
            (with-catch void (lambda () (Closer-close (p.stdin))))
@@ -18,7 +18,7 @@
          (p.close))))))
 (def (kept-by-git key) (string-trim (or (said-by git-program ["config" "--global" "--get" key] [(string-append "HOME=" (git-home)) "GIT_CONFIG_NOSYSTEM=1"]) "")))
 (def (gpg-key id name email)
-  (let* ((public (and (rx-find "^[0-9A-Za-z][^\\x00-\\x1f]*$" id) (said-by "/usr/bin/gpg" ["--batch" "--export" "-a" id] (force sign-environment)))) (rings (and public (read-keys public))))
+  (let* ((public (and (rx-find "^[0-9A-Za-z][^\\x00-\\x1f]*$" id) (said-by (program-at "/usr/bin/gpg") ["--batch" "--export" "-a" id] (force sign-environment)))) (rings (and public (read-keys public))))
     (if (and rings (pair? rings)) (make-own id 'openpgp name email public (apply append (map (lambda (r) (cons (key-ring-key r) (map car (key-ring-subkeys r)))) rings)) "")
       (begin (displayln "forgerbil: gpg has no key " id " to sign with, so nothing is signed") #f))))
 (def (ssh-key file name email)

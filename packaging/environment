@@ -1,0 +1,5 @@
+# Forgerbil's environment. NAME=value, a line each; after a change: restart the service.
+# Where it answers. Put a proxy with TLS in front before it faces the internet.
+FORGERBIL_LISTEN=127.0.0.1:3000
+# Settings count before those in /var/lib/forgerbil/custom/conf/app.ini:
+#FORGEJO__server__ROOT_URL=https://code.example.org/

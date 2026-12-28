@@ -1,0 +1,23 @@
+#!/sbin/openrc-run
+name=Forgerbil
+description="Forgerbil, a forge for git"
+command=/usr/bin/forgerbil
+command_args=web
+command_user=forgerbil:forgerbil
+command_background=yes
+pidfile=/run/forgerbil.pid
+directory=/var/lib/forgerbil
+output_log=/var/log/forgerbil.log
+error_log=/var/log/forgerbil.log
+retry="TERM/60/KILL/5"
+
+depend() {
+	need net
+	after postgresql
+}
+start_pre() {
+	checkpath -d -o forgerbil:forgerbil -m 0750 /var/lib/forgerbil
+	checkpath -f -o forgerbil:forgerbil -m 0640 /var/log/forgerbil.log
+	export GITEA_WORK_DIR=/var/lib/forgerbil HOME=/var/lib/forgerbil LANG=C.UTF-8
+	if [ -r /etc/forgerbil/environment ]; then set -a; . /etc/forgerbil/environment; set +a; fi
+}

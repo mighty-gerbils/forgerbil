@@ -1,0 +1,111 @@
+# Builds the programs to give away. The home of Forgerbil is https://git.cons.io/mighty-gerbils/forgerbil:
+# the releases are there. GitHub only builds and tests.
+name: build
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+    branches: ["build/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Forgejo's pages, words and scripts, renamed: the same for every platform
+  pages:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - run: |
+          for i in 1 2 3 4 5; do docker build -q -f Containerfile --target forgejo -t pages . && break; [ $i -lt 5 ]; sleep 60; done
+          docker create --name pages pages true && docker cp pages:/tmp/x pages && tar czf pages.tar.gz -C pages .
+          ls -l pages.tar.gz
+      - uses: actions/upload-artifact@v7
+        with: { name: pages, path: pages.tar.gz, if-no-files-found: error }
+
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-amd64, os: ubuntu-24.04 }
+          - { name: linux-arm64, os: ubuntu-24.04-arm }
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v6
+      - name: Keep Gerbil
+        id: gerbil
+        uses: actions/cache/restore@v5
+        with:
+          path: gerbil.tar.zst
+          key: gerbil-${{ matrix.name }}-${{ hashFiles('Containerfile.gerbil') }}
+      - name: Compile Gerbil
+        if: steps.gerbil.outputs.cache-hit != 'true'
+        run: |
+          docker build --build-arg JOBS=4 -t gerbil -f Containerfile.gerbil . > gerbil.log 2>&1 || { tail -60 gerbil.log; exit 1; }
+          docker save gerbil | zstd -T0 -10 -o gerbil.tar.zst && ls -l gerbil.tar.zst
+      # at once, so that a fault in the program doesn't cost it
+      - uses: actions/cache/save@v5
+        if: steps.gerbil.outputs.cache-hit != 'true'
+        with:
+          path: gerbil.tar.zst
+          key: gerbil-${{ matrix.name }}-${{ hashFiles('Containerfile.gerbil') }}
+      - name: Compile
+        run: |
+          [ "${{ steps.gerbil.outputs.cache-hit }}" != true ] || zstd -dc gerbil.tar.zst | docker load
+          rm -f gerbil.tar.zst; mkdir -p out
+          docker run --rm --init -v "$PWD:$PWD" -w "$PWD" -e GERBIL_PATH="$PWD/.gerbil" -e LANG=C.UTF-8 -e GERBIL_BUILD_CORES=4 -e FORGERBIL_STATIC=1 gerbil sh -c '
+            set -e; apk add -q zstd-dev zstd-static linux-headers
+            gxi build.ss compile
+            gcc -Os -static -o out/gxexec /opt/gerbil/current/src/tools/gxexec.c
+            cp .gerbil/bin/forgerbil out/ && strip out/forgerbil out/gxexec'
+          ls -l out; file out/*
+      - name: No library of the system's
+        run: for f in out/*; do ! readelf -l "$f" | grep INTERP; done
+      - uses: actions/upload-artifact@v7
+        with: { name: "program-${{ matrix.name }}", path: out, if-no-files-found: error }
+
+  # what is given away, and each package tried on its own system: installed, used over SSH and HTTP, removed
+  packages:
+    needs: [pages, linux]
+    if: ${{ !cancelled() && needs.pages.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-amd64, arch: amd64, os: ubuntu-24.04 }
+          - { name: linux-arm64, arch: arm64, os: ubuntu-24.04-arm }
+    name: packages-${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with: { name: pages, path: in }
+      - uses: actions/download-artifact@v7
+        with: { name: "program-${{ matrix.name }}", path: in/program }
+      - name: Pack
+        run: |
+          version=${GITHUB_REF_NAME#v}; case $GITHUB_REF in refs/tags/v*) ;; *) version=0.0.1;; esac
+          mkdir in/pages && tar xzf in/pages.tar.gz -C in/pages
+          tools/archive.sh in/program in/pages "forgerbil-$version-${{ matrix.name }}" out
+          DOCKER=docker packaging/packages.sh "out/forgerbil-$version-${{ matrix.name }}.tar.gz" "$version" ${{ matrix.arch }} out
+      - name: Try
+        run: test/packaging/try.sh out
+      - name: The image, and what the README does with it
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p .gerbil/bin && cp in/program/* .gerbil/bin/ && chmod 755 .gerbil/bin/*
+          for i in 1 2 3 4 5; do docker build -q -f Containerfile -t localhost/forgerbil:latest . && break; [ $i -lt 5 ]; sleep 60; done
+          DOCKER=docker test/packaging/image.sh localhost/forgerbil:latest
+          docker save localhost/forgerbil:latest | gzip -9n > "$(ls out/forgerbil-*-${{ matrix.name }}.tar.gz | sed 's/\.tar\.gz$//')-image.tar.gz"; ls -l out
+      - uses: actions/upload-artifact@v7
+        with: { name: "files-${{ matrix.name }}", path: out, if-no-files-found: error }

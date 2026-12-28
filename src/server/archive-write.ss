@@ -1,6 +1,6 @@
 ;;; archive-write.ss: a .zip or a .tar written as it comes, to where nothing can be changed afterwards (a pipe, too), with permissions and times.
 ;;; :std/encoding/zip wants all of it in memory. `through` puts gzip or a program (zstd, xz, bzip2 …) between the archive and where it goes.
-(import :std/io :std/interface :std/encoding/zlib :std/os/process :std/string/misc "git")
+(import (only-in "places" program-at) :std/io :std/interface :std/encoding/zlib :std/os/process :std/string/misc "git")
 (export port-writer new-archive archive-folder! archive-file! archive-end! through program-for)
 
 ;; a port as a Writer. Closing it closes nothing: zlib's writer closes what it writes to
@@ -99,7 +99,7 @@
 
 (def (program-for way)                      ; => (path . arguments), #t: none is needed, #f: it isn't on this machine
   (let (l (assoc way '(("zst" "zstd" "-q" "-c") ("xz" "xz" "-q" "-c") ("bz2" "bzip2" "-c") ("br" "brotli" "-c") ("lz4" "lz4" "-q" "-c") ("sz" "snzip" "-c"))))
-    (or (not l) (let (path (find file-exists? (map (cut string-append <> "/" (cadr l)) '("/usr/local/bin" "/usr/bin" "/bin")))) (and path (cons path (cddr l)))))))
+    (or (not l) (let (path (let (path (program-at (cadr l))) (and (string-prefix? "/" path) path))) (and path (cons path (cddr l)))))))
 ;; way: #f, "gz", or a program's as above; trouble: told why, when what comes out can't be written. => where to write, and what ends it
 (def (through way (out : Writer) trouble)
   (cond ((not way) (values out void))

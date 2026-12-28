@@ -1,6 +1,6 @@
 ;;; archives.ss: a commit's files as one .zip, .tar.gz or .bundle (services/repository/archiver). Forgejo makes each once, in the background, and
 ;;; keeps it a day; here git writes it into the answer each time, and nothing is kept.
-(import :std/error :std/io :std/net/http/server :std/string/misc "../text/patterns" :std/encoding/hex (only-in :std/crypto/random random-bytes)
+(import (only-in "places" in-scratch) :std/error :std/io :std/net/http/server :std/string/misc "../text/patterns" :std/encoding/hex (only-in :std/crypto/random random-bytes)
         "settings" "helpers" "db" "git" "model" "web" "repo" "issues" "issue-write" "code-write" "releases" (only-in "pulls" ref-name?))
 (export unknown-reference archive-named archive-answer archives?)
 
@@ -45,7 +45,7 @@
   (if (not (string=? kind "bundle"))
     (git directory (append ["archive"] (if (setting-on? "repository.PREFIX_ARCHIVE_FILES" #t) [(string-append "--prefix=" prefix)] []) [(string-append "--format=" kind) id]))
     ;; a bundle holds branches: a repository of its own, with one called "bundle" and this one's objects
-    (let ((path (string-append "/tmp/forgerbil-bundle-" (hex-encode (random-bytes 12)))) (env [(string-append "GIT_OBJECT_DIRECTORY=" directory "/objects")]))
+    (let ((path (in-scratch "forgerbil-bundle-")) (env [(string-append "GIT_OBJECT_DIRECTORY=" directory "/objects")]))
       (create-directory path)
       (unwind-protect
         (let (quietly (lambda args (let-values (((code errors) (run-git path args #f (lambda (out) (drain out void)) env: env))) (unless (eqv? code 0) (error "git could not make a bundle" errors)))))

@@ -4,7 +4,7 @@
 			<a target="_blank" rel="noopener noreferrer" href="https://git.cons.io/mighty-gerbils/forgerbil">{{ctx.Locale.Tr "powered_by" "Forgerbil"}}</a>
 		{{end}}
 		{{if (or .ShowFooterVersion .PageIsAdmin)}}
-			<span>(<a target="_blank" rel="noopener noreferrer" href="https://forgejo.org">Forgejo</a>
+			<span>(<a target="_blank" rel="noopener noreferrer" href="{{if .PageIsInstall}}https://git.cons.io/mighty-gerbils/forgerbil/src/branch/main/docs/README.md{{else}}{{AppSubUrl}}/-/help#which-version{{end}}">Forgejo</a>
 			{{if .IsAdmin}}<a href="{{AppSubUrl}}/admin/config">{{AppVerNoMetadata}}</a>{{else}}{{AppVerNoMetadata}}{{end}})</span>
 		{{end}}
 		{{if and .TemplateLoadTimes ShowFooterTemplateLoadTime}}

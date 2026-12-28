@@ -1,0 +1,50 @@
+{{template "base/head" .}}
+<style>
+	.page-content.help .help-columns { display: grid; grid-template: "find text" auto "pages text" 1fr / 14rem minmax(0, 1fr); gap: 0 2rem; }
+	.page-content.help .help-find { grid-area: find; }
+	.page-content.help .help-pages { grid-area: pages; }
+	.page-content.help .help-text { grid-area: text; max-width: 54rem; }
+	.page-content.help .to-pages { display: none; }
+	.page-content.help nav h2 { font-size: 1rem; margin: 1.2rem 0 .3rem; }
+	.page-content.help nav ul { list-style: none; margin: 0; padding: 0; }
+	.page-content.help nav a { display: block; padding: .2rem .6rem; border-radius: var(--border-radius); }
+	.page-content.help nav a[aria-current] { background: var(--color-active); font-weight: var(--font-weight-semibold); }
+	.page-content.help .help-text .table-box { overflow-x: auto; }
+	.page-content.help .help-text th:empty { display: none; }
+	.page-content.help .help-text .to-here { display: none; }
+	.page-content.help .help-contents { margin-bottom: 1.5rem; }
+	.page-content.help .help-contents summary { cursor: pointer; }
+	.page-content.help .help-contents ul { columns: 14rem; }
+	.page-content.help .help-pager { display: flex; justify-content: space-between; gap: 1rem; margin-top: 2.5rem; }
+	.page-content.help .help-pager small { display: block; color: var(--color-text-light-2); }
+	.page-content.help .help-pager .after { text-align: right; }
+	@media (max-width: 767.98px) { .page-content.help .help-columns { grid-template: "find" "text" "pages" / minmax(0, 1fr); } .page-content.help .to-pages { display: inline-block; margin-bottom: 1rem; } }
+</style>
+<div role="main" aria-label="{{.Title}}" class="page-content help">
+	<div class="ui container">
+		<div class="help-columns">
+			<div class="help-find">
+				<form class="ui form ignore-dirty tw-mb-4" method="get" action="{{AppSubUrl}}/-/help" role="search">
+					{{template "shared/search/combo" dict "Value" .Keyword}}
+				</form>
+				<a class="to-pages" href="#help-pages" lang="en">All pages</a>
+			</div>
+			<nav class="help-pages" id="help-pages" aria-label="{{ctx.Locale.Tr "help"}}" lang="en">{{.Nav}}</nav>
+			<div class="help-text">
+				{{if .IsSearch}}
+					<h1>{{.Keyword}}</h1>
+					{{range .Found}}
+						<div class="tw-mb-4"><a href="{{.Link}}"><strong>{{.Title}}</strong></a><br>{{.Around}}</div>
+					{{else}}
+						<p>{{ctx.Locale.Tr "search.no_results"}}</p>
+					{{end}}
+				{{else}}
+					{{if .Contents}}<details class="help-contents" lang="en"><summary>On this page</summary>{{.Contents}}</details>{{end}}
+					<div class="markup" lang="en">{{.Content}}</div>
+					<nav class="help-pager" aria-label="{{ctx.Locale.Tr "help"}}">{{.Pager}}</nav>
+				{{end}}
+			</div>
+		</div>
+	</div>
+</div>
+{{template "base/footer" .}}

@@ -1,0 +1,84 @@
+{{template "base/head" .}}
+<div role="main" aria-label="{{.Title}}" class="page-content repository security">
+	{{template "repo/header" .}}
+	<div class="ui container">
+		{{template "base/alert" .}}
+		<div class="tw-flex tw-items-center tw-justify-between tw-mb-4">
+			<h2 class="tw-m-0">{{ctx.Locale.Tr "forgerbil.security"}}</h2>
+			{{if .MayReport}}
+				<a class="ui primary button" href="{{.SecurityLink}}/new">
+					{{if .IsRepositoryAdmin}}{{ctx.Locale.Tr "forgerbil.new_advisory"}}{{else}}{{ctx.Locale.Tr "forgerbil.report"}}{{end}}
+				</a>
+			{{end}}
+		</div>
+
+		{{if .IsRepositoryAdmin}}
+			<h4 class="ui top attached header">{{ctx.Locale.Tr "forgerbil.private_reports"}}</h4>
+			<div class="ui attached segment">
+				<form class="ui form" action="{{.SecurityLink}}/settings" method="post">
+					<p>{{if .TakesReports}}{{ctx.Locale.Tr "forgerbil.reports_are_on"}}{{else}}{{ctx.Locale.Tr "forgerbil.reports_are_off"}}{{end}}</p>
+					{{if not .Repository.IsArchived}}
+						<input type="hidden" name="takes_reports" value="{{if .TakesReports}}off{{else}}on{{end}}">
+						<button class="ui small {{if .TakesReports}}basic{{else}}primary{{end}} button">{{if .TakesReports}}{{ctx.Locale.Tr "forgerbil.switch_off"}}{{else}}{{ctx.Locale.Tr "forgerbil.switch_on"}}{{end}}</button>
+					{{end}}
+				</form>
+			</div>
+		{{end}}
+
+		{{if .NumReports}}
+			<h4 class="ui top attached header">
+				{{svg "octicon-lock"}} {{if .IsRepositoryAdmin}}{{ctx.Locale.Tr "forgerbil.reports"}}{{else}}{{ctx.Locale.Tr "forgerbil.your_reports"}}{{end}}
+				<span class="ui small label">{{.NumReports}}</span>
+			</h4>
+			<div class="ui attached segment">
+				<div class="flex-list">
+					{{range .Reports}}
+						<div class="flex-item">
+							<div class="flex-item-icon"><span class="text {{.StateColor}}">{{svg .StateIcon 16}}</span></div>
+							<div class="flex-item-main">
+								<div class="flex-item-title"><a class="muted" href="{{.Link}}">{{.Title}}</a> {{template "repo/security/severity" .}}</div>
+								<div class="flex-item-body">{{.Number}} · {{.State}} · {{template "shared/user/authorlink" .Poster}} · {{DateUtils.TimeSince .UpdatedUnix}}</div>
+							</div>
+						</div>
+					{{end}}
+				</div>
+			</div>
+		{{end}}
+
+		<h4 class="ui top attached header">
+			{{svg "octicon-megaphone"}} {{ctx.Locale.Tr "forgerbil.advisories"}}
+			{{if .NumAdvisories}}<span class="ui small label">{{.NumAdvisories}}</span>{{end}}
+		</h4>
+		<div class="ui attached segment">
+			{{if .NumAdvisories}}
+				<div class="flex-list">
+					{{range .Advisories}}
+						<div class="flex-item">
+							<div class="flex-item-main">
+								<div class="flex-item-title"><a class="muted" href="{{.Link}}">{{.Title}}</a> {{template "repo/security/severity" .}}</div>
+								<div class="flex-item-body">{{if .CVE}}{{.CVE}} · {{end}}{{ctx.Locale.Tr "forgerbil.published"}} {{DateUtils.TimeSince .PublishedUnix}}</div>
+							</div>
+						</div>
+					{{end}}
+				</div>
+			{{else}}
+				<p>{{ctx.Locale.Tr "forgerbil.no_advisories"}}</p>
+			{{end}}
+		</div>
+		{{template "base/paginate" .}}
+
+		<h4 class="ui top attached header">
+			{{svg "octicon-book"}} {{if .PolicyPath}}<a class="muted" href="{{.PolicyLink}}">{{.PolicyPath}}</a>{{else}}SECURITY.md{{end}}
+		</h4>
+		<div class="ui attached segment">
+			{{if .Policy}}
+				<div class="file-view markup markdown">{{.Policy}}</div>
+			{{else if .PolicyPath}}
+				<p><a href="{{.PolicyLink}}">{{ctx.Locale.Tr "forgerbil.see_policy"}}</a></p>
+			{{else}}
+				<p>{{ctx.Locale.Tr "forgerbil.no_policy"}}</p>
+			{{end}}
+		</div>
+	</div>
+</div>
+{{template "base/footer" .}}

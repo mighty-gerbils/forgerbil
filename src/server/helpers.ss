@@ -1,7 +1,7 @@
 ;;; helpers.ss: the functions Forgejo's templates call (modules/templates/helper.go). One that isn't here yet raises
 ;;; "not ported" when a page calls it.
 (import :std/error :std/string/misc "../text/patterns" "../template/value" "../template/render" "settings" "locale" "db")
-(export describe (rename: functions helper-functions) rfc3339 day-seconds ellipsis unported! define-helper! milliseconds since templates svg html-text path-escape path-escape-segments time-html moment-parts date-of no-time? split-all (struct-out moment) avatar-html time-since own-template current-seconds)
+(export docs-link describe (rename: functions helper-functions) rfc3339 day-seconds ellipsis unported! define-helper! milliseconds since templates svg html-text path-escape path-escape-segments time-html moment-parts date-of no-time? split-all (struct-out moment) avatar-html time-since own-template current-seconds)
 
 (def (html-text s) (safe-text ((lambda (v) (tr-html v)) s)))
 (def (tr-html s)
@@ -147,6 +147,19 @@
 (def (milliseconds) (inexact->exact (round (* 1000 (time->seconds (current-time))))))
 (def (since start) (string-append (number->string (- (milliseconds) start)) "ms"))
 (def (constant v) (lambda _ v))
+;; where our manual (docs/, src/server/help.ss) has what Forgejo's pages look for in theirs: the longest beginning that fits. tools/doc/check.py looks whether each is there
+(def docs-places
+  '(("user/packages/" . "packages#others") ("user/packages/generic" . "packages#generic") ("user/packages/container" . "packages#container") ("user/packages/npm" . "packages#npm") ("user/packages/pypi" . "packages#pypi")
+    ("user/packages/cargo" . "packages#cargo") ("user/packages/go/" . "packages#go") ("user/packages/maven" . "packages#maven") ("user/packages/composer" . "packages#composer") ("user/packages/helm" . "packages#helm") ("user/packages/nuget" . "packages#nuget")
+    ("user/packages/rubygems" . "packages#rubygems") ("user/packages/debian" . "packages#debian") ("user/packages/rpm" . "packages#rpm") ("user/packages/alpine" . "packages#alpine") ("user/packages/arch" . "packages#arch")
+    ("user/actions" . "actions") ("user/actions/security-pull-request" . "actions#pull-requests-from-strangers") ("admin/actions" . "runners") ("user/git-cli/agit" . "pull-requests#without-a-fork") ("user/api" . "api")
+    ("user/repo-mirror" . "mirrors") ("user/repo-mirror/#pushing" . "mirrors#pushing-to-another-server") ("user/repo-mirror/#branch" . "mirrors#pushing-to-another-server") ("user/repo-mirror/#pulling" . "mirrors#pulling-from-another-server")
+    ("user/protection" . "repositories#protecting-branches-and-tags") ("user/repository/funding" . "repositories#funding") ("user/repository/webhooks" . "webhooks") ("user/search/issue" . "issues#finding")
+    ("user/authentication/token-scope" . "tokens#scopes") ("user/authentication/oauth2-provider" . "sign-in-provider") ("user/collaboration/profile" . "account#who-sees-you") ("user/repo-permissions" . "account#who-sees-you")))
+(def (docs-link path)
+  (let* ((path (if (string-prefix? "/" path) (substring path 1 (string-length path)) path))
+         (best (foldl (lambda (p best) (if (and (string-prefix? (car p) path) (or (not best) (> (string-length (car p)) (string-length (car best))))) p best)) #f docs-places)))
+    (if (or (string=? path "user/packages/") (not best)) (if best "/-/help/packages" "/-/help") (string-append "/-/help/" (cdr best)))))
 (def functions
   (hash
    ("dict" dict) ("Eval" evaluate) ("svg" svg) ("StringUtils" (constant string-utils)) ("SliceUtils" (constant slice-utils)) ("JsonUtils" (constant json-utils)) ("DateUtils" (constant date-utils))
@@ -158,7 +171,7 @@
    ("ShortSha" (lambda (s) (if (< (string-length s) 10) s (substring s 0 10))))
    ("AppName" app-name) ("AppSlogan" (lambda () (setting "APP_SLOGAN" ""))) ("AppDisplayName" app-display-name) ("AppSubUrl" (constant "")) ("AssetUrlPrefix" (constant "/assets")) ("AppUrl" app-url)
    ("AppVer" (constant version)) ("AppVerNoMetadata" (constant "17.0.4")) ("AssetVersion" (constant asset-version)) ("AppDomain" (lambda () (setting "server.DOMAIN" "localhost")))
-   ("AppDocsURL" (lambda (path) (string-append "https://forgejo.org/docs/v17.0" (if (string-prefix? "/" path) "" "/") path)))
+   ("AppDocsURL" docs-link)
    ("AppNextDocsURL" (lambda (path) (string-append "https://forgejo.org/docs/next" (if (string-prefix? "/" path) "" "/") path)))
    ("RepoFlagsEnabled" (lambda () (setting-on? "repository.ENABLE_FLAGS" #f))) ("DefaultShowFullName" (lambda () (setting-on? "ui.DEFAULT_SHOW_FULL_NAME" #f)))
    ("ShowFooterTemplateLoadTime" (lambda () (setting-on? "other.SHOW_FOOTER_TEMPLATE_LOAD_TIME" #t))) ("LoadTimes" since) ("ShowFooterPoweredBy" (lambda () (setting-on? "other.SHOW_FOOTER_POWERED_BY" #t)))

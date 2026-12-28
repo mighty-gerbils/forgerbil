@@ -2,7 +2,7 @@
 
 For Ober. Step by step, with a way back at every point.
 
-> **Only with v0.2.0 or newer.** v0.1.0 has faults that let a stranger bring the server down, and some that weaken branch protection. If that image is on the server, `podman load` of the new one takes its name.
+> **Only with v0.2.4 or newer**, best v0.3.0. Older ones have holes that are closed since. v0.1.0 has faults that let a stranger bring the server down, and some that weaken branch protection. If that image is on the server, `podman load` of the new one takes its name.
 
 **What happens:** Forgejo stops, Forgerbil starts in its place, on the same database, the same repositories and the same `app.ini`, at the same ports. The proxy isn't touched. Addresses, accounts, passwords, tokens, SSH keys and the host key stay. Everybody signs in once more.
 
@@ -79,17 +79,17 @@ Stop here and ask Drew if:
 podman --version        # 4.4 or newer, for the service file in C2
 ```
 
-The image that passed all tests is a file of the [release v0.2.4](https://git.cons.io/mighty-gerbils/forgerbil/releases/tag/v0.2.4), for x86-64:
+The image that passed all tests is a file of the [release v0.3.0](https://git.cons.io/mighty-gerbils/forgerbil/releases/tag/v0.3.0), for x86-64:
 
 ```sh
-cd /root; U=https://git.cons.io/mighty-gerbils/forgerbil/releases/download/v0.2.4
-curl -fLO "$U/forgerbil-v0.2.4-linux-amd64.tar.gz"; curl -fLO "$U/sha256sums.txt"
-sha256sum -c sha256sums.txt                                        # both files: OK
-podman load < forgerbil-v0.2.4-linux-amd64.tar.gz
+cd /root; U=https://git.cons.io/mighty-gerbils/forgerbil/releases/download/v0.3.0
+curl -fLO "$U/forgerbil-0.3.0-linux-amd64-image.tar.gz"; curl -fLO "$U/sha256sums.txt"
+sha256sum --ignore-missing -c sha256sums.txt                       # the file: OK
+podman load < forgerbil-0.3.0-linux-amd64-image.tar.gz
 podman image exists localhost/forgerbil:latest && echo there
 ```
 
-`sha256sums.txt` names this playbook too: get it with `curl -fLO "$U/migrate-git.cons.io.md"` first. To build the image yourself instead, see [Try it](../README.md#try-it) in the README; that takes half an hour or more and several GB of memory, so not on this server.
+`sha256sums.txt` names this playbook too: get it with `curl -fLO "$U/migrate-git.cons.io.md"` first. To build the image yourself instead, see [Building it](../README.md#building-it) in the README; that takes half an hour or more and several GB of memory, so not on this server.
 
 ### A4. The user for SSH
 

@@ -216,7 +216,11 @@
 
 (def show-missing? (getenv "FORGERBIL_MISSING" #f))
 (def log-lock (make-mutex 'log))
-(def (log-line . parts) (let (line (call-with-output-string (lambda (out) (for-each (cut display <> out) parts) (newline out)))) (with-lock log-lock (lambda () (display line) (force-output)))))
+;; what is told may come from anybody: nothing in it moves a terminal's cursor, and a line of theirs is set in, so that it passes for none of ours
+(def (log-line . parts)
+  (let* ((s (call-with-output-string (lambda (out) (for-each (cut display <> out) parts))))
+         (line (call-with-output-string (lambda (out) (string-for-each (lambda (c) (let (n (char->integer c)) (cond ((eqv? c #\newline) (display "\n  " out)) ((or (fx< n 32) (fx<= 127 n 159)) (display (if (eqv? c #\tab) " " "?") out)) (else (write-char c out))))) s) (newline out)))))
+    (with-lock log-lock (lambda () (display line) (force-output)))))
 
 (def flash-kinds '(("error" . ErrorMsg) ("success" . SuccessMsg) ("info" . InfoMsg) ("warning" . WarningMsg)))
 (def (flash . kinds+messages)               ; 'ErrorMsg "…" …

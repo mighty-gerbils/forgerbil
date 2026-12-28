@@ -82,7 +82,7 @@ Then the owner, a look, and the start:
 
 ```sh
 chown -R 1000:1000 "$D" && chmod 600 "$D/custom/conf/app.ini"       # the user in the container
-podman run --rm … localhost/forgerbil:latest doctor check --all     # with the server's own options; changes nothing without --fix
+podman run --rm … docker.io/gerbil/forgerbil doctor check --all     # with the server's own options; changes nothing without --fix
 ```
 
 `doctor` says which repositories have no folder, which rows lead nowhere and whether PostgreSQL's counters are right. Then start the server, sign in, clone a repository, open a release's file. Delete `back`: it holds all the secrets.

@@ -3,7 +3,7 @@
 ;;; so what isn't sent yet waits for the next start; only those being sent are waited for. All of it takes no longer than FORGERBIL_STOP_SECONDS (50),
 ;;; which has to be less than what podman (--stop-timeout, 10 unless it is told) and systemd give it. A second signal ends it at once.
 ;;; `forgerbil manager shutdown` and `restart` come this way too; there GRACEFUL_HAMMER_TIME says how long.
-(import :std/os/exec (only-in "ssh" stop-ssh!) (only-in "helpers" current-seconds) (only-in "db" hold-database! close-database!) (only-in "web" log-line session-lock write-sessions!) (only-in "protection" under-way push-lock push-since) (only-in "holding" hold-everything!) (only-in "pushes" later)
+(import (only-in "places" own-program) :std/os/exec (only-in "ssh" stop-ssh!) (only-in "helpers" current-seconds) (only-in "db" hold-database! close-database!) (only-in "web" log-line session-lock write-sessions!) (only-in "protection" under-way push-lock push-since) (only-in "holding" hold-everything!) (only-in "pushes" later)
         (only-in "action-events" soon!) (only-in "letters" after-letters) (only-in "incoming" no-more-mails!) (only-in "mail" after-mails last-tries! unsent-mails) (only-in "hook-sender" hooks-waiting stop-sending!)
         (only-in :std/os/signal SIGTERM SIGINT) (only-in :std/os/signal-handler add-signal-handler!))
 (export counted requests stop-on-signals! when-stopping! stop!)
@@ -65,7 +65,7 @@
     (with-catch (lambda (e) (log-line "error: this server can't start itself again: " (call-with-output-string (cut display-exception e <>))) (exit 1))
       (lambda ()
         (for-each (lambda (thunk) (with-catch (lambda (e) (log-line "error: while stopping: " (call-with-output-string (cut display-exception e <>)))) thunk)) [stop-ssh! (lambda () (thread-join! (spawn (lambda () (with-catch void stop-server!))) 3 #f)) close-database!]) ; a reader of news may keep the second waiting
-        (force-output) (execv "/proc/self/exe" (command-line)))))
+        (force-output) (execv (if (file-exists? "/proc/self/exe") "/proc/self/exe" (own-program)) (command-line)))))
   (exit 0))
 ;; asked by the shell; after the answer. => #f when it is stopping already
 (def (stop! again? seconds)

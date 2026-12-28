@@ -4,7 +4,7 @@
 ;;; merges, files, branches and tags of the pages and the API by themselves. What can't be told is refused.
 ;;; Stricter than Forgejo: who has lost the right to write is no longer let through by a list; a renamed file counts under both names;
 ;;; a rule that asks for signed commits takes those only whose signatures are right (signatures.ss); a merge or a change by a page passes when this server signs it (will-sign.ss).
-(import :std/string/misc "../text/patterns" :std/text/rx :std/encoding/hex :std/encoding/json (only-in :std/crypto/random random-bytes)
+(import (only-in "places" beside) :std/string/misc "../text/patterns" :std/text/rx :std/encoding/hex :std/encoding/json (only-in :std/crypto/random random-bytes)
         "../template/value" "glob" (only-in "git-hooks" own-hooks?) "settings" "helpers" "db" (only-in "quota" room-for?) "git" "model" (only-in "signatures" check-commits verdict-verified) (only-in "diff" empty-tree))
 (export #t)
 
@@ -207,7 +207,7 @@
              (cond
               ((not (or writes? (and new (delegated? u repo branch))))
                (string-append "User '" (hash-ref u 'name) "' is not allowed to push to branch '" branch "' in '" here "'."
-                              (if (can? (mode-of u (hash-ref repo 'id)) repo 3 1) (string-append "\nIf you instead wanted to create a pull request to the branch '" branch "', please use:\ngit push origin HEAD:refs/for/" branch "/choose-a-descriptor\nYou might want to replace 'origin' with the name of your Git remote if it is different from origin. You can freely choose the descriptor to set it to a topic.\nYou can learn about creating pull requests with AGit in the documentation: https://forgejo.org/docs/v17.0/user/git-cli/agit-support/") "")))
+                              (if (can? (mode-of u (hash-ref repo 'id)) repo 3 1) (string-append "\nIf you instead wanted to create a pull request to the branch '" branch "', please use:\ngit push origin HEAD:refs/for/" branch "/choose-a-descriptor\nYou might want to replace 'origin' with the name of your Git remote if it is different from origin. You can freely choose the descriptor to set it to a topic.\nYou can learn about creating pull requests with AGit in the documentation: " (rx-replace "/+$" (app-url) "") (docs-link "user/git-cli/agit-support/")) "")))
               ((and (not new) (string=? branch (text (hash-ref repo 'default_branch)))) (string-append "branch " branch " is the default branch and cannot be deleted"))
               (else (branch-refusal directory rule branch old new (if key? (key-may-push? rule) (may-push? u repo rule branch))))))))
      ((below "refs/for/") => (lambda (rest) (agit-refusal u repo directory key? ref rest new)))
@@ -261,7 +261,7 @@
      (else #f))))
 
 ;; how git is started for a push: with these arguments before "receive-pack", and these variables
-(def hooks (getenv "FORGERBIL_HOOKS" "/usr/local/lib/forgerbil/hooks"))
+(def hooks (beside "FORGERBIL_HOOKS" "libexec/forgerbil/hooks" "/usr/local/lib/forgerbil/hooks"))
 (def push-arguments ["-c" (string-append "core.hooksPath=" hooks) "-c" "receive.advertisePushOptions=true" "-c" "receive.procReceiveRefs=refs/for" "-c" "receive.procReceiveRefs=refs/pull"])
 ;; a repository with hooks of its own (git-hooks.ss) gets them run by the scripts in own/, which begin with those above
 (def (with-own arguments) (cons* (car arguments) (string-append "core.hooksPath=" hooks "/own") (cddr arguments)))

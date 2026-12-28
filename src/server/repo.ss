@@ -1,7 +1,7 @@
 ;;; repo.ss: a repository's code pages, and git over HTTP.
 (import "../text/lists" (only-in "webauthn" url-base64) (only-in "lfs" lfs-place pointed-to lock-on first-of-lfs) (only-in "storage" kept-answer sent-on) :std/error :std/io :std/net/http/server :std/string/misc :std/encoding/zlib :std/crypto/digest "../text/patterns"
-        "../template/value" "settings" "locale" "helpers" "db" "model" (only-in "choices" chosen-editors usual-editors) (only-in "signatures" verification-of-row signed-commit?) "reports" "git" "web" "mirror-rows" "language" (only-in "code-index" index-on? index-ready?) (only-in "diff" sniff-image sniff-played) "colours" "markup" "renderers" "odd" "funding" "protection" (only-in "editorconfig" parse-editorconfig editorconfig-for tab-width-of) (only-in "api" git-caller git-allowed? call-user call-only mode-by reach))
-(export rows-of-many shown-below file-warnings file-faults media-file lines-of plain-status editorconfig-in no-such-path sections-of fork-state status-object statuses-said put-statuses! pull-statuses! seen-elsewhere watching text? proposals! can-propose? raw-headers named-inline after-push follower with-repo assign-repo! reference-names previewer anywhere no-such-page set-push-maker! repo-page git-request define-repo-page! assign-ref! resolve ref-commit known-commit commit-object author first-line take lines-of raw-file without-git natural<? plain-status init-wiki! wiki-name)
+        "../template/value" "settings" "locale" "helpers" "db" "model" (only-in "choices" chosen-editors usual-editors) (only-in "signatures" verification-of-row signed-commit?) "reports" "git" "web" "mirror-rows" "language" (only-in "code-index" index-on? index-ready?) (only-in "diff" sniff-image sniff-played) "colours" "markup" "renderers" "odd" "funding" (only-in "vulnerabilities" security-tab?) "protection" (only-in "editorconfig" parse-editorconfig editorconfig-for tab-width-of) (only-in "api" git-caller git-allowed? call-user call-only mode-by reach))
+(export rows-of-many shown-below file-warnings file-faults media-file lines-of plain-status editorconfig-in no-such-path sections-of fork-state status-object statuses-said put-statuses! pull-statuses! seen-elsewhere watching text? proposals! can-propose? document-names raw-headers named-inline after-push follower with-repo assign-repo! reference-names previewer anywhere no-such-page set-push-maker! repo-page git-request define-repo-page! assign-ref! resolve ref-commit known-commit commit-object author first-line take lines-of raw-file without-git natural<? plain-status init-wiki! wiki-name)
 
 ;; the pages other modules serve below a repository: the first name after it => (rq repo o mode directory refs home rest)
 (def repo-pages (make-hash-table-string))
@@ -82,6 +82,7 @@
       'OpenGraphTitle (hash-ref repo 'name) 'OpenGraphURL (field o 'HTMLURL []) 'OpenGraphType "object" 'OpenGraphDescription about 'OpenGraphImageURL (string-append (field o 'HTMLURL []) "/-/summary-card") 'OpenGraphImageWidth 1200 'OpenGraphImageHeight 600
       'OpenGraphImageAltText (if (string=? about "") (tr "repo.summary_card_alt" full) (tr "og.repo.summary_card.alt_description" full about)) 'BranchName (field o 'DefaultBranch []) 'CodeSearchOptions (if (index-on?) ["exact" "union"] ["exact" "union" "regexp"]) 'CodeIndexerDisabled (not (index-on?)) 'CodeIndexerUnavailable (and (index-on?) (not (index-ready?))))
     (when (and (memv 1 units) (>= (unit-mode mode 1) 1)) (put-funding! (lambda l (apply put! rq l)) repo (if (string=? (hash-ref repo 'name) ".profile") (field (field o 'Owner []) 'DisplayName []) full)))
+    (when (security-tab? u repo mode) (put! rq 'HasSecurityTab #t))
     (let (m (mirror-of repo)) (when m (put! rq 'PullMirror (mirror-object m (repo-path repo)))))
     (when (eqv? 2 (hash-ref repo 'status))
       (let* ((t (transfer-of repo)) (to (and t (user-by-id (hash-ref t 'recipient_id))))) (when to (put! rq 'RepoTransfer (new-object 'RepoTransfer 'Recipient (user-object to)) 'CanUserAcceptTransfer (may-accept? u t)))))
@@ -136,9 +137,9 @@
 (def (take l n) (if (zero? n) [] (cons (car l) (take (cdr l) (- n 1)))))
 
 ;; these check the rights to their own part of a repository; everything else needs those to its code
-(def without-code '("projects" "packages" "issues" "pulls" "labels" "milestones" "milestone" "releases" "releases.rss" "releases.atom" "settings" "stars" "watchers" "activity" "badges" "activity_author_data" "wiki" "actions"))
+(def without-code '("projects" "packages" "issues" "pulls" "labels" "milestones" "milestone" "releases" "releases.rss" "releases.atom" "settings" "stars" "watchers" "activity" "badges" "activity_author_data" "wiki" "actions" "security"))
 ;; these are there before the first commit is
-(def without-commits '("-" "projects" "packages" "settings" "stars" "watchers" "issues" "labels" "milestones" "milestone" "_new" "_upload" "badges" "activity" "wiki" "actions"))
+(def without-commits '("-" "projects" "packages" "settings" "stars" "watchers" "issues" "labels" "milestones" "milestone" "_new" "_upload" "badges" "activity" "wiki" "actions" "security"))
 (def (repo-page rq owner-name repo-name rest)
   (with-repo rq owner-name repo-name
     (lambda (owner repo mode)

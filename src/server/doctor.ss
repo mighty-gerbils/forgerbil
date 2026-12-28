@@ -1,6 +1,6 @@
 ;;; doctor.ss: `forgerbil doctor …`: is what the database, the repositories and the folders say of each other true (services/doctor, cmd/doctor.go).
 ;;; Nothing is changed without --fix. The names of the checks are Forgejo's; those that make no sense here say why. The server may go on meanwhile.
-(import :std/string/misc "../text/patterns" "settings" "locale" "helpers" "db" "git" "model" (only-in "fresh" sqlite?) (only-in "upgrade" known-changes) (only-in "issue-write" id-of) (only-in "accounts" good-name? reserved-names) (only-in "storage" area-folder)
+(import :std/string/misc "../text/patterns" "settings" "locale" "helpers" "db" "git" "model" (only-in "fresh" sqlite?) (only-in "upgrade" known-changes) (only-in "vulnerabilities" own-tables-there?) (only-in "issue-write" id-of) (only-in "accounts" good-name? reserved-names) (only-in "storage" area-folder)
         (only-in "lfs" lfs-on? sweep-lfs!) (only-in "packages" packages-on?) (only-in "repositories" remove-folder!) (only-in "repo-changes" delete-repo!) "command-line")
 (export doctor)
 
@@ -54,6 +54,8 @@
   (lost "Orphaned TrackedTimes without existing issue" "tracked_time" "issue_id" "issue" fix?) (lost "Orphaned TrackedTimes without existing user" "tracked_time" "user_id" "user" fix?)
   (where "Orphaned Attachments without existing issues or releases" "attachment" "(issue_id > 0 AND issue_id NOT IN (SELECT id FROM issue)) OR (release_id > 0 AND release_id NOT IN (SELECT id FROM release))" fix?)
   (unless (sqlite?) (check-counters fix?))
+  (when (own-tables-there?)
+    (for-each (lambda (t) (lost "Private reports without existing repository" t "repo_id" "repository" fix?)) '("forgerbil_vulnerability_comment" "forgerbil_vulnerability" "forgerbil_vulnerability_repo")))
   (for-each (lambda (l) (lost (car l) (cadr l) (caddr l) (cadddr l) fix?))
     '(("Protected Branches without existing repository" "protected_branch" "repo_id" "repository") ("Branches without existing repository" "branch" "repo_id" "repository") ("LFS locks without existing repository" "lfs_lock" "repo_id" "repository")
       ("Collaborations without existing user" "collaboration" "user_id" "user") ("Collaborations without existing repository" "collaboration" "repo_id" "repository") ("Access entries without existing user" "access" "user_id" "user") ("Access entries without existing repository" "access" "repo_id" "repository")

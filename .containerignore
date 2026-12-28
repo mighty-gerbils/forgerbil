@@ -2,3 +2,4 @@
 .gerbil/lib
 .out
 test
+build

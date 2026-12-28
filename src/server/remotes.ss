@@ -2,7 +2,7 @@
 ;;; BOUNDARY: who has an account can have this server ask any address. So a name is looked up first, all it leads to is held against [migrations]
 ;;; ALLOWED_DOMAINS, BLOCKED_DOMAINS and ALLOW_LOCALNETWORKS (only the public internet unless app.ini says otherwise), git is told to go to
 ;;; exactly those addresses, and it follows no redirects. Passwords are given to git by its environment, never as an argument. Behind a proxy: way-out.ss.
-(import (only-in :std/error Error-message) :std/string/misc "../text/patterns" "../template/value" "settings" "helpers" "git" "model" "glob" "way-out" (only-in "hook-sender" allowed-address?) "mirror-rows")
+(import (only-in "places" scratch) (only-in :std/error Error-message) :std/string/misc "../text/patterns" "../template/value" "settings" "helpers" "git" "model" "glob" "way-out" (only-in "hook-sender" allowed-address?) "mirror-rows")
 (export #t)
 
 (def (seconds-for name default) (let (n (string->number (setting (string-append "git.timeout." name) ""))) (if (and (fixnum? n) (> n 0)) n default)))
@@ -76,5 +76,5 @@
               (values code (if (and (not (eqv? code 0)) (why)) (string-append words "\n" (why)) words))))))
        (else (run-git directory (append options args) #f all-of env: env seconds: seconds until: until))))))
 (def (quoted s) (string-append "'" (rx-replace* "'" s "'\\\\''") "'"))
-(def (known-hosts) (let (folder (setting "server.SSH_ROOT_PATH" (string-append (getenv "HOME" "/tmp") "/.ssh"))) (with-catch void (lambda () (create-directory* folder))) (string-append folder "/known_hosts")))
+(def (known-hosts) (let (folder (setting "server.SSH_ROOT_PATH" (string-append (getenv "HOME" (scratch)) "/.ssh"))) (with-catch void (lambda () (create-directory* folder))) (string-append folder "/known_hosts")))
 (def (said code words) (without-persons (string-append "exit status " (number->string code) " - " (string-trim words))))

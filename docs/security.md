@@ -2,9 +2,15 @@
 
 A forge holds what people build and the keys to publish it. So here a hole goes before a feature, and where Forgejo's way and the safe way differ, we take the safe one and [write down the difference](../AGENTS.md#not-there-yet-and-what-differs).
 
+## How to report a hole in Forgerbil
+
+Not as an issue: everybody reads those. Sign in at git.cons.io, open [Forgerbil's page Security](https://git.cons.io/mighty-gerbils/forgerbil/security) and choose "Report a vulnerability". Only you and the administrators of the repository see what you write. We answer there, and when the repair is out we publish an advisory, with your name if you like. The page is there as soon as git.cons.io runs the version that brought it.
+
+Your own repositories have the same page. An administrator of the repository switches the reports on there; they are off to begin with.
+
 ## What we do before each release
 
-1. **Others' holes are looked for in our code.** Forgerbil does what Forgejo does, so it can make the same mistakes. `tools/advisories.py` lists every flaw published for Gitea, Forkejo and Forgejo that nobody has held against our code yet; each is read, tried on our own code by hand, and repaired where we lack something. [`data/advisories.txt`](../data/advisories.txt) has all that were looked at: 302 on 2026-12-27. One, GHSA-8qw8, has no details published, so nobody can say.
+1. **Others' holes are looked for in our code.** Forgerbil does what Forgejo does, so it can make the same mistakes. `tools/advisories.py` lists every flaw published for Gitea, Forkejo and Forgejo that nobody has held against our code yet; each is read, tried on our own code by hand, and repaired where we lack something. [`data/advisories.txt`](../data/advisories.txt) has all that were looked at: 303 on 2026-12-27. One, GHSA-8qw8, has no details published, so nobody can say.
 2. **What must not work is tried.** The scripts `test/pages/*-refusals.py` do what an attacker would: more than 6,000 tries, on SQLite and on PostgreSQL. A hole that is closed gets a try that fails without the repair, where a script can reach it.
 3. **What must work is compared with Forgejo**, answers and database rows, so that a repair doesn't break something else unseen.
 

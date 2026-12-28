@@ -1,7 +1,7 @@
 ;;; accounts.ss: what somebody can change about their own account, as rows: SSH keys, access tokens, the password, e-mail addresses,
 ;;; preferences (models/asymkey, models/auth/access_token.go, services/user). Callers know who asks and hold the transaction.
 ;;; What can't be done is raised as a `refusal`; its words are HTML, ready to be shown.
-(import "../text/lists" :std/error :std/io :std/os/process :std/string/misc "../text/patterns" :std/encoding/hex :std/encoding/base64 (only-in :std/net/uri uri-encode uri-decode) (only-in :std/crypto/random random-bytes) (only-in :std/crypto/digest sha256 sha1)
+(import (only-in "places" program-at scratch in-scratch) "../text/lists" :std/error :std/io :std/os/process :std/string/misc "../text/patterns" :std/encoding/hex :std/encoding/base64 (only-in :std/net/uri uri-encode uri-decode) (only-in :std/crypto/random random-bytes) (only-in :std/crypto/digest sha256 sha1)
         "../template/value" "settings" "locale" "helpers" "db" "git" "model" "password" "reports" "outside" "mail" (only-in "web" good-key new-algorithm log-line cookie set-cookie! new-session! session-cookie) (only-in "orgs" draw-picture! refusal refusal? refusal-words make-refusal) (only-in "issue-write" insert! id-of))
 (export #t)
 
@@ -78,14 +78,14 @@
 
 ;; Showing that one has the private half: a text to sign, which counts for five to six minutes and for this person only
 (def (text-to-sign u (ago 0)) (hex-encode (sha256 (u8vector-append good-key (string->utf8 (string-append "verify " (number->string (id-of u)) " " (number->string (- (quotient (current-seconds) 60) ago))))))))
-(def keygen (getenv "FORGERBIL_SSH_KEYGEN" "/usr/bin/ssh-keygen"))
+(def keygen (getenv "FORGERBIL_SSH_KEYGEN" (program-at "/usr/bin/ssh-keygen")))
 (def (signed? key text signature)           ; ssh-keygen says so
-  (let* ((at (string-append "/tmp/forgerbil-signed-" (hex-encode (random-bytes 12)))) (signers (string-append at ".key")) (sig (string-append at ".sig")) (l (string-split (hash-ref key 'content) #\space))
+  (let* ((at (in-scratch "forgerbil-signed-")) (signers (string-append at ".key")) (sig (string-append at ".sig")) (l (string-split (hash-ref key 'content) #\space))
          (write-new (lambda (path s) (call-with-output-file [path: path create: #t permissions: #o600] (lambda (out) (write-subu8vector s 0 (u8vector-length s) out))))))
     (unwind-protect
      (begin
        (write-new signers (string->utf8 (string-append "somebody " (car l) " " (cadr l) "\n"))) (write-new sig (string->utf8 signature))
-       (using (p (start-process! keygen ["ssh-keygen" "-Y" "verify" "-f" signers "-I" "somebody" "-n" (setting "server.DOMAIN" "localhost") "-s" sig] directory: "/tmp" environment: ["PATH=/usr/bin:/bin" "LANG=C.UTF-8"] gxexec: starter? helper: starter) : Process)
+       (using (p (start-process! keygen ["ssh-keygen" "-Y" "verify" "-f" signers "-I" "somebody" "-n" (setting "server.DOMAIN" "localhost") "-s" sig] directory: (scratch) environment: ["PATH=/usr/bin:/bin" "LANG=C.UTF-8"] gxexec: starter? helper: starter) : Process)
          (unwind-protect
           (let (errors (spawn (lambda () (with-catch void (lambda () (all-of (p.stderr)))))))
             (with-catch void (lambda () (using (in (p.stdin) : Writer) (let (b (string->utf8 text)) (in.write b 0 (u8vector-length b))))))

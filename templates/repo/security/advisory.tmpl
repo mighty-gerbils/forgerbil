@@ -1,0 +1,13 @@
+{{template "base/head" .}}
+<div role="main" aria-label="{{.Title}}" class="page-content repository security">
+	{{template "repo/header" .}}
+	<div class="ui container">
+		{{template "base/alert" .}}
+		<p><a href="{{.SecurityLink}}">{{svg "octicon-arrow-left"}} {{ctx.Locale.Tr "forgerbil.security"}}</a></p>
+		<h2 class="ui top attached header">{{.Advisory.Title}} <span class="text grey">{{.Advisory.Number}}</span></h2>
+		<div class="ui attached segment">
+			{{template "repo/security/published" .Advisory}}
+		</div>
+	</div>
+</div>
+{{template "base/footer" .}}

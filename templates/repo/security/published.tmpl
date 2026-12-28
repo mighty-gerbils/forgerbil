@@ -1,0 +1,11 @@
+<table class="ui very basic table">
+	<tbody>
+		<tr><td>{{ctx.Locale.Tr "forgerbil.severity"}}</td><td>{{template "repo/security/severity" .}}</td></tr>
+		{{if .Affected}}<tr><td>{{ctx.Locale.Tr "forgerbil.affected"}}</td><td>{{.Affected}}</td></tr>{{end}}
+		{{if .Fixed}}<tr><td>{{ctx.Locale.Tr "forgerbil.fixed"}}</td><td>{{.Fixed}}</td></tr>{{end}}
+		{{if .CVE}}<tr><td>CVE</td><td>{{.CVE}}</td></tr>{{end}}
+		{{if .Reporter}}<tr><td>{{ctx.Locale.Tr "forgerbil.reported_by"}}</td><td>{{template "shared/user/authorlink" .Reporter}}</td></tr>{{end}}
+		<tr><td>{{ctx.Locale.Tr "forgerbil.published"}}</td><td>{{DateUtils.TimeSince .PublishedUnix}}{{if .IsCorrected}} · {{ctx.Locale.Tr "forgerbil.changed"}} {{DateUtils.TimeSince .CorrectedUnix}}{{end}}</td></tr>
+	</tbody>
+</table>
+<div class="render-content markup">{{.Rendered}}</div>

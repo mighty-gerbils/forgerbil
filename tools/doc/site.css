@@ -1,0 +1,61 @@
+/* the manual as a site (tools/doc/make.ss); inside the server templates/help/page.tmpl dresses the same pages in the theme's colours */
+:root { color-scheme: light dark; --text: #24292e; --soft: #57606a; --back: #fff; --box: #f4f5f7; --line: #d8dce2; --link: #1b5fad; --here: #e3ecf7; }
+@media (prefers-color-scheme: dark) { :root { --text: #d5dbe3; --soft: #9aa6b4; --back: #14181d; --box: #1e242b; --line: #343c46; --link: #7fb2f0; --here: #22334a; } }
+* { box-sizing: border-box; }
+html { scroll-padding-top: 1rem; }
+body { margin: 0; background: var(--back); color: var(--text); font: 16px/1.6 system-ui, sans-serif; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+.skip { position: absolute; left: -100rem; }
+.skip:focus { left: 1rem; top: 1rem; background: var(--back); padding: .5rem; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1.25rem; padding: .6rem 1.5rem; border-bottom: 1px solid var(--line); }
+header .home { display: flex; align-items: center; gap: .6rem; color: var(--text); font-size: 1.2rem; font-weight: 600; margin-right: auto; }
+header input { width: 16rem; max-width: 100%; padding: .4rem .7rem; font: inherit; color: inherit; background: var(--box); border: 1px solid var(--line); border-radius: 6px; }
+.columns { display: grid; grid-template-columns: 15rem minmax(0, 46rem) 13rem; gap: 3rem; max-width: 84rem; margin: 0 auto; padding: 1.5rem; }
+nav h2 { font-size: .8rem; margin: 1.25rem 0 .3rem; color: var(--soft); text-transform: uppercase; letter-spacing: .04em; }
+nav ul { list-style: none; margin: 0; padding: 0; }
+nav.pages, nav.contents { font-size: .93rem; }
+nav.pages a, nav.contents a { display: block; padding: .15rem .6rem; border-radius: 5px; }
+nav.pages a[aria-current] { background: var(--here); font-weight: 600; }
+nav.pages summary { display: none; }
+nav.contents { position: sticky; top: 1rem; align-self: start; max-height: calc(100vh - 2rem); overflow-y: auto; }
+nav.contents h2 { margin-top: 0; }
+h1 { font-size: 2rem; line-height: 1.25; margin: 0 0 1rem; }
+article h2 { font-size: 1.4rem; margin: 2.2rem 0 .6rem; padding-bottom: .25rem; border-bottom: 1px solid var(--line); }
+article h3 { font-size: 1.12rem; margin: 1.6rem 0 .4rem; }
+.to-here::after { content: "#"; }
+.to-here { margin-left: .4rem; color: var(--soft); opacity: 0; }
+:is(h2, h3, h4):hover .to-here, .to-here:focus { opacity: 1; }
+article a:not(.to-here) { text-decoration: underline; text-underline-offset: .15em; }
+code { font: .88em ui-monospace, monospace; background: var(--box); padding: .1em .3em; border-radius: 4px; overflow-wrap: anywhere; }
+pre { background: var(--box); padding: .8rem 1rem; border-radius: 6px; overflow-x: auto; line-height: 1.45; }
+pre code { padding: 0; background: none; overflow-wrap: normal; }
+.table-box { overflow-x: auto; margin: 1rem 0; }
+table { border-collapse: collapse; width: 100%; border-top: 1px solid var(--line); }
+td, th { border: 1px solid var(--line); padding: .4rem .65rem; text-align: left; vertical-align: top; }
+td:first-child { min-width: 9rem; }
+th:empty { display: none; }
+.pager { display: flex; justify-content: space-between; gap: 1rem; margin: 3rem 0 1rem; }
+.pager a { border: 1px solid var(--line); border-radius: 6px; padding: .5rem .9rem; }
+.pager .after { text-align: right; }
+.pager small { display: block; color: var(--soft); }
+.source, footer { color: var(--soft); font-size: .88rem; }
+footer { border-top: 1px solid var(--line); padding: 1rem 1.5rem; text-align: center; }
+#found { margin-bottom: 2rem; }
+#found li { margin: .6rem 0; }
+#found p { margin: 0; color: var(--soft); }
+.chroma .c, .chroma .c1, .chroma .cm, .chroma .ch, .chroma .cs { color: var(--soft); }
+.chroma :is(.s, .s1, .s2, .sb, .se, .sh, .l) { color: light-dark(#0a6640, #8fd19e); }
+.chroma :is(.k, .kd, .kn, .kr, .kt, .nb, .nt) { color: light-dark(#9a3a00, #f0a878); }
+.chroma :is(.nv, .na, .nn) { color: light-dark(#6b3fa0, #c6a8f0); }
+@media (max-width: 80rem) { .columns { grid-template-columns: 15rem minmax(0, 1fr); } nav.contents { display: none; } }
+@media (max-width: 50rem) {
+  .columns { display: block; padding: 1rem; }
+  header { padding: .6rem 1rem; }
+  header form { order: 1; width: 100%; }
+  header input { width: 100%; }
+  nav.pages { margin-bottom: 1.5rem; border: 1px solid var(--line); border-radius: 6px; padding: .3rem .8rem; }
+  nav.pages summary { display: list-item; cursor: pointer; padding: .3rem 0; }
+  h1 { font-size: 1.6rem; }
+}

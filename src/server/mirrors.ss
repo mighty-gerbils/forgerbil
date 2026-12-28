@@ -4,7 +4,7 @@
 ;;; BLOCKED_DOMAINS and ALLOW_LOCALNETWORKS (only the public internet unless app.ini says otherwise), git is told to go to exactly those
 ;;; addresses, and it follows no redirects. All that again each time. Passwords are given to git by its environment, never as an argument.
 ;;; Nothing here asks another server inside a transaction. Callers ask who may.
-(import :std/string/misc "../text/patterns" :std/encoding/hex :std/encoding/base64 (only-in :std/crypto/random random-bytes)
+(import (only-in "places" in-scratch) :std/string/misc "../text/patterns" :std/encoding/hex :std/encoding/base64 (only-in :std/crypto/random random-bytes)
         "../template/value" "settings" "locale" "helpers" "db" (only-in "quota" enough-room!) "events" "git" "model" "glob" "sealed" (only-in "factors" secret-key) (only-in "web" log-line) (only-in "repo" after-push ref-commit) (only-in "issue-write" id-of now insert! feed!)
         "pushes" (only-in "language" count-languages!) (only-in "commits" first-of) "repositories" (only-in "repo-changes" wiki-path delete-repo!) (only-in "hook-sender" allowed-address? address-bytes addresses-of) "tasks" "mirror-rows" "remotes" "forges" "brought" (only-in "lfs" lfs-on?) "lfs-away")
 (export #t (import: "remotes"))
@@ -331,7 +331,7 @@
   (when (null? (branches-in filter*)) (git-text path "config" "--replace-all" (string-append "remote." name ".mirror") "true"))
   (set-specs! path name filter*))
 (def (new-key-pair)                         ; => the public one, the private one; as OpenSSH writes them
-  (let (folder (string-append "/tmp/forgerbil-key-" (hex-encode (random-bytes 12))))
+  (let (folder (in-scratch "forgerbil-key-"))
     (create-directory [path: folder permissions: #o700])
     (unwind-protect
      (let (port (open-process [path: "ssh-keygen" arguments: ["-q" "-t" "ed25519" "-N" "" "-C" "" "-f" (string-append folder "/key")] stdout-redirection: #f stdin-redirection: #f]))
@@ -375,7 +375,7 @@
               (if (eqv? code 0) #f (string-append "push failed: " (without-persons (string-trim words)))))))))))
 (def (with-key private use)
   (if (not private) (use #f)
-    (let (path (string-append "/tmp/forgerbil-key-" (hex-encode (random-bytes 12))))
+    (let (path (in-scratch "forgerbil-key-"))
       (unwind-protect
        (begin (call-with-output-file [path: path permissions: #o600 create: #t] (lambda (out) (display private out))) (use path))
        (with-catch void (lambda () (delete-file path)))))))

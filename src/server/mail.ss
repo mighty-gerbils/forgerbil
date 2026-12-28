@@ -1,6 +1,6 @@
 ;;; mail.ss: letters from this server (services/mailer): Forgejo's own mail templates, sent by SMTP or a sendmail program, one after another
 ;;; in a thread of their own. What can't be sent is tried twice more, minutes apart, then only said in the log.
-(import :std/error :std/io :std/net/ssl :std/net/smtp :std/os/process :std/string/misc "../text/patterns" :std/encoding/hex :std/encoding/base64 (only-in :std/crypto/random random-bytes)
+(import (only-in "places" program-at scratch) :std/error :std/io :std/net/ssl :std/net/smtp :std/os/process :std/string/misc "../text/patterns" :std/encoding/hex :std/encoding/base64 (only-in :std/crypto/random random-bytes)
         "../template/value" "../template/render" "settings" "locale" "helpers" "git" "model" "smtp" (only-in "web" log-line))
 (export mail-templates mail-on? mail-confirmed? start-mail! after-mails last-tries! unsent-mails send-mail! mail-user! display-name-of letter-name written spoken-for by-language mail-new-user! mail-limited? mail-limit! friendly-minutes mail-date plain-text letter)
 
@@ -140,10 +140,10 @@
          (with-catch void (lambda () (smtp.QUIT))))
        (with-catch void (lambda () (smtp.close)))))))
 (def (by-program! sent-by to bytes)
-  (let* ((name (of "SENDMAIL_PATH" "sendmail")) (path (if (string-index name #\/) name (or (find file-exists? (map (cut string-append <> "/" name) '("/usr/sbin" "/usr/bin" "/sbin" "/bin" "/usr/local/bin"))) (error "there is no such program" name))))
+  (let* ((name (of "SENDMAIL_PATH" "sendmail")) (path (if (string-index name #\/) name (or (let (path (program-at name)) (and (string-prefix? "/" path) path)) (error "there is no such program" name))))
          (own (map (lambda (m) (rx-replace* "[\"']" m "")) (all-matches "(?:[^\\s\"']+|\"[^\"]*\"|'[^']*')+" (of "SENDMAIL_ARGS")))) (own (if (and (pair? own) (string=? (last own) "--")) own (append own ["--"]))) ; nothing after it is an option
          (bytes (if (setting-on? "mailer.SENDMAIL_CONVERT_CRLF" #t) (string->utf8 (rx-replace* "\r\n" (utf8->string bytes) "\n")) bytes)))
-    (using (p (start-process! path (append [name "-f" sent-by "-i"] own [to]) directory: "/tmp" gxexec: starter? helper: starter) : Process)
+    (using (p (start-process! path (append [name "-f" sent-by "-i"] own [to]) directory: (scratch) gxexec: starter? helper: starter) : Process)
       (unwind-protect
        (let (errors (spawn (lambda () (with-catch (lambda (_) (u8vector)) (lambda () (all-of (p.stderr)))))))
          (with-catch void (lambda () (using (in (p.stdin) : Writer) (in.write bytes 0 (u8vector-length bytes)))))
