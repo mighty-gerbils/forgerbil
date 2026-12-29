@@ -3,7 +3,7 @@
 ;;; rules of a branch there. Stricter than Forgejo: an upload can be taken in or dropped by its uploader only, into the same repository.
 (import "../text/lists" :std/io :std/net/http/server :std/string/misc "../text/patterns"
         "../template/value" "settings" "locale" "helpers" "db" "git" "model" "protection" "web" "page" "repo" "markup" (only-in "renderers" previewable) "diff" "multipart" "issues" "issue-view" "issue-write"
-        (only-in "files" new-uuid uploads-in allowed-bytes?) (only-in "commits" set-view!) (only-in "pulls" user-email merge-base) (only-in "merges" with-details git-fed) "code-write" "will-sign" (only-in "own-key" own-key own-id) "editorconfig"
+        (only-in "files" new-uuid uploads-in allowed-bytes? megabytes limit-in-bytes shown-limit) (only-in "storage" aside-in forget-aside!) (only-in "commits" set-view!) (only-in "pulls" user-email merge-base) (only-in "merges" with-details git-fed) "code-write" "will-sign" (only-in "own-key" own-key own-id) "editorconfig"
         (only-in "issue-forms" define-form! define-raw-form! json-answer html-answer fragment sign-in-first whole yes? longer?) (only-in "settings-pages" wrong!))
 (export #t)
 
@@ -171,7 +171,7 @@
 (def (upload-page! rq repo)
   (let (link (repo-link repo))
     (put! rq 'PageIsUpload #t 'UploadUrl (string-append link "/upload-file") 'UploadRemoveUrl (string-append link "/upload-remove") 'UploadLinkUrl (string-append link "/upload-file") 'UploadAccepts (text-subst (setting "repository.upload.ALLOWED_TYPES" "") "|" ",")
-      'UploadMaxFiles (upload-setting "MAX_FILES" "5") 'UploadMaxSize (upload-setting "FILE_MAX_SIZE" "50"))))
+      'UploadMaxFiles (upload-setting "MAX_FILES" "5") 'UploadMaxSize (shown-limit (megabytes "repository.upload.FILE_MAX_SIZE" 50)))))
 (define-repo-page! "_upload"
   (lambda (rq repo o mode directory refs home rest)
     (if (not (uploads-on?)) (not-found rq)
@@ -180,31 +180,42 @@
           (let (clean (clean-names names))
             (if (not (equal? clean names)) (redirect (string-append (repo-link repo) "/_upload/" (path-escape-segments branch) "/" (path-escape-segments (joined clean "/"))))
               (begin (upload-page! rq repo) (editing! rq (rq-user rq) repo directory branch id) (paths! rq (if (null? names) [""] names)) (page rq 200 "repo/editor/upload")))))))))
+;; it goes to the disk as it comes, never into memory: FILE_MAX_SIZE = 0 is no limit
 (define-raw-form! "upload-file"
   (lambda (rq u repo mode)
-    (let ((boundary (multipart-boundary (or (header rq "Content-Type") ""))) (most (* 1048576 (upload-setting "FILE_MAX_SIZE" "50"))) (name #f) (parts []) (size 0))
+    (let ((boundary (multipart-boundary (or (header rq "Content-Type") ""))) (most (limit-in-bytes (megabytes "repository.upload.FILE_MAX_SIZE" 50))) (name #f) (size 0) (start []) (begun 0))
       (cond
        ((not (and (uploads-on?) (editable? u repo mode #f))) (not-found rq)) ((not boundary) (plain 400 "This has to be a form with a file.\n"))
-       ((not (let/cc stop
-               (with-catch (lambda (e) (raise (if (broken-form? e) (plain 400 (string-append "This form can't be read: " (broken-form-why e) "\n")) e)))
-                 (lambda ()
-                   (using (req (rq-raw rq) : Request)
-                     (multipart-for-each req.body boundary
-                       (lambda (p) (and (not name) (string=? (part-name p) "file") (part-file-name p)
-                                        (begin (set! name (part-file-name p)) (lambda (b start end) (set! size (+ size (- end start))) (when (> size most) (stop #f)) (set! parts (cons (subu8vector b start end) parts)))))) most: 20)))) #t))
-        (plain 413 "This file is too large.\n"))
        (else
-        (let* ((clean (and name (no-nul? name) (clean-file-name name))) (bytes (u8vector-concatenate (reverse parts))))
-          (cond
-           ((not clean) (plain 400 "Upload file name is invalid\n")) ((not (allowed-bytes? (setting "repository.upload.ALLOWED_TYPES" "") clean (subu8vector bytes 0 (min 1024 (u8vector-length bytes))))) (plain 400 "This file extension or type is not allowed to be uploaded.\n"))
-           (else
-            (let ((blob (string-trim (or (git-fed (repo-path repo) ["hash-object" "-w" "--stdin"] bytes []) (error "git could not keep a file")))) (uuid (new-uuid)) (at (now)))
-              (with-lock uploads-lock
-                (lambda ()
-                  (when (> (hash-length uploads) 2000) (for-each (lambda (p) (when (< (list-ref (cdr p) 4) (- at 86400)) (hash-remove! uploads (car p)))) (hash->list uploads)))
-                  (when (> (hash-length uploads) 20000) (raise (plain 429 "There are too many uploads waiting.\n")))
-                  (hash-put! uploads uuid [(id-of u) (id-of repo) clean blob at])))
-              (json-answer 200 (go-map 'uuid uuid)))))))))))
+        (let (path (aside-in "attachments"))
+          (unwind-protect
+            (if (not (using (writer (open-file-writer path) : Writer)
+                       (unwind-protect
+                         (let/cc stop
+                           (with-catch (lambda (e) (raise (if (broken-form? e) (plain 400 (string-append "This form can't be read: " (broken-form-why e) "\n")) e)))
+                             (lambda ()
+                               (using (req (rq-raw rq) : Request)
+                                 (multipart-for-each req.body boundary
+                                   (lambda (p) (and (not name) (string=? (part-name p) "file") (part-file-name p)
+                                                    (begin (set! name (part-file-name p))
+                                                           (lambda (b from end)
+                                                             (set! size (+ size (- end from))) (when (> size most) (stop #f))
+                                                             (when (< begun 1024) (let (n (min (- 1024 begun) (- end from))) (set! start (cons (subu8vector b from (+ from n)) start)) (set! begun (+ begun n))))
+                                                             (writer.write b from end))))) most: 20)))) #t)
+                         (writer.close))))
+              (plain 413 "This file is too large.\n")
+              (let (clean (and name (no-nul? name) (clean-file-name name)))
+                (cond
+                 ((not clean) (plain 400 "Upload file name is invalid\n")) ((not (allowed-bytes? (setting "repository.upload.ALLOWED_TYPES" "") clean (u8vector-concatenate (reverse start)))) (plain 400 "This file extension or type is not allowed to be uploaded.\n"))
+                 (else
+                  (let ((blob (string-trim (or (git-text (repo-path repo) "hash-object" "-w" "--no-filters" "--" path) (error "git could not keep a file")))) (uuid (new-uuid)) (at (now)))
+                    (with-lock uploads-lock
+                      (lambda ()
+                        (when (> (hash-length uploads) 2000) (for-each (lambda (p) (when (< (list-ref (cdr p) 4) (- at 86400)) (hash-remove! uploads (car p)))) (hash->list uploads)))
+                        (when (> (hash-length uploads) 20000) (raise (plain 429 "There are too many uploads waiting.\n")))
+                        (hash-put! uploads uuid [(id-of u) (id-of repo) clean blob at])))
+                    (json-answer 200 (go-map 'uuid uuid)))))))
+            (forget-aside! path))))))))
 (def (upload-of u repo uuid) (with-lock uploads-lock (lambda () (let (p (hash-get uploads uuid)) (and p (eqv? (car p) (id-of u)) (eqv? (cadr p) (id-of repo)) p)))))
 (define-form! "upload-remove"
   (lambda (rq u repo o mode directory rest form)

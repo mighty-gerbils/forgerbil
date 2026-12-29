@@ -139,5 +139,13 @@ if mode == "image":
     said = lambda path: subprocess.run(["podman", "exec", "forgerbil-dev", "sh", "-c", f"cd /usr/share/forgerbil && {path}"], capture_output=True, text=True).stdout
     is_("words that go on saying Forgejo", ["config.app_ver", "enable_update_checker_helper_forgejo", "secure_desc", "settings.web_hook_name_forgejo"], sorted(re.findall(r"(?m)^(\S+?)\s*=", re.sub(r"Forgejo[ -]?[Rr]unner", "", said("grep Forgejo options/locale/locale_en-US.ini | sed 's/Forgejo.[Rr]unner//g' | grep Forgejo")))))
     is_("the API's description", (True, False), ("Forgerbil API" in sent("/swagger.v1.json"), '"Forgejo API"' in sent("/swagger.v1.json"))); is_("logo and icons", [True] * 3, [b"gerbil" in x for x in (said("cat public/assets/img/logo.svg").encode(), said("cat templates/status/500.tmpl").encode(), said("cat public/assets/img/README.md").lower().encode())])
+# a remark on a line that was taken away, from before Forgejo kept the lines with it: the page shows the rest
+def remark(n):
+    P = "repos/drew/sample"; old = b64(b"one\ntwo\nthree\n"); home = json.loads(api(me, "GET", P, None, False)[1])["default_branch"]; api(me, "POST", f"{P}/contents/old-remark-{n}", {"content": old, "message": "x", "branch": home})
+    sha = json.loads(api(me, "GET", f"{P}/contents/old-remark-{n}", None, False)[1])["sha"]; api(me, "PUT", f"{P}/contents/old-remark-{n}", {"content": b64(b"one\nthree\n"), "sha": sha, "message": "y", "branch": home, "new_branch": f"old-remark-{n}"})
+    k = json.loads(api(me, "POST", f"{P}/pulls", {"title": "old remark", "head": f"old-remark-{n}", "base": home}, False)[1])["number"]
+    return k, api(me, "POST", f"{P}/pulls/{k}/reviews", {"event": "COMMENT", "body": "", "comments": [{"path": f"old-remark-{n}", "old_position": 2, "body": "why was this taken away"}]})
+k, s = remark(1); seen = lambda: (lambda r: (r[0], "why was this taken away" in r[1]))(page("drew", f"/drew/sample/pulls/{k}/files")); is_("a remark on a line taken away", (200, 200, True), (s, *seen()))
+db("UPDATE comment SET patch = '' WHERE id = (SELECT max(id) FROM comment WHERE type = 21)", True); is_("without its lines the page still comes", (200, False), seen()); is_("and the conversation", 200, page("drew", f"/drew/sample/pulls/{k}")[0])
 is_("the server lives", 200, page(None, "/" + R)[0])
 done()

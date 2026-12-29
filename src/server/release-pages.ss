@@ -111,7 +111,7 @@
 (def (upload-here! rq repo)
   (let (link (string-append (releases-link repo) "/attachments"))
     (put! rq 'IsAttachmentEnabled (attachments-on?) 'UploadUrl link 'UploadRemoveUrl (string-append link "/remove") 'UploadLinkUrl link 'UploadAccepts (rx-replace* "\\|" (setting "repository.release.ALLOWED_TYPES" "") ",")
-      'UploadMaxFiles (or (string->number (setting "attachment.MAX_FILES" "5")) 5) 'UploadMaxSize (or (string->number (setting "attachment.MAX_SIZE" "2048")) 2048))))
+      'UploadMaxFiles (or (string->number (setting "attachment.MAX_FILES" "5")) 5) 'UploadMaxSize (shown-limit (megabytes "attachment.MAX_SIZE" 2048)))))
 (def (form-page rq repo mode directory edited . more) ; edited: the release's row, or #f for a new one
   (upload-here! rq repo)
   (put! rq 'Title (tr-text (if edited "repo.release.edit_release" "repo.release.new_release")) 'PageIsReleaseList #t 'DisableDownloadSourceArchives (not (archives?)) 'Assignees (repo-assignees repo (rq-user rq)))

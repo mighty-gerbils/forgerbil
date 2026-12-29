@@ -13,7 +13,12 @@
 (def (place-of-file uuid) (unless (uuid? uuid) (error "not an attachment's name" uuid)) (string-append (substring uuid 0 1) "/" (substring uuid 1 2) "/" uuid))
 (def (forget-file! uuid) (forget-kept! "attachments" (place-of-file uuid)))
 (def (drop-file! a) (when (string=? (text (hash-ref a 'external_url)) "") (forget-file! (hash-ref a 'uuid))))
-(def (largest-file) (* 1048576 (or (string->number (setting "attachment.MAX_SIZE" "2048")) 2048)))
+;; a limit in MB, as app.ini says it: 0 or less is none, as in Forgejo
+(def (megabytes key usual) (let (n (string->number (setting key (number->string usual)))) (if (exact-integer? n) (max n 0) usual)))
+(def (limit-in-bytes megabytes) (if (zero? megabytes) (expt 2 60) (* 1048576 megabytes)))
+(def (shown-limit megabytes) (if (zero? megabytes) "" megabytes)) ; for the pages: their script takes "0" for "nothing fits", and "" for no limit
+(def (largest-file) (limit-in-bytes (megabytes "attachment.MAX_SIZE" 2048)))
+(def (largest-brought) (let (n (megabytes "attachment.MAX_SIZE" 2048)) (limit-in-bytes (if (zero? n) 2048 n)))) ; from another server: never without a limit
 
 ;; Keeps what fill writes. fill: (lambda (take) …), take: (lambda (buffer start end) …). => (uuid . size), or #f: too large. Nothing stays of what fails.
 (def (keep-file! fill)

@@ -47,7 +47,8 @@ Somebody over their limit can still read and delete, but not push or upload. **S
 | setting | usual | |
 |---|---|---|
 | `[repository] MAX_CREATION_LIMIT` | `-1` | repositories each |
-| `[attachment] MAX_SIZE` | `2048` | MB for one file in an issue or release |
+| `[attachment] MAX_SIZE` | `2048` | MB for one file in an issue or release; `0` is any |
+| `[repository.upload] FILE_MAX_SIZE` | `50` | MB for one file uploaded into the code by the pages; `0` is any |
 | `[server] LFS_MAX_FILE_SIZE` | `0` | bytes for one large file; `0` is any |
 | `[packages] LIMIT_TOTAL_OWNER_SIZE` | `-1` | all packages of one owner |
 | `[api] MAX_RESPONSE_ITEMS` | `50` | of one list |

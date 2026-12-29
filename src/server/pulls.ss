@@ -303,6 +303,7 @@
   (and (object-id? from) (object-id? to) (not (zero? line))
        (let (n (abs line))
          (cond
+          ((and (< line 0) (string=? patch "")) 'gone) ; an old remark without its lines (made before Forgejo kept them): Forgejo shows none either
           ((< line 0) (let (at (still-there (lines-of-diff directory from to path) (+ n extra) (last-of (string-split patch #\newline)))) (if at (cons path (- at)) 'gone)))
           ((string=? from to) (cons path (+ n extra)))
           (else

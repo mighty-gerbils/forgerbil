@@ -43,7 +43,7 @@
 ;; `access`: the most of what someone has as a collaborator and by the teams of the repository. uid: only theirs
 (def (recalculate! repo-id (uid #f))
   (let ((only (if uid " AND user_id = ?" "")) (more (if uid [uid] [])))
-    (let (l (apply rows (string-append "SELECT user_id, max(mode) AS most FROM (SELECT user_id, mode, repo_id FROM collaboration UNION ALL SELECT team_user.uid, team.authorize, team_repo.repo_id FROM team_repo JOIN team ON team.id = team_repo.team_id JOIN team_user ON team_user.team_id = team.id)"
+    (let (l (apply rows (string-append "SELECT user_id, max(mode) AS most FROM (SELECT user_id, mode, repo_id FROM collaboration UNION ALL SELECT team_user.uid, team.authorize, team_repo.repo_id FROM team_repo JOIN team ON team.id = team_repo.team_id JOIN team_user ON team_user.team_id = team.id) AS given" ; PostgreSQL before 16 wants a name
                                        " WHERE repo_id = ?" only " GROUP BY user_id HAVING max(mode) > 0") repo-id more))
       (apply run! (string-append "DELETE FROM access WHERE repo_id = ?" only) repo-id more)
       (for-each (lambda (r) (insert! "access" 'user_id (hash-ref r 'user_id) 'repo_id repo-id 'mode (hash-ref r 'most))) l))))

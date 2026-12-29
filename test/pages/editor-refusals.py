@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """editor-refusals.py [modules | image]: what the pages that change code must not do, and the API's git part, statuses, patches and forks brought up to date:
 who may not, protected branches, names that lead elsewhere, options for git, other sites, two at once. Alone: it starts the port (3018) itself. About a minute."""
-import os, sys
+import hashlib, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); from tries import *
 start(); st = State("repository branch action commit_status release attachment pull_request protected_branch"); S, C, G, F = "drew/sample", "drew/secret", "guild/closed", "robin/talk"
 head = lambda r, b="main": sh(f"git -C {r}.git rev-parse refs/heads/{b} 2>/dev/null").strip().split("\n")[0]; H = head(S)
@@ -59,4 +59,19 @@ is_("an upload to who may write only", (404, 404, 303), (upload("kim", S, "x"), 
 n = head(S); page("drew", f"/{S}/_upload/main/", {**form(""), "tree_path": "", "files": u, "full_paths": "his.txt"}); is_("nobody else's is taken in", False, "his.txt" in sh(f"git -C {S}.git ls-tree --name-only main")); page("drew", f"/{S}/upload-remove", {"file": u}); is_("nor removed", 303, page("robin", f"/{F}/_upload/main/", {**form(""), "tree_path": "", "files": u, "full_paths": "his.txt", "last_commit": head(F)})[0]); is_("it is its uploader's", True, "his.txt" in sh(f"git -C {F}.git ls-tree --name-only main"))
 for f in ("../../x", "..", ".git", "a/b", "x\r\ny", ""): u = upload("robin", F, f); isinstance(u, str) and u and page("robin", f"/{F}/_upload/main/", {**form(""), "tree_path": ".git/hooks" if f == "a/b" else "", "files": u, "full_paths": f, "last_commit": head(F)})
 is_("names of uploads stay at the top and are none of git's", False, any(".git" in l or l.startswith("..") for l in sh(f"git -C {F}.git ls-tree -r --name-only main").split("\n"))); is_("folders as they were", "", sh("find . -maxdepth 3 -name x -o -maxdepth 3 -name '.forgerbil-*'").strip()); is_("still well", {200}, {page(None, f"/{S}{p}")[0] for p in READS[:-1] if "badges" not in p})
+# limits of files: 1 MB; 0 is none, as in Forgejo, and the pages' script is told so by an empty one (it takes "0" for "nothing fits")
+def asset(repo, data):
+    q = urllib.request.Request(f"{B}/api/v1/repos/{repo}/assets?name=big.txt", b'--X\r\nContent-Disposition: form-data; name="attachment"; filename="big.txt"\r\n\r\n' + data + b"\r\n--X--\r\n", {"Content-Type": "multipart/form-data; boundary=X", "Authorization": "token " + TOKENS["all"]})
+    try: return urllib.request.urlopen(q, timeout=60).status
+    except urllib.error.HTTPError as e: return e.code
+BIG = os.urandom(3 << 20); shown = lambda p: re.findall('data-max-size="([^"]*)"', page("drew", p)[1]); left = lambda: sh("find . -path './tmp/*' -type f", "data/attachments").strip()
+for mb, size, status in (("1", "1", 413), ("0", "", 201), ("-1", "", 201)):
+    start(f"[repository.upload]\nFILE_MAX_SIZE = {mb}\n[attachment]\nMAX_SIZE = {mb}\n"); u = upload("drew", S, "big.bin", BIG); was = sh("find . -type f | wc -l", "data/attachments")
+    is_(f"MAX_SIZE = {mb}: the pages say it", ([size], [size]), (shown(f"/{S}/_upload/main/"), shown("/drew/talk/issues/new")))
+    is_(f"MAX_SIZE = {mb}: 3 MB for an issue and a release", (status, status), (asset("drew/talk/issues/1", BIG), asset(f"{S}/releases/{json.loads(api('all', 'POST', f'repos/{S}/releases', {'tag_name': 'v-size' + mb, 'target_commitish': 'main'}, False)[1])['id']}", BIG)))
+    if status == 413: is_("3 MB for the code", 413, u); is_("nothing stays of them", was, sh("find . -type f | wc -l", "data/attachments")); is_("a small one goes", 36, len(str(upload("drew", S, "small.txt"))))
+    else:
+        page("drew", f"/{S}/_upload/main/", {**form(""), "tree_path": "", "files": u, "full_paths": f"big{mb}.bin", "last_commit": head(S)})
+        is_(f"MAX_SIZE = {mb}: 3 MB for the code are in it, byte for byte", hashlib.sha256(BIG).hexdigest(), sh(f"git -C {S}.git cat-file blob main:big{mb}.bin | sha256sum").split(" ")[0])
+    is_("nothing waits aside", "", left())
 done()

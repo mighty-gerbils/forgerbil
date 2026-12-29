@@ -303,3 +303,4 @@ GHSA-xvfh-qwmh-f92w
 GHSA-xxjv-752h-3vp2
 GHSA-8qw8-rq86-9pc2
 forkejo#63
+GHSA-6pgr-frw3-h28m

@@ -2,7 +2,7 @@
 
 For Ober. Step by step, with a way back at every point.
 
-> **Only with v0.2.4 or newer**, best v0.3.1. Older ones have holes that are closed since. v0.1.0 has faults that let a stranger bring the server down, and some that weaken branch protection. If that image is on the server, `podman load` of the new one takes its name.
+> **Only with v0.2.4 or newer**, best v0.3.2, and nothing older on PostgreSQL 15 or older: there v0.3.1 cannot create a repository. Older ones have holes that are closed since. v0.1.0 has faults that let a stranger bring the server down, and some that weaken branch protection. If that image is on the server, `podman load` of the new one takes its name.
 
 **What happens:** Forgejo stops, Forgerbil starts in its place, on the same database, the same repositories and the same `app.ini`, at the same ports. The proxy isn't touched. Addresses, accounts, passwords, tokens, SSH keys and the host key stay. Everybody signs in once more.
 
@@ -79,13 +79,13 @@ Stop here and ask Drew if:
 podman --version        # 4.4 or newer, for the service file in C2
 ```
 
-The image that passed all tests is a file of the [release v0.3.1](https://git.cons.io/mighty-gerbils/forgerbil/releases/tag/v0.3.1), for x86-64:
+The image that passed all tests is a file of the [release v0.3.2](https://git.cons.io/mighty-gerbils/forgerbil/releases/tag/v0.3.2), for x86-64:
 
 ```sh
-cd /root; U=https://git.cons.io/mighty-gerbils/forgerbil/releases/download/v0.3.1
-curl -fLO "$U/forgerbil-0.3.1-linux-amd64-image.tar.gz"; curl -fLO "$U/sha256sums.txt"
+cd /root; U=https://git.cons.io/mighty-gerbils/forgerbil/releases/download/v0.3.2
+curl -fLO "$U/forgerbil-0.3.2-linux-amd64-image.tar.gz"; curl -fLO "$U/sha256sums.txt"
 sha256sum --ignore-missing -c sha256sums.txt                       # the file: OK
-podman load < forgerbil-0.3.1-linux-amd64-image.tar.gz
+podman load < forgerbil-0.3.2-linux-amd64-image.tar.gz
 podman image exists localhost/forgerbil:latest && echo there
 ```
 
@@ -142,6 +142,7 @@ grep -rIl 'forgejo\|gitea' /etc/cron* /etc/systemd/system /var/spool/cron /root 
 - **Backups with `forgejo dump`:** go on as `podman exec forgerbil forgejo dump …` ([backup.md](backup.md)); with `--file -`, or a file below `/var/lib/gitea`.
 - **Scripts with `forgejo admin user …` or `forgejo actions …`** go on as `podman exec forgerbil forgejo admin user …`.
 - **`forgejo doctor`, `manager`, `admin auth`** too. `dump-repo`, `restore-repo` and `migrate-storage` aren't there.
+- **A job that updates or restarts Forgejo by itself:** switch it off at the swap (C3). It would put Forgejo back on the same data, or exchange its program.
 - **fail2ban or anything that reads Forgejo's log:** the lines look different and go to the journal.
 - **The proxy's rate limits:** Forgerbil takes ten wrong passwords for an account in ten minutes, then no more for a while; it doesn't count by address. If the proxy limits something today, leave it. If not, limit POSTs to `/user/login`, `/user/link_account_signin` and `/login/oauth/access_token`, and whoever gets many 401s: a few a second for each address are enough.
 - **Own git hooks:** `find "$DATA" "${EXTRA[@]}" -path '*.git/hooks/*.d/*' -type f ! -name gitea` lists programs that run at each push, in the trial as well. If one of them tells or changes something elsewhere, delete it from the copy (B1) before the trial starts.
@@ -327,6 +328,7 @@ Stopping it may take up to a minute: it lets pushes, mails and webhooks end firs
 ```sh
 . /root/forgerbil.env; cd /
 systemctl stop "$SERVICE"; systemctl disable "$SERVICE"
+systemctl mask "$SERVICE"                                          # so that no script or update starts it again
 systemctl is-active "$SERVICE"                                     # inactive
 ss -ltnp | grep -E ":($HTTP|2222) " || echo "ports are free"
 if [ -z "$KEEP" ] || [ -e "$KEEP/before.dump" ]; then echo "STOP: no KEEP, or it is of an earlier swap. Do C1 again"; else
@@ -338,9 +340,9 @@ if [ -z "$KEEP" ] || [ -e "$KEEP/before.dump" ]; then echo "STOP: no KEEP, or it
 fi
 ```
 
-**Go on only if** the ports are free, the number of lines is some hundreds or more, and it says `copied`. If something failed, this can be done again. Or `systemctl enable --now "$SERVICE"`, and all is as before.
+**Go on only if** the ports are free, the number of lines is some hundreds or more, and it says `copied`. If something failed, this can be done again. Or `systemctl unmask "$SERVICE"; systemctl enable --now "$SERVICE"`, and all is as before.
 
-**Never let both run on the same data.** That is why Forgejo's service is disabled.
+**Never let both run on the same data.** That is why Forgejo's service is disabled and masked: a nightly job that says `systemctl restart` starts a service that is only disabled. If `mask` says that the file exists already, the service's file is in `/etc/systemd/system`: move it to `/root` instead, and back again before `unmask` in part D.
 
 ### C4. Start Forgerbil
 
@@ -353,7 +355,7 @@ curl -s -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:$HTTP/api/healthz"   
 
 The same three lines as in B2, now with the real ports. It starts by itself after a reboot. (`systemctl enable` isn't needed and says so.)
 
-If the log says `error` or `STOP` and begins again and again: `systemctl stop forgerbil`. A change of the tables that failed has changed nothing: `systemctl enable --now "$SERVICE"` brings the old Forgejo back, without part D, **as long as** `podman logs` never said `the database is Forgejo 17.0.4's now`. Move the service file away first, as in D1.
+If the log says `error` or `STOP` and begins again and again: `systemctl stop forgerbil`. A change of the tables that failed has changed nothing: `systemctl unmask "$SERVICE"; systemctl enable --now "$SERVICE"` brings the old Forgejo back, without part D, **as long as** `podman logs` never said `the database is Forgejo 17.0.4's now`. Move the service file away first, as in D1.
 
 ### C5. Look from outside
 
@@ -399,7 +401,7 @@ ExecStart=/usr/local/bin/forgejo-17.0.4 web --config /etc/gitea/app.ini
 ```
 
 ```sh
-systemctl enable --now "$SERVICE"; sleep 5
+systemctl unmask "$SERVICE"; systemctl enable --now "$SERVICE"; sleep 5
 curl -s "http://127.0.0.1:$HTTP/api/v1/version"                    # 17.0.4
 ```
 
@@ -428,7 +430,7 @@ pg psql -Atc 'SELECT count(*) FROM forgejo_migration' "$DB" &&     # 39 with 16.
 **Go on only if it said `1. restored` and `2. copied`:**
 
 ```sh
-. /root/forgerbil.env; systemctl enable --now "$SERVICE"
+. /root/forgerbil.env; systemctl unmask "$SERVICE"; systemctl enable --now "$SERVICE"
 ```
 
 If a folder is a mount of its own it can't be renamed, and if there is no room for another copy it can't be kept. Then, after `1. restored`, for each such folder F instead: `rsync -aH --delete "$KEEP/files$F/" "$F/" && echo copied` (what was written since is then deleted).

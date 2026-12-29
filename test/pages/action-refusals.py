@@ -158,7 +158,7 @@ BAD = [lol + PUSH, "on: push\njobs: " + "{a: " * 3000, "on: push\njobs: {a: {run
 for i, text in enumerate(BAD):
     t0 = time.time(); c = put("all", A, f"{F}h{i}.yml", text); quiet(20); d = time.time() - t0; is_(f"hostile workflow {i} is taken as a file", 201, c); is_(f"quickly ({i})", True, d < 12 or d); is_("the pages work", 200, page("drew", f"/{A}/actions")[0])
     api("all", "DELETE", f"repos/{A}/contents/{F}h{i}.yml", {"sha": json.loads(api("all", "GET", f"repos/{A}/contents/{F}h{i}.yml", None, False)[1])["sha"], "message": "gone"})
-is_("jobs of one run stay few", True, int(db("SELECT max(n) FROM (SELECT count(*) AS n FROM action_run_job GROUP BY run_id)")) <= 256)
+is_("jobs of one run stay few", True, int(db("SELECT max(n) FROM (SELECT count(*) AS n FROM action_run_job GROUP BY run_id) AS x")) <= 256)
 # what is packed small
 zeros = lambda size: gzip.compress(b"\0" * size); connect = lambda path, body, **h: rn.web(B, "POST", "/api/actions/" + path, body, Content_Type="application/proto", Content_Encoding="gzip", **h); me = {"x_runner_uuid": near.uuid, "x_runner_token": near.token}
 is_("nobody unpacks much here", {429}, {connect(x, zeros(1 << 20))[0] for x in ("ping.v1.PingService/Ping", "runner.v1.RunnerService/Register")}); is_("a runner no more than there is room for", 429, connect("runner.v1.RunnerService/UpdateLog", zeros(100 << 20), **me)[0]); is_("without gzip neither", 429, rn.web(B, "POST", "/api/actions/ping.v1.PingService/Ping", b"x" * 100000, Content_Type="application/proto")[0])

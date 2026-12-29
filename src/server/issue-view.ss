@@ -164,7 +164,7 @@
 (def (upload-context! rq link (index #f)) ; index: of the issue the files are for
   (let (types (types-for-issues))
     (put! rq 'IsAttachmentEnabled (attachments-on?) 'UploadUrl (string-append link "/issues/attachments") 'UploadRemoveUrl (string-append link "/issues/attachments/remove") 'UploadLinkUrl (string-append link "/issues/" (if index (string-append (number->string index) "/") "") "attachments") 'UploadAccepts (rx-replace* "\\|" types ",")
-      'UploadMaxFiles (or (string->number (setting "attachment.MAX_FILES" "5")) 5) 'UploadMaxSize (or (string->number (setting "attachment.MAX_SIZE" "2048")) 2048))))
+      'UploadMaxFiles (or (string->number (setting "attachment.MAX_FILES" "5")) 5) 'UploadMaxSize (shown-limit (megabytes "attachment.MAX_SIZE" 2048)))))
 (def (hidden-types u)
   (let* ((s (and u (value "SELECT setting_value FROM user_setting WHERE user_id = ? AND setting_key = 'issue.hidden_comment_types'" (hash-ref u 'id)))) (n (or (and s (rx-find "^[0-9]{1,30}$" s) (string->number s)) 0)))
     (make-func (lambda (type) (not (bit-set? type n))))))

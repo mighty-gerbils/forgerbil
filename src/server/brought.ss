@@ -130,7 +130,7 @@
      (unless done? (for-each (lambda (x) (when (cdr x) (drop-kept! (cadr x)))) files)))))
 (def (web? url) (and (<= (string-length url) 2000) (rx-find "^https?://[^/?#@\\s]+([/?#][^\\s[:cntrl:]]*)?$" url) #t))
 (def (bring-file f a)                       ; => (uuid . size), or #f: too large for here, so its address is kept
-  (let ((size (hash-ref a 'size)) (most (largest-file)))
+  (let ((size (hash-ref a 'size)) (most (largest-brought)))
     (and (or (not size) (<= size most))
          (get-file f (hash-ref a 'url) (lambda (reader length) (and (or (not length) (<= length most)) (keep-file! (lambda (take) (read-by-parts reader length most take)))))))))
 

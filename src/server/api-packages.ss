@@ -9,8 +9,8 @@
     (cond ((< mode 1) (missing)) ((< mode need) (signed! c) (stop 403 "reqPackageAccess")) (else u))))
 (def (define-package-api! method path need handler)
   (define-api! method (string-append "packages/:" path) ["package"] (lambda (c owner . rest) (when (> need 1) (signed! c)) (apply handler c (owner-for c owner need) rest))))
-(def (the-version owner type name version) (or (version-named owner type name version) (missing)))
-(def (the-package owner type name) (or (package-named owner type name) (missing)))
+(def (the-version owner type name version) (or (version-named owner type name version) (stop 404 "package does not exist")))
+(def (the-package owner type name) (or (package-named owner type name) (stop 404 "package does not exist")))
 (define-package-api! "GET" "" 1
   (lambda (c owner)
     (let ((q (string-trim (query (call-rq c) "q"))) (type (string-trim (query (call-rq c) "type"))))
