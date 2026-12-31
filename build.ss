@@ -4,7 +4,7 @@
 (def static? (getenv "FORGERBIL_STATIC" #f))
 (def zstd (if static? "-lzstd" "-l:libzstd.so.1"))
 (def modules
-  `("src/text/lists" "src/text/patterns" "src/text/gunzip" "src/template/value" "src/template/parse" "src/template/escape" "src/template/render" "src/server/glob" "src/server/places" "src/server/settings" "src/server/way-out" "src/server/storage-settings" "src/server/unserved"
+  `("src/text/lists" "src/text/patterns" "src/text/submodules" "src/text/gunzip" "src/template/value" "src/template/parse" "src/template/escape" "src/template/render" "src/server/glob" "src/server/places" "src/server/settings" "src/server/way-out" "src/server/storage-settings" "src/server/unserved"
     "src/server/locale" "src/server/postgres" "src/server/db" "src/server/events" "src/server/git-hooks" "src/server/git" "src/server/holding" "src/server/editorconfig"
     "src/server/graph" (gxc: "src/server/password" "-ld-options" "-lcrypto -lcrypt") (gxc: "src/server/sealed" "-ld-options" "-lcrypto") "src/server/cbor" "src/server/qr" "src/server/png"
     "src/server/identicon" "src/server/helpers" "src/server/choices" "src/server/model" "src/actions/yaml-tree" "src/server/funding" "src/server/reports" "src/server/openpgp" "src/server/own-key" "src/server/signatures" "src/server/quota"

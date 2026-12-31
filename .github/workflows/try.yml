@@ -1,0 +1,42 @@
+name: try
+on:
+  push:
+    branches: ["try/**"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  # what is given away, and each package tried on its own system: installed, used over SSH and HTTP, removed
+  packages:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-amd64, arch: amd64, os: ubuntu-24.04 }
+          - { name: linux-arm64, arch: arm64, os: ubuntu-24.04-arm }
+    name: packages-${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with: { name: pages, path: in, run-id: 52900090459, github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v7
+        with: { name: "program-${{ matrix.name }}", path: in/program, run-id: 52900090459, github-token: "${{ github.token }}" }
+      - name: Pack
+        run: |
+          version=${GITHUB_REF_NAME#v}; case $GITHUB_REF in refs/tags/v*) ;; *) version=0.3.3;; esac
+          mkdir in/pages && tar xzf in/pages.tar.gz -C in/pages
+          tools/archive.sh in/program in/pages "forgerbil-$version-${{ matrix.name }}" out
+          DOCKER=docker packaging/packages.sh "out/forgerbil-$version-${{ matrix.name }}.tar.gz" "$version" ${{ matrix.arch }} out
+      - name: Try
+        run: test/packaging/try.sh out
+      - name: The image, and what the README does with it
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p .gerbil/bin && cp in/program/* .gerbil/bin/ && chmod 755 .gerbil/bin/*
+          for i in 1 2 3 4 5; do docker build -q -f Containerfile -t localhost/forgerbil:latest . && break; [ $i -lt 5 ]; sleep 60; done
+          DOCKER=docker test/packaging/image.sh localhost/forgerbil:latest
+          docker save localhost/forgerbil:latest | gzip -9n > "$(ls out/forgerbil-*-${{ matrix.name }}.tar.gz | sed 's/\.tar\.gz$//')-image.tar.gz"; ls -l out
+      - uses: actions/upload-artifact@v7
+        with: { name: "files-${{ matrix.name }}", path: out, if-no-files-found: error }

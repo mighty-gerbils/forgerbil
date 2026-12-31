@@ -108,4 +108,22 @@ for p in ("/", "/-/help", "/-/help/tokens", "/guild", G + "/members", "/drew/sam
 for p in ("/user/login", "/user/sign_up", "/user/forgot_password", "/assets/css/index.css", "/avatars/" + num("SELECT avatar FROM \"user\" WHERE id = 1"), "/api/healthz"): is_("not this: " + p, 200, code(N, p))
 is_("nor the API", 403, api(None, "GET", "repos/drew/sample")); is_("git asks", 401, code(N, refs)); is_("and lets in who has a password", 200, code(N, refs, Authorization=basic)); is_("so do files", (200, 200), (code(N, "/drew/sample/raw/branch/main/README.md", Authorization=basic), code(N, "/drew/sample/archive/main.zip", Authorization=basic)))
 is_("not with a wrong one", True, code(N, "/drew/sample/raw/branch/main/README.md", Authorization=basic[:-6] + "AAAA==") in (303, 401)); is_("robin sees all that is robin's", (200, 200), (code(R, "/hall/table"), code(R, "/drew/sample")))
+# updating a pull request copies the target's code into its branch: not for who reads the pull requests there but not the code
+start()
+triage = tid("guild", "triage"); unit = lambda t: db(f"DELETE FROM team_unit WHERE team_id = {triage} AND type = {t}; INSERT INTO team_unit (org_id, team_id, type, access_mode) VALUES (8, {triage}, {t}, 1)", True)
+unit(1); unit(3)
+is_("kim forks", 202, api("kim-all", "POST", "repos/guild/closed/forks", {})); is_("a branch there", 201, api("kim-all", "POST", "repos/kim/closed/contents/kim.txt", {"content": b64("x\n"), "new_branch": "kims"}))
+st, b = api("kim-all", "POST", "repos/guild/closed/pulls", {"head": "kim:kims", "base": "main", "title": "kim's"}, False); is_("a pull request", 201, st); n = json.loads(b)["number"]
+is_("the target goes on", 201, api("all", "POST", "repos/guild/closed/contents/later.txt", {"content": b64("unread\n")}))
+for _ in range(100):
+    if num(f'SELECT commits_behind FROM pull_request WHERE base_repo_id = {rid("closed")} AND "index" = {n}') != "0": break
+    time.sleep(.2)
+P = f"/guild/closed/pulls/{n}"; offered = lambda: (lambda r: (r[0], f"/pulls/{n}/update" in r[1]))(page(K, P)); forks = lambda: sh("git -c safe.directory='*' -C kim/closed.git for-each-ref refs/heads")
+is_("with the code, updating is offered", (200, True), offered()); had = forks()
+db(f"DELETE FROM team_unit WHERE team_id = {triage} AND type = 1", True)
+is_("without it, not", (200, False), offered())
+for q in ("", "?style=rebase"):
+    is_("API: not updated " + q, True, api("kim-all", "POST", f"repos/guild/closed/pulls/{n}/update{q}") in (403, 404)); is_("nothing moved by the API " + q, had, forks())
+    page(K, P + "/update" + q, {}); is_("nothing moved by the page " + q, had, forks())
+unit(1); is_("with the code again it updates", (200, True), (api("kim-all", "POST", f"repos/guild/closed/pulls/{n}/update"), forks() != had))
 print(f"{count} checks: {bad} failed"); sys.exit(bad > 0)

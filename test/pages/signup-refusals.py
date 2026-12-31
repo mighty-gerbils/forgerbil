@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """signup-refusals.py [modules | image]: what signing up, the codes in mails and a forgotten password must not do. Alone: it starts the port (3018)
 anew for each set of settings. About half a minute."""
-import base64, importlib.util, os, re, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
+import base64, importlib.util, json, os, re, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
 sys.dont_write_bytecode = True
 s = importlib.util.spec_from_file_location("sw", os.path.join(os.path.dirname(os.path.abspath(__file__)), "signup-writes.py")); q = importlib.util.module_from_spec(s); s.loader.exec_module(q)
 m, w, P = q.m, q.w, q.P; B = w.OURS; ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))); mode = (sys.argv[1:] or ["modules"])[0]; bad = count = 0
@@ -78,14 +78,18 @@ r = Who().ask("/user/recover_account", {"code": his, "password": "taken-Pass-1"}
 g = Who(); g.join("Gus"); g.login("Gus"); old = code("activate", "gus@example.test"); is_("Gus waits", True, "unconfirmed email address" in g.ask("/")[2]); db("UPDATE email_address SET is_activated = 1 WHERE lower_email = 'gus@example.test'", True); n = count_mails("gus@example.test")
 r = Who().ask("/user/activate", {"code": old, "password": P}); is_("shut out: the old link", (True, "0"), (bad_code in r[2], db("SELECT is_active FROM user WHERE lower_name = 'gus'"))); is_("no new one", (404, 404, n), (g.ask("/user/activate")[0], g.ask("/user/activate", {"email": "gus2@example.test"})[0], count_mails("gus@example.test"))); is_("nor is one offered", False, "unconfirmed email address" in g.ask("/")[2])
 db("UPDATE email_address SET is_activated = 0 WHERE lower_email = 'gus@example.test'", True); Who().ask("/user/activate", {"code": old, "password": P}); is_("who does wait gets in by it", "1", db("SELECT is_active FROM user WHERE lower_name = 'gus'"))
+# nor who never answered the mail, was let in by an administrator and then switched off again
+def set_active(name, on): return urllib.request.urlopen(urllib.request.Request(B + "/api/v1/admin/users/" + name, json.dumps({"active": on}).encode(), {"Content-Type": "application/json", "Authorization": "token " + json.load(open(w.SCRATCH + "/tokens.json"))["all"]}, method="PATCH"), timeout=30).status
+h = Who(); h.join("Dee"); h.login("Dee"); old = code("activate", "dee@example.test"); is_("Dee waits", 200, h.ask("/user/activate")[0]); is_("let in, then switched off", (200, 200, "0|0"), (set_active("Dee", True), set_active("Dee", False), db("SELECT u.is_active, e.is_activated FROM user u JOIN email_address e ON e.uid = u.id WHERE u.lower_name = 'dee'"))); n = count_mails("dee@example.test")
+r = Who().ask("/user/activate", {"code": old, "password": P}); is_("switched off: the old link", (True, "0"), (bad_code in r[2], db("SELECT is_active FROM user WHERE lower_name = 'dee'"))); h.login("Dee"); is_("switched off: no new one", (404, 404, n), (h.ask("/user/activate")[0], h.ask("/user/activate", {"email": "dee2@example.test"})[0], count_mails("dee@example.test")))
 # the address that stands for a hidden one is its owner's
 n = people(); [Who().join("Hal", e) for e in ("drew@noreply.localhost", "DREW@NoReply.localhost", "nobody@noreply.localhost")]; is_("nobody signs up with another's hidden address", n, people()); Who().join("Hal", "hal@noreply.localhost"); is_("with one's own", str(int(n) + 1), people())
 is_("the log has no code, no password", [], [x for x in (P, w.PASS, one.split(":")[1], reset.split(":")[1]) if x in (lambda r: r.stdout + r.stderr)(subprocess.run(["podman", "logs", "forgerbil-dev"], capture_output=True, text=True))])
 # another password first
-d = Who(); d.login("drew", w.PASS); db("UPDATE user SET must_change_password = 1 WHERE id = 1", True)
+d = Who(); db("UPDATE user SET must_change_password = 1 WHERE id = 1", True); d.login("drew", w.PASS) # signed in afterwards: asking for a new one ends the sessions of before
 for p in ("/", "/user/settings", "/user/settings/keys", "/drew/secret"): is_("first the password: " + p, (303, "/user/settings/change_password"), d.ask(p)[:2])
 d.ask("/drew/talk/issues/new", {"title": "before the password"}); is_("nothing before it", "0", db("SELECT count(*) FROM issue WHERE name = 'before the password'")); is_("nor by API or git", [True, True], [basic("drew", w.PASS, p) in (401, 403) for p in ("/api/v1/user", "/drew/secret.git/info/refs?service=git-upload-pack")])
-import json; token = json.load(open(w.SCRATCH + "/tokens.json"))["all"]; git = "/drew/secret.git/info/refs?service=git-receive-pack"; is_("nor with a token", [401, 403], [basic("drew", token, git), basic("drew", token)])
+token = json.load(open(w.SCRATCH + "/tokens.json"))["all"]; git = "/drew/secret.git/info/refs?service=git-receive-pack"; is_("nor with a token", [401, 403], [basic("drew", token, git), basic("drew", token)])
 is_("the same again isn't another", 200, d.ask("/user/settings/change_password", {"password": w.PASS, "retype": w.PASS})[0]); is_("a visitor has none to change", True, Who().ask("/user/settings/change_password", {"password": P, "retype": P})[0] in (303, 404)); is_("another one is", 303, d.ask("/user/settings/change_password", {"password": "drew-New-1", "retype": "drew-New-1"})[0]); is_("then all is open", (True, 200, 200), (d.inside(), basic("drew", token, git), basic("drew", token)))
 for c in ("is_active = 0", "prohibit_login = 1"): db(f"UPDATE user SET {c} WHERE id = 1", True); is_("nothing with a token when " + c, [401, 403], [basic("drew", token, git), basic("drew", token)]); is_("nor a session", False, d.inside()); db("UPDATE user SET is_active = 1, prohibit_login = 0 WHERE id = 1", True)
 # other settings

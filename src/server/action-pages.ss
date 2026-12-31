@@ -281,7 +281,7 @@
       (def (done) (redirect (string-append (issue-link repo (hash-ref i 'index) #t) "#pull-request-trust-panel")))
       (if (not (and pr (reads? mode repo) (may-trust? mode u repo))) (not-found rq)
           (match (form-value form "trust")
-            ("always" (trust-always! (id-of u) (id-of repo) poster) (done)) ("once" (unless (trust-once! (id-of u) pr (hash-ref shown (shown-key u pr) 0)) (flash! rq "error" "Nothing was started: more was pushed since you saw this page. Look at what is there now, then decide.")) (done)) ("deny" (turn-away! pr) (done)) ("revoke" (trust-no-more! (id-of repo) poster) (done))
+            ("always" (unless (trust-always! (id-of u) (id-of repo) poster) (flash! rq "error" "Who has no account here can't be trusted for good: allow each run by itself.")) (done)) ("once" (unless (trust-once! (id-of u) pr (hash-ref shown (shown-key u pr) 0)) (flash! rq "error" "Nothing was started: more was pushed since you saw this page. Look at what is there now, then decide.")) (done)) ("deny" (turn-away! pr) (done)) ("revoke" (trust-no-more! (id-of repo) poster) (done))
             (else (words 400 "Trust how?")))))))
 
 (def (empty-answer) (json-answer 200 (make-hash-table)))

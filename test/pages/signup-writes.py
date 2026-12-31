@@ -79,7 +79,7 @@ STEPS = [
   page(K, "/user/recover_account?code={robin_url}"), m.sent("a", "/user/recover_account", {"code": "{robin}x", "password": "robin-New-1"}, meant=(500, 200)), m.sent("a", "/user/recover_account", {"code": "{robin}", "password": "robin-New-1"}), page("a", "/user/recover_account?code={robin_url}"),
   m.sent("a", "/user/recover_account", {"code": "{robin}", "password": "robin-New-2"}), login("f", "robin", w.PASS), login("f", "robin", "robin-New-1"),
   # a password that has to be changed
-  sql("UPDATE user SET must_change_password = 1 WHERE lower_name = 'kim'"), page(K, "/"), page(K, U + "/account"), page(K, U + "/change_password"), m.sent(K, U + "/change_password", {"password": "short", "retype": "short"}), m.sent(K, U + "/change_password", {"password": "kim-New-Pass1", "retype": "x"}),
+  sql("UPDATE user SET must_change_password = 1 WHERE lower_name = 'kim'"), m.sent(K, "/user/login", {"user_name": "kim", "password": w.PASS}, meant=(303, 303)), page(K, "/"), page(K, U + "/account"), page(K, U + "/change_password"), m.sent(K, U + "/change_password", {"password": "short", "retype": "short"}), m.sent(K, U + "/change_password", {"password": "kim-New-Pass1", "retype": "x"}),
   m.sent(K, U + "/change_password", {"password": "kim-New-Pass1", "retype": "kim-New-Pass1"}), page(K, U + "/organization"),
   mails,
 ]

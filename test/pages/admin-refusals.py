@@ -62,6 +62,28 @@ kept, _ = signs(); is_("a new password ends it", (200, 303), (api("all", "PATCH"
 kept, _ = signs(secret="other-Pass-1"); is_("so does being shut out", (200, True), (api("all", "PATCH", "admin/users/kim", {"prohibit_login": True}), "kim@example.test" not in str(comes({L: kept[L]})))); api("all", "PATCH", "admin/users/kim", {"prohibit_login": False})
 kept, _ = signs(secret="other-Pass-1"); db(f"UPDATE forgejo_auth_token SET expiry = 1", True); is_("it ends by itself", 303, comes({L: kept[L]})[0]); is_("a wrong password gives none", False, L in signs(secret="wrong")[0])
 kept, _ = signs(secret="other-Pass-1"); comes(kept, "/user/logout", b""); is_("signing out ends it", 303, comes({L: kept[L]})[0])
+# another password is asked for: whoever was in is out, only who knows the password may choose the new one
+start()
+def leads(cookies, path="/user/settings", form=None):
+    try: r = urllib.request.build_opener(w.Stay()).open(urllib.request.Request(B + path, None if form is None else urllib.parse.urlencode(form).encode(), {"Origin": B, "Cookie": "; ".join(f"{k}={v}" for k, v in cookies.items())}), timeout=30)
+    except urllib.error.HTTPError as e: r = e
+    return r.status, r.headers.get("Location")
+kept, _ = signs(); session = {k: v for k, v in kept.items() if k != L}; out = (303, "/user/login"); change = "/user/settings/change_password"; new = {"password": "taken-Pass-1", "retype": "taken-Pass-1"}; hashed = lambda: db("SELECT passwd FROM user WHERE id = 7"); was = hashed()
+is_("kim is in", 200, leads(session)[0]); is_("asked for another password", 200, api("all", "PATCH", "admin/users/kim", {"must_change_password": True}))
+is_("the session is over", out, leads(session)); is_("so is remember me", out, leads({L: kept[L]})); is_("neither gets the form", [(303, "/"), (303, "/")], [leads(session, change), leads({L: kept[L]}, change)])
+leads(session, change, new); leads({L: kept[L]}, change, new); is_("nor chooses the password", was, hashed())
+fresh, status = signs(); is_("the password signs in", 303, status); is_("to the change", (303, change), leads(fresh)); is_("with its form", 200, leads(fresh, change)[0])
+is_("who chooses one", 303, leads(fresh, change, {"password": "kim-New-Pass1", "retype": "kim-New-Pass1"})[0]); is_("the old cookies stay dead", [out, out], [leads(session), leads({L: kept[L]})])
+# who goes private is no longer offered to git's own server
+start(); is_("kim makes a repository with a wiki", (201, 201), (api("kim-all", "POST", "user/repos", {"name": "shown", "auto_init": True}), api("kim-all", "POST", "repos/kim/shown/wiki/new", {"title": "Home", "content_base64": b64("home")})))
+marks = ["kim/shown.git/git-daemon-export-ok", "kim/shown.wiki.git/git-daemon-export-ok"]; marked = lambda: sh("ls " + " ".join(marks) + " 2>/dev/null").split()
+is_("it is offered", True, marks[0] in marked())
+ways = {"the profile": lambda seen: page("kim", "/user/settings", {"name": "kim", "visibility": str(seen)})[0], "the admin's form": lambda seen: page("drew", A + "/users/7/edit", {**EDIT, "user_name": "kim", "email": "kim@example.test", "admin": "", "visibility": str(seen)})[0],
+        "the API": lambda seen: api("all", "PATCH", "admin/users/kim", {"visibility": ["public", "limited", "private"][seen]})}
+for way, seen_as in ways.items():
+    done_ = 200 if way == "the API" else 303
+    for seen in (2, 1):
+        is_(f"by {way}: hidden {seen}", (done_, []), (seen_as(seen), marked())); is_(f"by {way}: public again", (done_, marks), (seen_as(0), marked()))
 # every task that is done by itself, once: none may fail
 start("[cron]\nENABLED = true\nRUN_AT_START = false\n"); tasks = [t["name"] for n in (1, 2, 3) for t in json.loads(api("all", "GET", f"admin/cron?limit=50&page={n}", None, False)[1])]; tasks = sorted(set(tasks))
 is_("there are tasks", True, len(tasks) > 15 and "check_repo_stats" in tasks)

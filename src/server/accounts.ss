@@ -178,7 +178,10 @@
     (when (value "SELECT id FROM email_address WHERE lower_email = ?" (string-downcase s)) (deny! "form.email_been_used"))
     (insert! "email_address" 'uid (id-of u) 'email s 'lower_email (string-downcase s) 'is_activated (if (mail-confirmed?) 0 1) 'is_primary 0)))
 ;; does an account wait for its mail to be answered? Who isn't active though the address is confirmed was shut out by an administrator, and no link lets them in again
-(def (awaits-mail? u) (and u (not (on? (hash-ref u 'is_active))) (not (on? (hash-ref u 'prohibit_login))) (not (value "SELECT id FROM email_address WHERE uid = ? AND lower_email = ? AND is_activated = 1" (id-of u) (string-downcase (text (hash-ref u 'email)))))))
+(def (awaits-mail? u) (and u (not (on? (hash-ref u 'is_active))) (not (on? (hash-ref u 'prohibit_login))) (not (closed-by u)) (value "SELECT id FROM email_address WHERE uid = ? AND lower_email = ? AND is_activated = 0" (id-of u) (string-downcase (text (hash-ref u 'email)))) #t))
+;; who switched an account off, "admin" or "directory" (a source that didn't know it any more), or #f
+(def (closed-by u) (value "SELECT setting_value FROM user_setting WHERE user_id = ? AND setting_key = 'forgerbil.closed'" (id-of u)))
+(def (closed! u who) (if who (put-user-setting! u "forgerbil.closed" who) (run! "DELETE FROM user_setting WHERE user_id = ? AND setting_key = 'forgerbil.closed'" (id-of u))))
 (def (delete-email! e) (run! "DELETE FROM email_address WHERE id = ? AND is_primary = 0" (id-of e)))
 (def (make-primary! u e)
   (keep-for-reports! u)
@@ -283,7 +286,7 @@
 ;; => a new session's name for who has such a cookie, or #f; a cookie that is no good goes. Who may not sign in is stopped after it, like with any session
 (def (session-again! rq)
   (and (cookie rq (remember-cookie))
-       (let* ((t (remembered-code rq)) (u (and t (user-by-id (hash-ref t 'uid)))))
+       (let* ((t (remembered-code rq)) (u (and t (let (u (user-by-id (hash-ref t 'uid))) (and u (not (on? (hash-ref u 'must_change_password))) u)))))
          (if (not u) (begin (unless (service-remembered rq) (set-cookie! rq (remember-cookie) "" 0)) #f)
            (let (token (new-session! (id-of u))) (set-cookie! rq (session-cookie) token #f) (own-language! rq u) token)))))
 ;; who signs in goes on in the language of their account; without one that becomes the one spoken now. Till the browser is closed, then the account says it again

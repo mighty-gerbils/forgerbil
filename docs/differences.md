@@ -7,7 +7,8 @@ Forgerbil does what Forgejo 17.0.4 does, and is compared with it page by page, a
 - **Federation** (following and starring between servers).
 - **Signing in** with Twitter, Apple or PAM. Forgejo has no Apple either.
 - **MySQL.**
-- The commands `dump-repo`, `restore-repo`, `migrate-storage` and `cert`.
+- The commands `dump-repo`, `restore-repo`, `migrate-storage` and `cert`. Forgejo's own `restore-repo` can make a private repository public: look at it right after.
+- A pull request from a fork that is brought from another server gets no branch here: it is named `owner:branch`. One brought by version 0.3.2 or earlier, or by Forgejo, still has a branch `owner/branch` here that its author moves: close it or delete that branch.
 - **TLS, certificates and compression**: [a proxy's work](proxy.md). So are limits on how often somebody may ask.
 - **A place below a path**, `https://example.org/code/`: it needs [an address of its own](proxy.md#a-name-of-its-own).
 - A log in files; it goes to standard output.

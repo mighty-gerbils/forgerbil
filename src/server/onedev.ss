@@ -53,6 +53,8 @@
     (and (> id 0) (> n 0)
          (let* ((seen (get? f (path-of "pull-requests/" id "/merge-preview"))) (closed? (hash-table? (at j "closeInfo"))) (end (time-in j "closeInfo" "date")) (merged? (string=? (word j "closeInfo" "status") "MERGED")) (made (time-in j "submitDate")) (who (user f (count* j "submitterId"))))
            (a-pull (+ (last-number f) n) id 'title (word j "title") 'content (word j "description") 'closed? closed? 'closed end 'merged? merged? 'merged-at (and merged? end) 'created made 'updated made 'person who
+             ;; unless the two are named and the same, it is a fork's
+             'fork? (let ((from (at j "sourceProjectId")) (to (at j "targetProjectId"))) (not (and (exact-integer? from) (equal? from to))))
              'head-owner (cdr who) 'head (ref-in j "sourceBranch") 'head-id (sha-in seen "headCommitHash") 'base (ref-in j "targetBranch") 'base-id (sha-in seen "targetHeadCommitHash"))))))
 ;; one without a result was only asked for: nobody has said anything yet
 (def (reviews f i)

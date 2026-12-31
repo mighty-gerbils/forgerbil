@@ -345,17 +345,16 @@
 (def (try-again? run repo)
   (unless (valid-run? run) (raise (make-cannot 'invalid))) (when (member (hash-ref run 'workflow_id) (disabled-workflows repo)) (raise (make-cannot 'disabled))))
 (def (run-begins-again! run)
-  (change! "action_run" (id-of run) 'previous_duration (+ (or (hash-ref run 'previous_duration) 0) (* 1000000000 (seconds-taken run))) 'status 5 'started 0 'stopped 0 'priority 0 'prioritize 0 'version (+ 1 (or (hash-ref run 'version) 0)) 'updated (now))
+  (change! "action_run" (id-of run) 'previous_duration (+ (or (hash-ref run 'previous_duration) 0) (* 1000000000 (seconds-taken run))) 'status 5 'need_approval 0 'started 0 'stopped 0 'priority 0 'prioritize 0 'version (+ 1 (or (hash-ref run 'version) 0)) 'updated (now))
   (say-moved! 'run-new (run-by-id (id-of run)) #f) (set-priorities! (hash-ref run 'repo_id)))
 (def (forget-artifacts! run-id) (run! "UPDATE action_artifact SET status = 5, updated_unix = ? WHERE run_id = ? AND status IN (2, 1)" (now) run-id))
 (def (job-begins-again! job status)
   (change! "action_run_job" (id-of job) 'attempt (+ 1 (or (hash-ref job 'attempt) 0)) 'started 0 'stopped 0 'task_id 0 'handle (new-uuid) 'status status 'updated (now))
   (when (eqv? status 5) (new-work! (hash-ref job 'owner_id) (hash-ref job 'repo_id)))
   (job-begun! (id-of job)) (status-due! (id-of job)))
-;; a stranger's own workflow that was stopped before anybody let it run, or a runner had any of it: beginning again isn't letting it run
+;; a stranger's own workflow that nobody let run: beginning again isn't letting it run
 (def (never-let? run)
   (and (on? (hash-ref run 'is_fork_pull_request)) (string=? (text (hash-ref run 'workflow_source_commit)) "") (not (string=? (text (hash-ref run 'trigger_event)) "pull_request_target")) (eqv? (or (hash-ref run 'approved_by) 0) 0)
-       (not (value "SELECT t.id FROM action_task t JOIN action_run_job j ON j.id = t.job_id WHERE j.run_id = ? AND t.runner_id > 0 LIMIT 1" (id-of run)))
        (let ((pr (row "SELECT * FROM pull_request WHERE id = ?" (hash-ref run 'pull_request_id))) (repo (repo-by-id (hash-ref run 'repo_id))))
          (not (and pr repo (not (eq? (trust pr repo (user-by-id (hash-ref run 'pull_request_poster_id))) 'no)))))))
 (def (all-begin-again! run)                 ; => its jobs
@@ -378,7 +377,7 @@
   (in-transaction
    (lambda ()
      (set! run (or (run-by-id (id-of run)) (raise (make-cannot 'gone)))) (set! job (or (job-by-id (id-of job)) (raise (make-cannot 'gone)))) (unless (over? (hash-ref job 'status)) (raise (make-cannot 'job-running)))
-     (when (on? (hash-ref run 'need_approval)) (raise (make-cannot 'job-running)))
+     (when (and (on? (hash-ref run 'need_approval)) (not (over? (hash-ref run 'status)))) (raise (make-cannot 'job-running)))
      (if (and (over? (hash-ref run 'status)) (never-let? run)) (all-begin-again! run)
        (let (l (with-those-after job (jobs-of (id-of run))))
          (when (over? (hash-ref run 'status)) (run-begins-again! run))
@@ -398,15 +397,21 @@
 ;; => which commit's workflows run, head or base, and whether somebody has to let them
 (def (how-trusted pr repo poster doer hook)
   (cond ((or (not (from-fork? pr)) (not (eq? (trust pr repo poster) 'no))) (values 'head #f)) ((eq? (trust pr repo doer) 'no) (values 'head #t)) ((string=? hook "pull_request_sync") (values 'head #f)) (else (values 'base #f))))
-(def (waiting-runs pr) (rows "SELECT * FROM action_run WHERE repo_id = ? AND pull_request_id = ? AND need_approval = ?" (hash-ref pr 'base_repo_id) (id-of pr) 1))
-(def (runs-of-poster repo-id poster-id) (rows "SELECT * FROM action_run WHERE repo_id = ? AND pull_request_poster_id = ? AND status IN (0, 5, 6, 7)" repo-id poster-id))
+(def (waiting-runs pr) (rows "SELECT * FROM action_run WHERE repo_id = ? AND pull_request_id = ? AND need_approval = ? ORDER BY id" (hash-ref pr 'base_repo_id) (id-of pr) 1))
+(def (runs-of-poster repo-id poster-id) (rows "SELECT * FROM action_run WHERE repo_id = ? AND pull_request_poster_id = ? AND status IN (0, 5, 6, 7) ORDER BY id" repo-id poster-id))
 (def (trust-always! doer-id repo-id poster-id)
+  (and (> poster-id 0)                      ; all who were never here share a number: => #f for one of them
+       (begin (trust-from-now! doer-id repo-id poster-id) #t)))
+(def (trust-from-now! doer-id repo-id poster-id)
   (unless (value "SELECT id FROM action_user WHERE user_id = ? AND repo_id = ?" poster-id repo-id) (in-transaction (lambda () (insert! "action_user" 'user_id poster-id 'repo_id repo-id 'trusted_with_pull_requests 1 'last_access (now)))))
   (for-each (cut approve-run! <> doer-id) (runs-of-poster repo-id poster-id)))
-(def (trust-no-more! repo-id poster-id) (run! "DELETE FROM action_user WHERE user_id = ? AND repo_id = ?" poster-id repo-id) (for-each cancel-run! (runs-of-poster repo-id poster-id)))
+(def (trust-no-more! repo-id poster-id)
+  ;; also what was let through before: beginning again asks anew
+  (run! "UPDATE action_run SET approved_by = 0 WHERE repo_id = ? AND pull_request_poster_id = ? AND approved_by <> 0" repo-id poster-id)
+  (run! "DELETE FROM action_user WHERE user_id = ? AND repo_id = ?" poster-id repo-id) (for-each cancel-run! (runs-of-poster repo-id poster-id)))
 ;; newest: the number of the last run somebody was shown: what was pushed since waits on. => is there nothing newer
 (def (trust-once! doer-id pr newest) (let (l (waiting-runs pr)) (and (andmap (lambda (r) (<= (id-of r) newest)) l) (begin (for-each (cut approve-run! <> doer-id) l) #t))))
-(def (turn-away! pr) (for-each cancel-run! (rows "SELECT * FROM action_run WHERE repo_id = ? AND pull_request_id = ? AND status IN (0, 5, 6, 7)" (hash-ref pr 'base_repo_id) (id-of pr))))
+(def (turn-away! pr) (for-each cancel-run! (rows "SELECT * FROM action_run WHERE repo_id = ? AND pull_request_id = ? AND status IN (0, 5, 6, 7) ORDER BY id" (hash-ref pr 'base_repo_id) (id-of pr))))
 
 ;;; Secrets for a job: none when it runs what is in a fork, whoever's doing started it and whosever the workflow is: somebody who puts a label on a
 ;;; pull request hasn't read it. Only `pull_request_target`, which has the target's code, gets them. A called workflow gets what its caller hands on

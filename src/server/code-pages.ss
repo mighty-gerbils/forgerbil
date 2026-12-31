@@ -98,6 +98,15 @@
 
 ;;; Who wrote a line
 
+;; git writes a dozen lines for every part: no regular expressions here, they were half the work of the page
+(def (id-before-blank (l : :string) (from : :fixnum))      ; => the commit's id that is there, with a blank after it, or #f
+  (let (n (string-length l))
+    (let loop ((i from))
+      (and (< i n)
+           (let (c (string-ref l i))
+             (cond ((or (char<=? #\0 c #\9) (char<=? #\a c #\f)) (loop (+ i 1)))
+                   ((char=? c #\space) (and (memv (- i from) '(40 64)) (substring l from i)))
+                   (else #f)))))))
 (def (blamed directory id path ignore)      ; => ((commit [the commit before and the path there, or #f] line …) …), or #f
   (let ()
     (let-values (((code out _) (whole-git directory (append ["blame" "--porcelain"] (if ignore ["--ignore-revs-file=/dev/stdin"] []) [id "--" path]) give: (and ignore (lambda ((in : Writer)) (in.write ignore 0 (u8vector-length ignore)))) seconds: 60)))
@@ -107,8 +116,8 @@
              (for-each
               (lambda (l)
                 (cond ((string-prefix? "\t" l) (set! lines (cons (substring l 1 (string-length l)) lines)))
-                      ((rx-find "^([0-9a-f]{40}|[0-9a-f]{64}) " l) => (lambda (m) (unless (equal? (cadr m) sha) (close!) (set! sha (cadr m)) (set! lines []))))
-                      ((rx-find "^previous ([0-9a-f]+) (.*)$" l) => (lambda (m) (hash-put! before sha (cdr m))))))
+                      ((id-before-blank l 0) => (lambda (id) (unless (equal? id sha) (close!) (set! sha id) (set! lines []))))
+                      ((and (string-prefix? "previous " l) (id-before-blank l 9)) => (lambda (id) (hash-put! before sha [id (substring l (+ 10 (string-length id)) (string-length l))])))))
               (string-split (text-of out) #\newline))
              (close!)
              (map (lambda (p) (cons (car p) (cons (hash-get before (car p)) (cdr p)))) (reverse parts)))))))

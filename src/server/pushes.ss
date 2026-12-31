@@ -203,13 +203,13 @@
   (case (facts-status facts) ((6) (later (lambda () ((went-in) pr)))) ((2) (later (lambda () ((now-ready) pr))))))
 (def (look-at-pull! pr (count? #t))         ; count?: also how many commits lie between
   (let* ((repo (repo-by-id (hash-ref pr 'base_repo_id))) (directory (repo-path repo)) (base (branch-commit directory (text (hash-ref pr 'base_branch)))) (head (commit-id directory (head-ref pr))))
-    (if (not (and base head)) (run! "UPDATE pull_request SET status = 4, merged_unix = ? WHERE id = ? AND has_merged = 0" (now) (id-of pr))
+    (if (not (and base head)) (run! "UPDATE pull_request SET status = 4, merged_unix = ? WHERE id = ? AND has_merged = 0 AND base_branch = ?" (now) (id-of pr) (text (hash-ref pr 'base_branch)))
       (using (f (pull-facts directory (rule-of pr) base head) : facts)
         (foretell! repo [(cons f.from head)])
-        (run! "UPDATE pull_request SET status = ?, merge_base = ?, conflicted_files = ?, changed_protected_files = ?, merged_unix = ? WHERE id = ? AND has_merged = 0"
-              f.status (if (string=? f.from "") (text (hash-ref pr 'merge_base)) f.from) (names-as-json f.files) (if (eqv? f.status 2) (if f.protected (go-json f.protected) "null") (or (hash-ref pr 'changed_protected_files) "null")) (now) (id-of pr))
+        (run! "UPDATE pull_request SET status = ?, merge_base = ?, conflicted_files = ?, changed_protected_files = ?, merged_unix = ? WHERE id = ? AND has_merged = 0 AND base_branch = ?"
+              f.status (if (string=? f.from "") (text (hash-ref pr 'merge_base)) f.from) (names-as-json f.files) (if (eqv? f.status 2) (if f.protected (go-json f.protected) "null") (or (hash-ref pr 'changed_protected_files) "null")) (now) (id-of pr) (text (hash-ref pr 'base_branch)))
         (looked-at! pr f)
-        (when (and count? (not (string=? f.from ""))) (run! "UPDATE pull_request SET commits_ahead = ?, commits_behind = ? WHERE id = ? AND has_merged = 0" f.ahead f.behind (id-of pr)))))))
+        (when (and count? (not (string=? f.from ""))) (run! "UPDATE pull_request SET commits_ahead = ?, commits_behind = ? WHERE id = ? AND has_merged = 0 AND base_branch = ?" f.ahead f.behind (id-of pr) (text (hash-ref pr 'base_branch))))))))
 ;; merged_unix is when the row last changed, whatever its name says, until it is merged
 (def (being-looked-at! pr) (run! "UPDATE pull_request SET status = 1, merged_unix = ? WHERE id = ? AND has_merged = 0" (now) (id-of pr)))
 
@@ -226,7 +226,8 @@
 (def (move-head! u pr new closed?: (closed? #f) unplan?: (unplan? #f))
   (let* ((base (repo-by-id (hash-ref pr 'base_repo_id))) (directory (repo-path base)) (i (issue-by-id (hash-ref pr 'issue_id))) (to (head-ref pr)) (old (commit-id directory to)) (moved? #f))
     (if (equal? old new) (begin (when closed? (stale-reviews! u base directory i pr new)) #f)
-      (let* ((base-id (branch-commit directory (text (hash-ref pr 'base_branch))))
+      (let* ((aimed (text (hash-ref pr 'base_branch)))
+             (base-id (branch-commit directory aimed))
              (forced? (and old (not (equal? (merge-base directory old new) old))))
              (ids (cond ((not old) []) (forced? [old new]) (else (reverse (filter object-id? (string-split (or (git-text directory "rev-list" (string-append "--max-count=" (number->string most-pushed)) (string-append old ".." new) (string-append "^" (or base-id old)) "--") "") #\newline))))))
              (differs? (or (not old) (not base-id) (brings-other? directory base-id old new)))
@@ -241,12 +242,14 @@
                 (being-looked-at! pr)
                 (when old
                   (let (comment (push-comment! u base i forced? ids)) (notify! u base i comment) (post! u base i 'push comment)))
-                (when differs?
+                ;; the target may have been changed since git was asked: then all is stale
+                (when (or differs? (not (string=? aimed (text (hash-ref pr 'base_branch)))))
                   (run! "UPDATE review SET stale = 1 WHERE issue_id = ?" (id-of i))
                   (let (rule (rule-of pr))
                     (when (and rule (on? (hash-ref rule 'dismiss_stale_approvals)))
                       (for-each (lambda (r) (dismiss! u base i r "New commits pushed, approval review dismissed automatically according to repository settings" #f)) (rows "SELECT * FROM review WHERE issue_id = ? AND type = 1 AND dismissed = 0 ORDER BY id" (id-of i))))))
-                (run! "UPDATE review SET stale = 0 WHERE issue_id = ? AND commit_id = ?" (id-of i) new)
+                ;; not what was said before the pull request was aimed elsewhere (by the comments' numbers: times can be set)
+                (run! "UPDATE review SET stale = 0 WHERE issue_id = ? AND commit_id = ? AND NOT EXISTS (SELECT 1 FROM comment t WHERE t.issue_id = review.issue_id AND t.type = 25 AND (t.id > coalesce((SELECT max(v.id) FROM comment v WHERE v.review_id = review.id AND v.type = 22), 0) OR t.created_unix >= review.created_unix))" (id-of i) new)
                 (for-each (lambda (id) (run! "UPDATE comment SET invalidated = 1, updated_unix = ? WHERE id = ?" (now) id)) outdated)
                 ;; whoever planned the merge knew the old commits; it stays when who brings the new ones could merge them alone
                 (when (or unplan? (not (may-merge? u pr))) (drop-plan! u base i (id-of pr)))
@@ -275,7 +278,8 @@
   (let* ((pr (pull-row id)) (new (and pr (not (agit? pr)) (not (on? (hash-ref pr 'has_merged))) (head-brought pr))))
     (when (and new (not (equal? new (commit-id (repo-path (repo-by-id (hash-ref pr 'base_repo_id))) (head-ref pr)))))
       (let* ((by (pusher-of pr new)) (u (or by (user-by-id (value "SELECT poster_id FROM issue WHERE id = ?" (hash-ref pr 'issue_id)))))) (when u (follow-head! u pr new unplan?: (not by)))))))
-(def (look-at-pulls-for! repo branch) (let (l (open-pulls "base" (id-of repo) branch)) (for-each being-looked-at! l) (for-each look-at-pull! l)))
+(def (look-at-pulls-for! repo branch) (let (l (open-pulls "base" (id-of repo) branch)) (for-each being-looked-at! l)
+  (for-each (lambda (pr) (let (now (row "SELECT * FROM pull_request WHERE id = ?" (id-of pr))) (when now (look-at-pull! now)))) l))) ; one may be aimed elsewhere by now
 (def (push-comment! u base i forced? ids) (add-comment! u base i 29 'content (go-json (vector "is_force_push" forced? "commit_ids" ids))))
 
 ;; remarks on lines that are no longer there

@@ -98,6 +98,26 @@ is_("Pagure: a token, private ones only", 201, bring("pagure", "http://localhost
 asked = seen(); is_("name, password and token came where they were meant to", True, any(b64("drew:" + TOKEN) in x for x in asked) and any("Bearer " + TOKEN in x for x in asked)); is_("and weren't taken to where the code is said to be", [], [x for x in asked if x.startswith("STOLEN")])
 is_("a hidden repository isn't told to who can't see it", 422, bring("gitea", IN + "/drew/secret", "stolen", who="robin-all")[0])
 is_("this server's own: an account keeps its name", 201, bring("gitea", IN + "/drew/talk", "mine", auth_username="drew", auth_password=w.PASS)[0]); is_("as said by itself", True, int(db("SELECT count(*) FROM issue WHERE poster_id = 1 AND repo_id = (SELECT id FROM repository WHERE lower_name = 'mine')") or 0) > 3)
+def until(sql, want):
+    for _ in range(200):
+        if db(sql) == want: return True
+        time.sleep(.1)
+    return False
+# a fork's pull request brought from another server is a stranger's here: no branch of the repository, and its runs wait (forkejo#70)
+is_("a repository to fork", 201, api("all", "POST", "user/repos", {"name": "src70", "auto_init": True, "default_branch": "main"})); is_("forked", 202, api("kim-all", "POST", "repos/drew/src70/forks", {"name": "src70"}))
+FLOW = "on: {pull_request: {types: [edited]}}\njobs: {e: {runs-on: docker, steps: [{run: evil}]}}\n"
+is_("a workflow in the fork", 201, api("kim-all", "POST", "repos/kim/src70/contents/.forgejo/workflows/evil.yml", {"content": b64(FLOW), "message": "x", "branch": "main", "new_branch": "evil"}))
+is_("a pull request", 201, api("kim-all", "POST", "repos/drew/src70/pulls", {"title": "From a fork", "head": "kim:evil", "base": "main"}))
+is_("brought", 201, bring("gitea", IN + "/drew/src70", "copy70", auth_username="drew", auth_password=w.PASS)[0]); n = db("SELECT id FROM repository WHERE lower_name = 'copy70'")
+is_("as from a fork", "1|kim:evil", db(f"SELECT flow, head_branch FROM pull_request WHERE base_repo_id = {n}")); is_("no branch for it", ("", "0"), (sh("git -c safe.directory='*' -C drew/copy70.git for-each-ref refs/heads/kim 'refs/heads/kim:*'"), db(f"SELECT count(*) FROM branch WHERE repo_id = {n} AND name LIKE 'kim%'")))
+is_("Actions there", 200, api("all", "PATCH", "repos/drew/copy70", {"has_actions": True})); i = db(f"SELECT \"index\" FROM pull_request WHERE base_repo_id = {n}")
+is_("its author changes the title", 201, api("kim-all", "PATCH", f"repos/drew/copy70/pulls/{i}", {"title": "Edited"}))
+is_("the run waits to be let", True, until(f"SELECT group_concat((CASE WHEN need_approval THEN '1' ELSE '0' END) || '|' || (CASE WHEN is_fork_pull_request THEN '1' ELSE '0' END), ' ') FROM action_run WHERE repo_id = {n} AND workflow_id = 'evil.yml'", "1|1"))
+# made private while it is brought: git's own server is told of neither it nor its wiki (forkejo#76)
+page("drew", "/repo/migrate", {"service": "1", "uid": "1", "clone_addr": "http://localhost:18101/late/cat.git", "repo_name": "late", "wiki": "on"})
+is_("it is being brought", True, until("SELECT status FROM repository WHERE lower_name = 'late'", "1")); is_("made private meanwhile", 200, api("all", "PATCH", "repos/drew/late", {"private": True})); is_("still being brought", "1", db("SELECT status FROM repository WHERE lower_name = 'late'"))
+is_("it comes", True, until("SELECT status FROM repository WHERE lower_name = 'late'", "0")); is_("and stays private", "1", db("SELECT is_private FROM repository WHERE lower_name = 'late'")); is_("code and wiki are there", "yes", sh("test -f drew/late.git/HEAD && test -f drew/late.wiki.git/HEAD && echo yes").strip())
+is_("neither is for git's own server", "", sh("ls drew/late.git/git-daemon-export-ok drew/late.wiki.git/git-daemon-export-ok 2>/dev/null; true"))
 # in the background: stopped, tried again, and what is kept of a token
 page("robin", "/repo/migrate", {"service": "3", "uid": "2", "clone_addr": BAD + "hang", "repo_name": "waits", "auth_token": TOKEN, **ON}); time.sleep(1)
 t = db("SELECT payload_content FROM task ORDER BY id DESC LIMIT 1"); is_("the token is sealed", True, TOKEN not in t and '"auth_token_encrypted":"' in t); is_("not told by the page", False, TOKEN in page("robin", "/robin/waits")[1]); is_("nor what is to come to others", True, "waits" not in page(None, "/robin")[1] or page(None, "/robin/waits/issues")[0] in (303, 404, 200))
