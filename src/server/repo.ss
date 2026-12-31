@@ -1,5 +1,5 @@
 ;;; repo.ss: a repository's code pages, and git over HTTP.
-(import "../text/lists" (only-in "webauthn" url-base64) (only-in "lfs" lfs-place pointed-to lock-on first-of-lfs) (only-in "storage" kept-answer sent-on) :std/error :std/io :std/net/http/server :std/string/misc :std/encoding/zlib :std/crypto/digest "../text/patterns"
+(import "../text/lists" (only-in "webauthn" url-base64) (only-in "lfs" lfs-place pointed-to lock-on first-of-lfs) (only-in "storage" kept-answer sent-on) :std/error :std/io :std/net/http/server :std/string/misc :std/encoding/zlib :std/crypto/digest "../text/patterns" "../text/submodules"
         "../template/value" "settings" "locale" "helpers" "db" "model" (only-in "choices" chosen-editors usual-editors) (only-in "signatures" verification-of-row signed-commit?) "reports" "git" "web" "mirror-rows" "language" (only-in "code-index" index-on? index-ready?) (only-in "diff" sniff-image sniff-played) "colours" "markup" "renderers" "odd" "funding" (only-in "vulnerabilities" security-tab?) "protection" (only-in "editorconfig" parse-editorconfig editorconfig-for tab-width-of) (only-in "api" git-caller git-allowed? call-user call-only mode-by reach))
 (export rows-of-many shown-below file-warnings file-faults media-file lines-of plain-status editorconfig-in no-such-path sections-of fork-state status-object statuses-said put-statuses! pull-statuses! seen-elsewhere watching text? proposals! can-propose? document-names raw-headers named-inline after-push inviter follower with-repo assign-repo! reference-names previewer anywhere no-such-page set-push-maker! repo-page git-request define-repo-page! assign-ref! resolve ref-commit known-commit commit-object author first-line take lines-of raw-file without-git natural<? plain-status init-wiki! wiki-name)
 
@@ -367,14 +367,25 @@
       (put! rq 'HideRepoInfo #t 'Title (tr "repo.file.title" (string-append (field (hash-ref (rq-data rq) 'Repository) 'Name []) "/" (hash-ref (rq-data rq) 'TreePath)) (hash-ref (rq-data rq) 'RefName))))
     (when readme (apply show-readme! rq directory readme))
     (page rq 200 "repo/home")))
+;; what .gitmodules says of a commit: path => address. Too long a one says nothing, as in Forgejo
+(def (submodules-in directory id)
+  (let (e (entry-at directory id [".gitmodules"]))
+    (if (and e (equal? (entry-type e) "blob") (not (equal? (entry-mode e) "120000")) (<= (or (entry-size e) 0) 65536))
+      (remembered [directory 'submodules (entry-id e)] (lambda () (submodule-table (text-of (blob directory e)))))
+      (submodule-table ""))))
+(def (submodule-object modules path commit)
+  (let (url (hash-get modules path))
+    (new-object 'Submodule 'Path path 'URL (or url "") 'Commit (new-object 'ObjectID 'String commit 'IsZero #f)
+      'ResolveUpstreamURL (lambda (page . _) (submodule-page (or url "") (app-url) (let (page (go-text page)) (if (string-prefix? (app-url) page) (substring page (string-length (app-url)) (string-length page)) page)) (setting "server.SSH_DOMAIN" (setting "server.DOMAIN" "localhost")))))))
 ;; what lies in a folder, each with its last commit. => its entries
 (def (files! rq directory tree folder id)
   (let* ((entries (list-tree directory tree)) (order (lambda (a b) (natural<? (entry-name a) (entry-name b)))) (folder? (lambda (e) (member (entry-type e) '("tree" "commit"))))
          (entries (append (list-sort order (filter folder? entries)) (list-sort order (filter (lambda (e) (not (folder? e))) entries))))
          (last (last-commits directory id folder (map entry-name entries))) (seen (make-hash-table-string)) (far (joined-folders directory tree (map entry-name (filter (lambda (e) (equal? (entry-type e) "tree")) entries))))
+         (modules (delay (submodules-in directory id)))
          (the-commit (lambda (cid) (if cid (or (hash-get seen cid) (let (o (known-commit cid (read-commit directory cid))) (hash-put! seen cid o) o)) (void)))))
     (latest! rq directory (if (string=? folder "") id (last-change directory id folder)))
-    (put! rq 'IsViewDirectory #t 'Files (map (lambda (e) (go-map 'Entry (entry-object e folder far) 'Commit (the-commit (hash-get last (entry-name e))) 'Submodule (void))) entries))
+    (put! rq 'IsViewDirectory #t 'Files (map (lambda (e) (go-map 'Entry (entry-object e folder far) 'Commit (the-commit (hash-get last (entry-name e))) 'Submodule (if (equal? (entry-type e) "commit") (submodule-object (force modules) (string-append folder (entry-name e)) (entry-id e)) (void)))) entries))
     entries))
 ;; the list of files alone: Forgejo's pages fetch it when last commits took too long
 (define-repo-page! "lastcommit"

@@ -6,7 +6,7 @@
 ;;; Nothing here asks another server inside a transaction. Callers ask who may.
 (import (only-in "places" in-scratch) :std/string/misc "../text/patterns" :std/encoding/hex :std/encoding/base64 (only-in :std/crypto/random random-bytes)
         "../template/value" "settings" "locale" "helpers" "db" (only-in "quota" enough-room!) "events" "git" "model" "glob" "sealed" (only-in "factors" secret-key) (only-in "web" log-line) (only-in "repo" after-push ref-commit) (only-in "issue-write" id-of now insert! feed!)
-        "pushes" (only-in "language" count-languages!) (only-in "commits" first-of) "repositories" (only-in "repo-changes" wiki-path delete-repo!) (only-in "hook-sender" allowed-address? address-bytes addresses-of) "tasks" "mirror-rows" "remotes" "forges" "brought" (only-in "lfs" lfs-on?) "lfs-away")
+        "pushes" (only-in "repo-changes" mark-shown!) (only-in "language" count-languages!) (only-in "commits" first-of) "repositories" (only-in "repo-changes" wiki-path delete-repo!) (only-in "hook-sender" allowed-address? address-bytes addresses-of) "tasks" "mirror-rows" "remotes" "forges" "brought" (only-in "lfs" lfs-on?) "lfs-away")
 (export #t (import: "remotes"))
 
 ;;; Settings
@@ -91,7 +91,7 @@
           (or (copy-from! r found aside seconds until)
               (let* ((home (choose-home! aside)) (there (and (given "wiki") (wiki-beside (absolute (repositories)) r found))) (wiki? (and there (not (copy-from! there found aside-wiki seconds until)))) (wiki-home (and wiki? (choose-home! aside-wiki)))
                      (format (string-trim (or (git-text aside "rev-parse" "--show-object-format") "sha1"))) (shown (shown? (on? (hash-ref repo 'is_private)) owner)))
-                (settle-config! aside mirror?) (finish-folder! aside shown) (when wiki? (settle-config! aside-wiki mirror?) (finish-folder! aside-wiki shown))
+                (settle-config! aside mirror?) (finish-folder! aside #f) (when wiki? (settle-config! aside-wiki mirror?) (finish-folder! aside-wiki #f))
                 (when (until) (error "canceled"))
                 (let ((done (swap-in! repo aside (and wiki? aside-wiki) home wiki-home format (and mirror? [r interval endpoint]) (not f))))
                   (cond
@@ -130,7 +130,8 @@
                              (move! path old) (move! aside path)
                              (when aside-wiki (unless (in-the-way? wiki) (move! aside-wiki wiki)))
                              #t))))))))
-      (when new (forget-folder! path) (with-catch void (lambda () (remove-folder! old))) (repo-by-id (id-of repo))))))
+      ;; whether git's own server may tell of it is asked now: it may have been made private meanwhile
+      (when new (forget-folder! path) (with-catch void (lambda () (remove-folder! old))) (mark-shown! (id-of repo)) (repo-by-id (id-of repo))))))
 
 ;;; In the background: rows of Forgejo's table task
 

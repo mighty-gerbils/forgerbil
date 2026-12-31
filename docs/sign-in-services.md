@@ -72,7 +72,7 @@ Somebody comes from the service, and no account here belongs to them yet. They a
 |---|---|---|
 | `ENABLE_AUTO_REGISTRATION` | `false` | make the account without asking |
 | `USERNAME` | `nickname` | its name: or `email` (what is before the `@`), `userid`, `preferred_username` |
-| `ACCOUNT_LINKING` | `login` | an account with that name or address is there already: `login` asks for its password, `auto` joins them. **`auto` trusts the service with every account here**; `disabled` refuses |
+| `ACCOUNT_LINKING` | `login` | an account with that name or address is there already: `login` asks for its password, `auto` joins them by the address only, when the service says it has checked it and it is the account's confirmed, first one here (for GitHub the primary, verified one of the list counts, Bitbucket's is always checked, OpenID Connect, Google, Discord and GitLab have to say so; a GitLab of your own that doesn't confirm addresses says so all the same); otherwise it asks. **`auto` trusts the service with every account here**; `disabled` refuses |
 | `UPDATE_AVATAR` | `false` | take their picture each time |
 
 To let in nobody but those who come this way: `ALLOW_ONLY_EXTERNAL_REGISTRATION = true` under `[service]`, and `ENABLE_INTERNAL_SIGNIN = false` to take the password form away.
@@ -89,7 +89,7 @@ forgerbil admin auth add-ldap --name staff --security-protocol ldaps --host ldap
   --user-filter '(&(objectClass=person)(uid=%s))' --email-attribute mail --username-attribute uid
 ```
 
-`%s` is what they typed. For Active Directory the filter is `(&(objectCategory=Person)(sAMAccountName=%s))` and the name's attribute `sAMAccountName`. `--synchronize-users` looks every night who is new or gone. `add-ldap-simple` is for a directory where people may look themselves up, without a reader's password. (Tried with a directory made up for the tests, not with one of these.)
+`%s` is what they typed. For Active Directory the filter is `(&(objectCategory=Person)(sAMAccountName=%s))` and the name's attribute `sAMAccountName`. `--synchronize-users` looks every night who is new or gone; it switches off who is gone and switches on again only those it switched off itself, never one an administrator did (also not those switched off before version 0.3.3). `add-ldap-simple` is for a directory where people may look themselves up, without a reader's password. (Tried with a directory made up for the tests, not with one of these.)
 
 ## Others still
 

@@ -78,11 +78,18 @@
 (def (mark-shown! id (seen []))             ; the file by which git's own server tells public ones
   (let* ((r (and (not (memv id seen)) (repo-by-id id))) (owner (and r (user-by-id (hash-ref r 'owner_id)))))
     (when owner
-      (let ((file (string-append (repo-path r) "/git-daemon-export-ok")) (shown? (shown? (on? (hash-ref r 'is_private)) owner)))
-        (with-catch (lambda (_) (log-line "error: could not be written or removed: " file))
-          (lambda () (cond ((eq? shown? (in-the-way? file))) (shown? (call-with-output-file file void)) (else (delete-file file))))))
+      (let (shown? (shown? (on? (hash-ref r 'is_private)) owner))
+        (for-each
+         (lambda (folder)                   ; the wiki's too, when there is one
+           (when (in-the-way? folder)
+             (let (file (string-append folder "/git-daemon-export-ok"))
+               (with-catch (lambda (_) (log-line "error: could not be written or removed: " file))
+                 (lambda () (cond ((eq? shown? (in-the-way? file))) (shown? (call-with-output-file file void)) (else (delete-file file))))))))
+         [(repo-path r) (wiki-path r)]))
       (for-each (lambda (f) (mark-shown! (id-of f) (cons id seen))) (forks-of id)))))
 
+;; when who owns them becomes hidden or public: the files of all their repositories
+(def (mark-shown-of! id) (after-commit! (lambda () (for-each (lambda (r) (mark-shown! (id-of r))) (rows "SELECT id FROM repository WHERE owner_id = ?" id)))))
 (def (set-trust! repo n) (unless (eqv? n (or (hash-ref repo 'trust_model) 0)) (run! "UPDATE repository SET trust_model = ?, updated_unix = ? WHERE id = ?" n (now) (id-of repo))))
 (def (set-health-check! repo on?*) (run! "UPDATE repository SET is_fsck_enabled = ?, updated_unix = ? WHERE id = ?" (if on?* 1 0) (now) (id-of repo)))
 (def (set-archived! repo archived?)

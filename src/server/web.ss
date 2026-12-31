@@ -61,7 +61,8 @@
 (def sessions (make-hash-table-string))
 (def session-lock (make-mutex 'sessions))
 (def (kept-as token) (hex-encode (sha256 (string->utf8 token))))
-(def (password-mark u) (substring (kept-as (string-append (text (hash-ref u 'passwd)) "|" (text (hash-ref u 'salt)))) 0 16))
+;; also when a new one is asked for: the sessions of before end then
+(def (password-mark u) (substring (kept-as (string-append (text (hash-ref u 'passwd)) "|" (text (hash-ref u 'salt)) (if (on? (hash-ref u 'must_change_password)) "|must" ""))) 0 16))
 (def session-file #f)                       ; where they are kept, or #f
 (def sessions-changed? #f)
 (def (write-sessions!) (when session-file (with-catch (lambda (e) (log-line "error: sessions can't be kept: " (call-with-output-string (cut display-exception e <>)))) (lambda () (set! sessions-changed? #f) (write-settings! session-file (string-concatenate (map (lambda (p) (string-append (car p) " " (number->string (cadr p)) " " (number->string (caddr p)) " " (cdddr p) "\n")) (hash->list sessions))))))))

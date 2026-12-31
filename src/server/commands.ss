@@ -160,7 +160,7 @@
     (["generate" "secret" "SECRET_KEY"] (say (new-secret-key)))
     (["generate" "secret" "INTERNAL_TOKEN"] (say (new-internal-token)))
     (["generate" "secret" (? (cut member <> '("JWT_SECRET" "LFS_JWT_SECRET")))] (say (new-jwt-secret)))
-    ([(? (cut member <> '("dump-repo" "restore-repo" "migrate-storage" "docs")) what) . _] (fail! "forgerbil has no `" what "`: Forgejo's own can be run on the same data while this server is stopped"))
+    ([(? (cut member <> '("dump-repo" "restore-repo" "migrate-storage" "docs")) what) . _] (fail! "forgerbil has no `" what "`: Forgejo's own can be run on the same data while this server is stopped. Its restore-repo can make a private repository public: see to that at once"))
     (["cert" . _] (fail! "forgerbil doesn't speak TLS, the proxy before it does. A certificate for a trial: openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 365 -subj /CN=<host> -addext subjectAltName=DNS:<host> -keyout key.pem -out cert.pem"))
     ([(? (cut member <> '("serv" "hook" "keys")) what) . _] (fail! "`" what "` is what Forgejo's sshd and git call: here that is forgerbil-ssh and the hooks of the image"))
     (else (fail! "no such command: " (string-join words " ") ". `forgerbil help` lists them"))))

@@ -42,11 +42,17 @@
 (def (with-email s email) (make-somebody (somebody-id s) (somebody-nick s) (somebody-name s) (somebody-first s) (somebody-last s) email (somebody-picture s) (somebody-about s) (somebody-place s) (somebody-raw s) (somebody-access s) (somebody-refresh s) (somebody-until s)))
 (def (auto-registers?) (setting-on? "oauth2_client.ENABLE_AUTO_REGISTRATION" #f))
 
+;; To join an account that is here already only the service's primary and checked address counts: the one shown in the profile needn't be either
+(def vouched-key "forgerbil.vouched")
 (def (from-github cfg t)
-  (let (s ((by-header (profile "https://api.github.com/user") 'id "id" 'nick "login" 'name "name" 'email "email" 'picture "avatar_url" 'about "bio" 'place "location") cfg t))
-    (if (or (not (string=? (somebody-email s) "")) (not (find (cut member <> '("user" "user:email")) (github-scopes cfg)))) s
+  (let* ((s ((by-header (profile "https://api.github.com/user") 'id "id" 'nick "login" 'name "name" 'email "email" 'picture "avatar_url" 'about "bio" 'place "location") cfg t))
+         (public (somebody-email s)) (joins? (string=? (string-downcase (setting "oauth2_client.ACCOUNT_LINKING" "login")) "auto")))
+    (hash-remove! (somebody-raw s) vouched-key)
+    (if (or (not (find (cut member <> '("user" "user:email")) (github-scopes cfg))) (and (not (string=? public "")) (not joins?))) s
       (let (e (find (lambda (e) (and (eq? #t (hash-get e "primary")) (eq? #t (hash-get e "verified")) (string? (hash-get e "email")))) (list-of cfg (address-in cfg "EmailURL" "https://api.github.com/user/emails") (somebody-access s) #f)))
-        (unless e (error "The user does not have a verified, primary email address on GitHub")) (with-email s (hash-ref e "email"))))))
+        (cond (e (hash-put! (somebody-raw s) vouched-key (hash-ref e "email")) (with-email s (hash-ref e "email")))
+              ((string=? public "") (error "The user does not have a verified, primary email address on GitHub"))
+              (else s))))))
 (def (github-scopes cfg) (append (own-scopes cfg) (if (auto-registers?) ["user:email"] [])))
 (def (from-bitbucket cfg t)
   (let* ((s ((by-header "https://api.bitbucket.org/2.0/user" 'id "uuid" 'nick "username" 'name "display_name" 'picture "links.avatar.href" 'place "location") cfg t))

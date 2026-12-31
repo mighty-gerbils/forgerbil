@@ -18,7 +18,13 @@
 (def (lexer-of-file name language text)
   (or (and language (not (string=? language "")) (lexer-named language)) (mapped name)
       (let* ((l (code-language name text)) (l (cond ((string=? l "F#") "FSharp") ((string=? l "Gradle Kotlin DSL") "Kotlin") (else l)))) (or (and (not (string=? l "")) (lexer-named l)) (lexer-for-file name)))))
-(def (lexer-of-line name language) (or (and language (not (string=? language "")) (or (lexer-named language) (let (q (string-index language #\?)) (and q (> q 0) (lexer-named (substring language 0 q)))))) (mapped name) (lexer-for-file name)))
+;; asked line by line for a whole file (blame, diffs): the last one is kept
+(def (lexer-of-line name language)
+  (let (k last-asked)
+    (if (and k (eq? (vector-ref k 0) name) (equal? (vector-ref k 1) language)) (vector-ref k 2)
+      (let (e (find-lexer-of-line name language)) (set! last-asked (vector name language e (and e (shown-name e)))) e))))
+(def last-asked #f)
+(def (find-lexer-of-line name language) (or (and language (not (string=? language "")) (or (lexer-named language) (let (q (string-index language #\?)) (and q (> q 0) (lexer-named (substring language 0 q)))))) (mapped name) (lexer-for-file name)))
 
 ;;; Pieces: (class . text) …; what odd.ss finds in them is collected
 
@@ -43,7 +49,7 @@
   (force folders)
   (cond
    ((or (string=? code "") (string=? code "\n")) (values [(cons "" "\n")] "")) ((too-large? (string-length code)) (values [(cons "" code)] ""))
-   (else (let (e (lexer-of-line name language)) (values (without-last-newline (code->tokens e code)) (shown-name e))))))
+   (else (let (e (lexer-of-line name language)) (values (without-last-newline (code->tokens e code)) (let (k last-asked) (if (and k (eq? (vector-ref k 2) e) (vector-ref k 3)) (vector-ref k 3) (shown-name e))))))))
 (def (without-last-newline tokens)
   (let (l (reverse (filter (lambda (t) (not (string=? (cdr t) ""))) tokens)))
     (if (and (pair? l) (string=? (caar l) "") (string-suffix? "\n" (cdar l))) (reverse (cons (cons "" (substring (cdar l) 0 (- (string-length (cdar l)) 1))) (cdr l))) (reverse l))))

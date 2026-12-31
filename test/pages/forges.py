@@ -107,7 +107,7 @@ def dev(path, q, h):
     if path == "projects/5/milestones": l = [{"id": 11, "name": "Dev stone", "description": "Due", "dueDate": "2030-02-03T00:00:00Z", "closed": False}]
     elif path == "issues" and q.get("query") == '"Project" is "cat"': l = [{"id": 501, "number": 1, "state": "Open", "title": "Dev one", "description": "Of a type", "submitterId": 1, "submitDate": T(1)}, {"id": 502, "number": 2, "state": "Released", "title": "Dev two", "description": None, "submitterId": 9, "submitDate": T(2)}]
     elif path == "pull-requests" and q.get("query") == '"Target Project" is "cat"':
-        l = [{"id": 600 + n, "number": n, "title": f"Dev request {n}", "submitterId": 2, "submitDate": T(n + 3), "description": "Please", "targetBranch": "main", "sourceBranch": b, "baseCommitHash": B, "closeInfo": c} for n, b, c in ((1, "feature", None), (2, "done", {"date": T(12), "status": "MERGED"}), (3, "idea", {"date": T(13), "status": "DISCARDED"}))]
+        l = [{"id": 600 + n, "number": n, "title": f"Dev request {n}", "submitterId": 2, "submitDate": T(n + 3), "description": "Please", "targetBranch": "main", "sourceBranch": b, "sourceProjectId": 5, "targetProjectId": 5, "baseCommitHash": B, "closeInfo": c} for n, b, c in ((1, "feature", None), (2, "done", {"date": T(12), "status": "MERGED"}), (3, "idea", {"date": T(13), "status": "DISCARDED"}))]
     if l is not None: return 200, {}, cut(l, q.get("offset", 0), q.get("count", 25))
     if m := re.fullmatch(r"issues/(50[12])/fields", path): return 200, {}, [{"name": "Priority", "value": "High"}, {"name": "Type", "value": "Bug" if m[1] == "501" else "Improvement"}]
     if m := re.fullmatch(r"issues/(50[12])/milestones", path): return 200, {}, [{"id": 11, "name": "Dev stone"}] if m[1] == "501" else []
@@ -246,7 +246,8 @@ class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def do_GET(self):
         port = self.server.server_address[1]; u = urllib.parse.urlsplit(self.path); path = urllib.parse.unquote(u.path); q = dict(urllib.parse.parse_qsl(u.query))
-        git_file = re.fullmatch(r"/(?:(?:octo|bad|group/sub|pets|scm/cats|scm/bad)/)?(?:cat|wild)((?:\.wiki)?\.git)/([\w./-]+)", path) or (port in (DEV, BAD) and re.fullmatch(r"/(?:cat|wild)()/((?:info|objects|refs|HEAD)[\w./-]*)", path))
+        git_file = re.fullmatch(r"/(?:(?:octo|late|bad|group/sub|pets|scm/cats|scm/bad)/)?(?:cat|wild)((?:\.wiki)?\.git)/([\w./-]+)", path) or (port in (DEV, BAD) and re.fullmatch(r"/(?:cat|wild)()/((?:info|objects|refs|HEAD)[\w./-]*)", path))
+        if path.startswith("/late/") and path.endswith("/info/refs"): time.sleep(6)   # time to change the repository while it is brought
         if path.startswith("/stolen/"): SEEN.append(f"STOLEN {self.path} {self.headers.get('Authorization', '')}")   # where the liars say the code is
         if git_file: status, headers, a = 0, {}, b""
         elif (at := {HUB: "/api/v3/", LAB: "/api/v4/", BAD: "/api/v1/", DEV: "/api/", BASE: "/", PAG: "/api/0/", BUCKET: "/rest/api/1.0/"}[port]) and path.startswith(at): status, headers, a = {HUB: hub, LAB: lab, BAD: bad, DEV: dev, BASE: base, PAG: pag, BUCKET: bucket}[port](path[len(at):], q, self)

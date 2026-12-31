@@ -151,13 +151,22 @@
                   ((<= #x300 (char->integer c) #x36f) []) ((hash-get (force letters) c) => list) (else [c])))
           (string->list s)))))
 
+;; each service says it its own way; one that says nothing doesn't vouch
+(def (vouched? cfg p)
+  (let* ((raw (somebody-raw p)) (kind (hash-ref cfg "Provider" "")) (yes? (lambda (k) (and (member (hash-ref raw k #f) '(#t "true")) #t))))
+    (cond ((equal? kind "openidConnect") (yes? "email_verified"))
+          ((equal? kind "gplus") (yes? "verified_email"))
+          ((equal? kind "discord") (yes? "verified"))
+          ((equal? kind "gitlab") (let (at (hash-ref raw "confirmed_at" #f)) (and (string? at) (not (string=? at "")))))
+          ((equal? kind "github") (equal? (hash-ref raw "forgerbil.vouched" #f) (somebody-email p)))
+          (else (equal? kind "bitbucket")))))
 (def (new-account rq s cfg p)
   (let* ((name (their-name p)) (email (somebody-email p)) (fault (sign-up-fault name email any-domain?: #t prefix?: #f)) (linking (string-downcase (oauth-setting "ACCOUNT_LINKING" "login")))
-         (sure? (not (member (hash-ref (somebody-raw p) "email_verified" #t) '(#f "false")))) ; an address the service itself doesn't vouch for shows nobody's account
-         (there (and fault (string=? linking "auto") (or sure? (not (string=? (string-downcase (oauth-setting "USERNAME" "nickname")) "email"))) (or (row "SELECT * FROM user WHERE lower_name = ? AND type = 0" (string-downcase name)) (and sure? (row "SELECT * FROM user WHERE lower(email) = ? AND type = 0" (string-downcase email)))))))
+         ;; a name shows nothing: only an address that the service vouches for and that is confirmed here
+         (there (and fault (string=? linking "auto") (vouched? cfg p) (row "SELECT user.* FROM user JOIN email_address e ON e.uid = user.id WHERE e.lower_email = ? AND e.is_primary = 1 AND e.is_activated = 1 AND user.type = 0" (string-downcase email)))))
     (cond
      ((and fault (whose s p)) => (cut come-in rq s cfg <> p)) ; another browser of theirs was faster
-     (there (link-and-enter rq there s cfg p #t)) ; app.ini says that a name is enough
+     (there (link-and-enter rq there s cfg p #t))
      (fault (ask-which rq s p))
      (else
       (let* ((first? (not (value "SELECT id FROM user WHERE type = 0 LIMIT 1"))) (confirm? (or (setting-on? "oauth2_client.REGISTER_EMAIL_CONFIRM" (setting-on? "service.REGISTER_EMAIL_CONFIRM" #f)) (manual-confirm?)))

@@ -277,12 +277,12 @@
     (cond
      ((string=? old branch) #t) ((on? (hash-ref pr 'has_merged)) 'merged) ((closed? i) 'closed) ((not new) 'gone) ((equal? new (commit-id directory (head-ref pr))) 'equal) (there there)
      (else
-      (in-transaction (lambda () (run! "UPDATE pull_request SET base_branch = ? WHERE id = ? AND has_merged = 0" branch (id-of pr)) (count-reviews-anew! repo i branch) (add-comment! u repo i 25 'old_ref old 'new_ref branch)))
+      (in-transaction (lambda () (run! "UPDATE pull_request SET base_branch = ? WHERE id = ? AND has_merged = 0" branch (id-of pr)) (run! "UPDATE review SET stale = 1 WHERE issue_id = ? AND type IN (1, 3)" (id-of i)) (drop-plan! u repo i (id-of pr)) (count-reviews-anew! repo i branch) (add-comment! u repo i 25 'old_ref old 'new_ref branch)))
       (look-at-pull! (pull-row (id-of pr))) (when told? (tell! u repo 'issue i "edited" from: (cons "ref" old))) #t))))
 ;; whose word counts depends on the branch: what somebody said while the pull request was for another is weighed by this one's rule
 (def (count-reviews-anew! repo i branch)
   (let (l (rows "SELECT id, reviewer_id, type FROM review WHERE issue_id = ? AND type IN (1, 3, 4) AND reviewer_id > 0 AND original_author_id = 0 AND dismissed = 0 ORDER BY id DESC" (id-of i)))
-    (run! "UPDATE review SET official = 0 WHERE issue_id = ? AND type IN (1, 3, 4) AND reviewer_id > 0" (id-of i))
+    (run! "UPDATE review SET official = 0 WHERE issue_id = ? AND type IN (1, 3, 4) AND reviewer_id <> 0" (id-of i))
     (let loop ((l l) (seen []))             ; the newest of each
       (when (pair? l)
         (let (who (hash-ref (car l) 'reviewer_id))

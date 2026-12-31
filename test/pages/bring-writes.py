@@ -38,20 +38,20 @@ def named(folder, text):
     if text.startswith("{"):
         v = json.loads(text)
         if "is_locked" in v: v["poster"] = v.get("poster_id")
-        # meant: a picture that came stays (Forgejo writes over it); closed milestones are counted; a fork's branch is known by its owner's name, not fetched from there,
+        # meant: a picture that came stays (Forgejo writes over it); closed milestones are counted; a fork's pull request has no branch here (Forgejo makes <owner>/<name>, we say <owner>:<name> and flow 1),
         # and how far it is ahead is known; a remark is its writer's, not the reviewer's
         # an open issue from Pagure has no time at which it was closed (in Forgejo the year 1)
         if v.get("is_closed") in (0, False) and "closed_unix" in v: v["closed_unix"] = 0
         if "num_closed_milestones" in v: v.update(num_closed_milestones=0, avatar="")
         if "completeness" in v: v["updated_unix"] = 0
-        if "commits_ahead" in v: v.update(commits_ahead=0, commits_behind=0, status=0 if v.get("head_repo_id") else v["status"]); v["head_branch"] = re.sub("^(unknown repository|(hacker|mouse|_HACKER)/.*|feature)$", "a fork's", v["head_branch"]); v["merged_unix"] = v["merged_unix"] if v.get("has_merged") else 0
+        if "commits_ahead" in v: v.update(commits_ahead=0, commits_behind=0, status=0 if v.get("head_repo_id") else v["status"]); v["head_branch"] = re.sub("^(unknown repository|(hacker|mouse|_HACKER|robin)[/:].*|feature)$", "a fork's", v["head_branch"]); v["flow"] = 0 if v["head_branch"] == "a fork's" else v.get("flow"); v["merged_unix"] = v["merged_unix"] if v.get("has_merged") else 0
         if v.get("type") == 21: v.update(original_author="", original_author_id=0)
         text = json.dumps(v, sort_keys=True)
     # the same in the API's answers; a review's Ghost is said not to be active, any other's is
-    return re.sub(r'"(unknown repository|(hacker|mouse|_HACKER)/feature|feature|refs/pull/\d+/head)"', '"a fork\'s"', re.sub(r'(\.(?:mergeable|user\.active|original_author|original_author_id|avatar_url|milestone\.updated_at)): .*|^(\.updated_at): .*(?=\n\.closed_at: null)', r"\1\2", re.sub(r'\n[0-9a-f]{40} commit\trefs/heads/(hacker|mouse|_HACKER)/feature', '', text))) if text.startswith((".", "[", "drew/")) else text
+    return re.sub(r'"(unknown repository|(hacker|mouse|_HACKER)[/:]feature|robin[/:][^"]*|feature|refs/pull/\d+/head)"', '"a fork\'s"', re.sub(r'(\.(?:mergeable|user\.active|original_author|original_author_id|avatar_url|milestone\.updated_at)): .*|^(\.updated_at): .*(?=\n\.closed_at: null)', r"\1\2", re.sub(r'\n[0-9a-f]{40} commit\trefs/heads/(hacker|mouse|_HACKER|robin)/[^\n]+', '', text))) if text.startswith((".", "[", "drew/")) else text
 def seen(path, lines, ours):                   # and of the pages
     s = "\n".join(lines); s = re.sub(r'<svg aria-hidden="true" class="svg octicon-repo" height="24".*?</svg>|<img alt="drew/\w+" class="ui avatar[^>]*>', "PICTURE", s, flags=re.S)
-    s = re.sub(r'<div class="item" data-id="refs/heads/(?:hacker|mouse|_HACKER)/.*?</div>\n?', "", s, flags=re.S); s = re.sub(r"data-issue-id=\"\d+\"|data-tooltip-content=\"git: [^\"]*\"", "", s); s = re.sub(r"(?m)^\d+$(?=\n(?:KiB|Branches|branches))", "n", s); return re.sub(r"unknown(?: |%20)repository|(?:hacker|mouse|_HACKER)/feature", "a fork's", s).split("\n")
+    s = re.sub(r'<div class="item" data-id="refs/heads/(?:hacker|mouse|_HACKER)/.*?</div>\n?', "", s, flags=re.S); s = re.sub(r"data-issue-id=\"\d+\"|data-tooltip-content=\"git: [^\"]*\"", "", s); s = re.sub(r"(?m)^\d+$(?=\n(?:KiB|Branches|branches))", "n", s); return re.sub(r"unknown(?: |%20)repository|(?:hacker|mouse|_HACKER)[/:]feature", "a fork's", s).split("\n")
 w.PAGE = seen
 # the answer has the topics, wiki and releases there are now (Forgejo: from before)
 now = lambda s: re.sub(r"\n\.topics.*|\n\.has_(wiki|releases): .*", "", s)

@@ -68,4 +68,4 @@ The box at the end says what is still missing: approvals, checks, conflicts, sig
 
 The settings of the repository say which are offered. **Auto merge when all checks succeed** waits for you. A pull request made of commits that went in otherwise is marked as merged by hand, if the settings allow it.
 
-**Update branch** brings what is new in the target into the pull request. When the branch it targets was merged itself, it is led to the next one.
+**Update branch** brings what is new in the target into the pull request. When the branch it targets was merged itself, it is led to the next one. Leading a pull request to another branch makes its approvals stale: it has to be approved again.

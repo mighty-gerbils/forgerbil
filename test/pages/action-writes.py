@@ -116,6 +116,8 @@ def named(folder, text):
     if text.startswith("{"):
         try: v = json.loads(text)
         except ValueError: return clean(label(folder, text))    # {…} of something else
+        # meant: revoking trust takes the approval away from the runs that had it (Forgejo leaves it, and they can be run again)
+        if folder == "ref-copy" and "need_approval" in v and v.get("id") in (26, 28): v["approved_by"] = 0
         for k in ("token", "token_hash", "token_salt", "token_last_eight", "uuid", "handle", "data", "runner_request_key", "event_payload", "log_filename", "storage_path", "log_indexes", "previous_duration", "blob_data", "workflow_payload"):
             if v.get(k): v[k] = "X"
         for k in ("started", "stopped", "updated", "created", "last_online", "last_active", "last_access", "prev", "next", "expired_unix"):

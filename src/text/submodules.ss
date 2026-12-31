@@ -1,0 +1,62 @@
+;;; submodules.ss: what .gitmodules says, and where the page of a submodule's repository is (modules/git/submodule.go)
+(import :std/string/misc "patterns" "lists")
+(export submodule-table submodule-page)
+
+;; => a table: path => address, of those that name both
+(def (submodule-table s)
+  (let (t (make-hash-table-string))
+    (def (done! path url) (when (and path url (not (string=? path "")) (not (string=? url ""))) (hash-put! t path url)))
+    (let loop ((l (string-split s #\newline)) (in? #f) (path #f) (url #f))
+      (if (null? l) (done! path url)
+        (let (line (string-trim (car l)))
+          (cond
+           ((string-prefix? "[" line) (done! path url) (loop (cdr l) (and (rx-find "^(?i:\\[submodule[ \\t]+\")" line) #t) #f #f))
+           ((and in? (rx-find "^(?i:path)\\s*=\\s*(.*)$" line)) => (lambda (m) (loop (cdr l) in? (bare (cadr m)) url)))
+           ((and in? (rx-find "^(?i:url)\\s*=\\s*(.*)$" line)) => (lambda (m) (loop (cdr l) in? path (bare (cadr m)))))
+           (else (loop (cdr l) in? path url))))))
+    t))
+;; a value in quotes as it is; otherwise up to a remark, which begins with # or ; after a blank
+(def (bare s)
+  (let* ((s (string-trim s)) (n (string-length s)))
+    (cond ((and (> n 0) (char=? (string-ref s 0) #\")) (let (end (string-index s #\" 1)) (if end (substring s 1 end) s)))
+          ((rx-find "^(.*?)\\s[#;]" s) => (lambda (m) (string-trim (cadr m))))
+          (else s))))
+
+;; "/a/./b/../c" => "/a/c"; nothing leads above the root
+(def (cleaned path)
+  (let loop ((l (string-split path #\/)) (out []))
+    (cond ((null? l) (string-append "/" (string-join (reverse out) "/")))
+          ((member (car l) '("" ".")) (loop (cdr l) out))
+          ((string=? (car l) "..") (loop (cdr l) (if (pair? out) (cdr out) out)))
+          (else (loop (cdr l) (cons (car l) out))))))
+(def (host-only host) (let (m (rx-find "^(\\[[^\\]]*\\]|[^:]*)(?::[0-9]*)?$" host)) (if m (cadr m) host)))
+(def (host? s) (and (rx-find "^(\\[[0-9a-fA-F:.]+\\]|[A-Za-z0-9._-]+)(:[0-9]*)?$" s) #t))
+(def (address-parts s)                      ; => (scheme host path), without who signs in, or #f: also for a host that isn't one, or a password would show
+  (let (m (rx-find "^([A-Za-z][A-Za-z0-9+.-]*)://([^/?#]*)([^?#]*)(.*)$" s))
+    (and m (let* ((whole (caddr m)) (at (string-rindex whole #\@)) (host (if at (substring whole (+ at 1) (string-length whole)) whole)))
+             (and (or (string=? host "") (host? host))
+                  ;; an "@" further on may mean that a "/", "?" or "#" of a password ended the host too early
+                  (not (string-index (cadddr m) #\@)) (not (string-index (cadr (cdddr m)) #\@))
+                  [(string-downcase (cadr m)) host (cadddr m)])))))
+;; url: as .gitmodules has it; root: this server's own address; name: owner/repository it is in. "" when it leads nowhere a browser goes.
+;; A name or password in it isn't shown (it is in Forgejo)
+(def (submodule-page url root name ssh-domain)
+  (let* ((url (if (string-suffix? ".git" url) (substring url 0 (- (string-length url) 4)) url)) (root (if (string-suffix? "/" root) (substring root 0 (- (string-length root) 1)) root))
+         (here (address-parts root)) (ours? (lambda (host) (or (and here (string=? host (host-only (cadr here)))) (string=? host ssh-domain)))))
+    (cond
+     ((string=? url "") "")
+     ((or (string-prefix? "./" url) (string-prefix? "../" url)) (string-append root (cleaned (string-append "/" name "/" url))))
+     ((and (not (string-contains url "://")) (rx-find "^(?:[a-zA-Z0-9_]+@)?([a-zA-Z0-9._-]+):(.*)$" url))
+      => (lambda (m) (let ((host (cadr m)) (path (if (string-prefix? "/" (caddr m)) (caddr m) (string-append "/" (caddr m)))))
+                       (cond ((string-index path #\@) "")              ; user:password@host:path: the password would show
+                             ((ours? host) (string-append root (cleaned path)))
+                             (else (string-append "http://" host path))))))
+     ((address-parts url)
+      => (lambda (p)
+           (with ([scheme host path] p)
+             (cond ((string=? host "") "")
+                   ((member scheme '("http" "https")) (string-append scheme "://" host path))
+                   ((not (member scheme '("git" "ssh" "git+ssh"))) "")
+                   ((ours? (host-only host)) (string-append root (cleaned path)))
+                   (else (string-append "http://" (host-only host) path))))))
+     (else ""))))
