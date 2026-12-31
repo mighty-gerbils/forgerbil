@@ -46,6 +46,29 @@ server {
 - **git over SSH** doesn't go through an HTTP proxy: it has [a port of its own](ssh.md).
 - Limit how often one address may try `/user/login`, and the API. Forgerbil counts wrong passwords and codes for an account, not visits.
 
+## Scrapers
+
+A forge has a page for every file at every commit, and a list of issues for every choice of labels: millions of pages, and scrapers ask for all of them, from thousands of addresses at once, so a limit for each address doesn't help. When pages become slow, look at the proxy's log first. This nginx rule answers 403 to visitors who aren't signed in, for just these two kinds; everything else stays open. In the part `http` (a file in `conf.d`):
+
+```nginx
+map $args $forge_labels { default 0; "~*(^|&)labels=[^&]*(,|%2C)" 1; "~*(^|&)labels=[^&]+&(.*&)?labels=[^&]" 1; }
+map $http_cookie $forge_visitor { default 1; "~(^|;\s*)(session|persistent|i_like_gitea|gitea_incredible)=[^;]" 0; }
+map $http_authorization $forge_nobody { default 0; "" 1; }
+map "$forge_labels$forge_visitor$forge_nobody$uri" $forge_refused {
+    default 0;
+    "~^111/[^/]+/[^/]+/(issues|pulls)/?$" 1;
+    "~^[01]11/[^/]+/[^/]+/(blame|commits|src)/commit/" 1;
+}
+```
+
+And in `location /` of the server:
+
+```nginx
+if ($forge_refused) { return 403; }
+```
+
+The cookies are named in `app.ini` (`[session] COOKIE_NAME`, `[security] COOKIE_REMEMBER_NAME`): put yours in the second line when they have other names. Who invents such a cookie gets past, and so does a crawler that keeps cookies and starts a sign-in with another service; so far scrapers don't.\n\nIt also refuses a person who isn\'t signed in and follows a link to a file at one commit, the kind people paste into issues and chats. Forgerbil\'s own proxy, Squeakeasy, can ask such a visitor\'s browser for a short calculation instead (`browser_check`) and then let it in.
+
 ## A name of its own
 
 The server has to be at the top of an address, `https://code.example.org/`. Below a path of another site, `https://example.org/code/`, it doesn't work: give it a name of its own.

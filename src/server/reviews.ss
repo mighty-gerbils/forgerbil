@@ -26,7 +26,8 @@
 
 ;; => the comment that shows it, or #f: nothing is said
 (def (submit! u repo i type content commit stale? files: (files []))
-  (let* ((stale? (or stale? (and (memv type '(1 3)) (moved-since? i commit)))) (pending (pending-review u i)) (lines (if pending (rows "SELECT id, content FROM comment WHERE type = 21 AND review_id = ? ORDER BY id" (id-of pending)) [])) (counts? (memv type '(1 3))))
+  (let* ((pending (pending-review u i))
+         (stale? (or stale? (and (memv type '(1 3)) (or (moved-since? i commit) (and pending (aimed-since? i (hash-ref pending 'created_unix))))))) (lines (if pending (rows "SELECT id, content FROM comment WHERE type = 21 AND review_id = ? ORDER BY id" (id-of pending)) [])) (counts? (memv type '(1 3))))
     (if (and (not (eqv? type 1)) (null? lines) (blank-text? content)) #f
       (let (official (and counts? (official? u repo i)))
         (when counts? (unofficial! i (id-of u)))
@@ -53,6 +54,8 @@
   (or (remembered [directory 'differs head commit base] (lambda () (and (not (brings-other? directory base commit head)) 'no))) 'yes))
 ;; the same once more, in the transaction that keeps the review: commits may have come since its caller asked, and those nobody approved
 (def (moved-since? i commit) (let* ((pr (row "SELECT * FROM pull_request WHERE issue_id = ?" (id-of i))) (base (and pr (repo-by-id (hash-ref pr 'base_repo_id))))) (and base (stale-for? (repo-path base) pr commit))))
+;; a review begun before the pull request was led to another branch is of what that brought then
+(def (aimed-since? i since) (and (value "SELECT id FROM comment WHERE issue_id = ? AND type = 25 AND created_unix >= ? LIMIT 1" (id-of i) since) #t))
 ;; words for a review that is still being written, which nobody else sees. => its id
 (def (keep-pending! u i content commit)
   (let (pending (pending-review u i))

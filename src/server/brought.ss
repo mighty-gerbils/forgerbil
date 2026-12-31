@@ -183,20 +183,17 @@
 ;; what git has to know: where the branch ends, by the name the pull request has here. => a table: head (its commit or #f) base (where it left the other branch, or "") branch
 (def (settle-git! b p)
   (let* ((directory (bringing-directory b)) (n (hash-ref p 'number)) (there (lambda (id) (and (not (string=? id "")) (commit-id directory id)))) (head (there (hash-ref p 'head-id))) (base (there (hash-ref p 'base-id)))
-         (branch (if (and (hash-ref p 'fork?) (not (hash-ref p 'closed?))) (or (and head (not (string=? (hash-ref p 'head) "")) (branch-for! b p head)) "unknown repository") (let (s (hash-ref p 'head)) (if (string=? s "") "unknown repository" s)))))
+         ;; a fork's gets no branch here (it would pass for the repository's own, with its secrets): <owner>:<name>, and put-pull! says flow 1
+         (branch (let ((s (hash-ref p 'head)) (owner (hash-ref p 'head-owner)))
+                   (cond ((string=? s "") "unknown repository") ((not (hash-ref p 'fork?)) s) ((and (good-name? s) (good-name? owner)) (string-append owner ":" s)) (else "unknown repository")))))
     (when head (git-text directory "update-ref" "--no-deref" (string-append "refs/pull/" (number->string n) "/head") head))
     (let* ((home (and head (not (string=? (hash-ref p 'base) "")) (branch-commit* directory (hash-ref p 'base)))) (left (and head (or base home) (merge-base directory (or base home) head))))
       (hash (head head) (branch branch) (base (cond ((and left (not (string=? left head))) left) (base base) (left left) (else (hash-ref p 'base-id))))))))
 (def (branch-commit* directory name) (commit-id directory (string-append "refs/heads/" name)))
-;; the other server has the commits of forks' branches among its own (refs/pull/…), so no fork is asked for them. The branch is called <owner>/<name>. => or #f
-(def (branch-for! b p head)
-  (let* ((directory (bringing-directory b)) (heads (bringing-heads b)) (name (string-append (hash-ref p 'head-owner) "/" (hash-ref p 'head))) (key (cons name head)) (aside (string-append "head-pr-" (number->string (hash-ref p 'number)) "/" (hash-ref p 'head)))
-         (new! (lambda (s) (and (good-name? s) (or (equal? head (branch-commit* directory s)) (and (git-text directory "update-ref" "--create-reflog" (string-append "refs/heads/" s) head "0000000000000000000000000000000000000000") #t)) s))))
-    (or (hash-ref heads key #f) (let (s (or (new! name) (new! aside))) (when s (hash-put! heads key s)) s))))
 (def (put-pull! b p git)
   (let* ((repo (id-of (bringing-repo b))) (id (put-issue! b p #t)) (merged? (and (hash-ref p 'merged?) (hash-ref p 'merged-at) #t))
          (row* (insert! "pull_request" 'type 0 'status 0 'conflicted_files "null" 'commits_ahead 0 'commits_behind 0 'changed_protected_files "null" 'issue_id id 'index (hash-ref p 'number) 'head_repo_id repo 'base_repo_id repo 'head_branch (cut-at (hash-ref git 'branch) 255) 'base_branch (hash-ref p 'base)
-                  'merge_base (hash-ref git 'base) 'allow_maintainer_edit 0 'has_merged (if (hash-ref p 'merged?) 1 0) 'merged_commit_id (if merged? (hash-ref p 'merged-as) "") 'merger_id (if merged? (id-of (bringing-doer b)) 0) 'merged_unix (if merged? (hash-ref p 'merged-at) 0) 'flow (hash-ref p 'flow))))
+                  'merge_base (hash-ref git 'base) 'allow_maintainer_edit 0 'has_merged (if (hash-ref p 'merged?) 1 0) 'merged_commit_id (if merged? (hash-ref p 'merged-as) "") 'merger_id (if merged? (id-of (bringing-doer b)) 0) 'merged_unix (if merged? (hash-ref p 'merged-at) 0) 'flow (if (hash-ref p 'fork?) 1 (hash-ref p 'flow)))))
     (unless (or (hash-ref p 'closed?) (hash-ref p 'merged?)) (set! (bringing-opened b) (cons row* (bringing-opened b))))))
 
 ;;; Reviews

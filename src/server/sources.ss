@@ -246,14 +246,17 @@
                   (else
                    (when update?
                      (when (set? (hash-ref cfg "AttributeSSHPublicKey")) (sync-keys! s u (person-keys p)))
-                     (unless (and (string=? (text (hash-ref u 'full_name)) full-name) (on? (hash-ref u 'is_active))) (in-transaction (lambda () (set-account! u "full_name" full-name "is_active" 1))))
+                     ;; only what the source itself closed is opened again
+                     (let (reopen? (and (not (on? (hash-ref u 'is_active))) (equal? (closed-by u) "directory")))
+                       (unless (and (string=? (text (hash-ref u 'full_name)) full-name) (not reopen?))
+                         (in-transaction (lambda () (apply set-account! u "full_name" full-name (if reopen? ["is_active" 1] []))))))
                      (as-they-say! s (user-by-id (id-of u)) p)
                      (unless (somebody-elses? email (hash-ref u 'name)) (carefully s (lambda () (in-transaction (lambda () (set-main-email! (user-by-id (id-of u)) email))))))
                      (when (and (person-picture p) (not (string=? (text (hash-ref u 'avatar)) (hex-encode (sha256 (u8vector-append (string->utf8 (string-append (number->string (id-of u)) "-")) (person-picture p))))))) (take-picture! u (person-picture p))))
                    (into-teams! s cfg u p)))))))
          people)
         (when update?
-          (for-each (lambda (u) (unless (or (hash-get seen (id-of u)) (not (on? (hash-ref u 'is_active)))) (carefully s (lambda () (in-transaction (lambda () (set-account! u "is_active" 0))) (log-line "the source " (hash-ref s 'name) " doesn't know " (hash-ref u 'name) " any more: closed"))))) ours))))))
+          (for-each (lambda (u) (unless (or (hash-get seen (id-of u)) (not (on? (hash-ref u 'is_active)))) (carefully s (lambda () (in-transaction (lambda () (set-account! u "is_active" 0) (closed! u "directory"))) (log-line "the source " (hash-ref s 'name) " doesn't know " (hash-ref u 'name) " any more: closed"))))) ours))))))
 (define-task! "sync_external_users" #t "@midnight"
   (lambda ()
     (for-each (lambda (s) (when (and (on? (hash-ref s 'is_active)) (on? (hash-ref s 'is_sync_enabled))) (with-catch (cut failed s <>) (lambda () (sync-source! s (setting-on? "cron.sync_external_users.UPDATE_EXISTING" #t)))))) (sources-of-type 2))))

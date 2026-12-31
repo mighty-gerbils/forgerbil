@@ -2,7 +2,7 @@
 """found-refusals.py [modules | image]: what a comparison with a real forge's data showed, so that it can't come back: git's settings from [git.config], who last
 changed a file, pictures as they are and what can't run in them, HEAD as a name, branches without a common start, feeds, tasks, sizes, languages. Alone: it starts
 the port (3018) itself, by an address without "inet4:"; with "image" also git over SSH. A minute."""
-import os, random, sys
+import os, random, sys, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); from tries import *
 port = B.rsplit(":", 1)[1]; os.environ["FORGERBIL_LISTEN"] = "0.0.0.0:3000" if mode == "image" else "127.0.0.1:" + port
 R = "drew/found"; W = os.path.join(work.name, "found"); T0 = 1760000000; me = "drew:" + w.PASS; NONE = "0001-01-01T00:00:00Z"
@@ -147,5 +147,19 @@ def remark(n):
     return k, api(me, "POST", f"{P}/pulls/{k}/reviews", {"event": "COMMENT", "body": "", "comments": [{"path": f"old-remark-{n}", "old_position": 2, "body": "why was this taken away"}]})
 k, s = remark(1); seen = lambda: (lambda r: (r[0], "why was this taken away" in r[1]))(page("drew", f"/drew/sample/pulls/{k}/files")); is_("a remark on a line taken away", (200, 200, True), (s, *seen()))
 db("UPDATE comment SET patch = '' WHERE id = (SELECT max(id) FROM comment WHERE type = 21)", True); is_("without its lines the page still comes", (200, False), seen()); is_("and the conversation", 200, page("drew", f"/drew/sample/pulls/{k}")[0])
+# a folder that holds submodules, with an address, a relative one and none
+X = "dcd677cd3e40860bdd27dfbdbf5e3ce46ab03813"; g("switch", "-q", "-c", "modules", "main")
+put(".gitmodules", '[submodule "a"]\n\tpath = src/one\n\turl = https://u:secret@example.org/a/one.git\n[submodule "b"]\n\tpath = src/two\n\turl = ../other.git\n[submodule "c"]\n\tpath = src/bad\n\turl = javascript:alert(1)\n')
+# and long files: nothing may copy the rest of one for each of its lines (git.cons.io stood still for that on 2026-12-30)
+long = "".join(f"line {i} of a file that no colours are known for, as long as many are\n" for i in range(14000)); put("src/long.unknown", long); put("src/long.txi", "@c " + long.replace("line", "@code{line}")); put("src/long.h", "".join(f"#define NAME_{i} (OTHER_{i} + {i}) /* a remark */\n" for i in range(14000)))
+g("add", "-A"); [g("update-index", "--add", "--cacheinfo", f"160000,{X},src/{n}") for n in ("one", "two", "bad", "none")]; g("commit", "-qm", "modules", at=T0 + 200); g("push", "-q", url(R, "drew"), "modules")
+s, t = page(None, f"/{R}/src/branch/modules/src")[:2]
+is_("a folder with submodules", (200, True, True, False, False, 4), (s, f'href="https://example.org/a/one/commit/{X}"' in t, f'/drew/other/commit/{X}"' in t, "secret" in t, "javascript:alert" in t, t.count(">" + X[:10] + "<") + len(re.findall(r"</span>" + X[:10], t))))
+def beside(path):                            # => how long it took, and the longest that an ordinary page took meanwhile
+    out = []; a = time.time(); h = threading.Thread(target=lambda: out.append((page(None, path)[0], time.time() - a))); h.start(); worst = 0
+    while h.is_alive(): b = time.time(); page(None, "/" + R); worst = max(worst, time.time() - b); time.sleep(.05)
+    return out[0][0], out[0][1], worst
+for n, most in (("src/branch/modules/src/long.unknown", 3), ("src/branch/modules/src/long.txi", 6), ("blame/branch/modules/src/long.h", 9), ("blame/branch/modules/src/long.unknown", 9)):
+    s, took, worst = beside(f"/{R}/{n}"); print(f"  {n}: {took:.1f} s, others at most {worst:.1f} s"); is_(f"{n} comes in time, and others beside it", (200, True, True), (s, took < most, worst < 3))
 is_("the server lives", 200, page(None, "/" + R)[0])
 done()

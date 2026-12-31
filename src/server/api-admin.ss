@@ -69,7 +69,8 @@
              (let (columns (append (append-all (map (lambda (n) (if (given n) [n (given n)] [])) texts))
                                    (append-all (map (lambda (p) (let (v (given (car p) 'not)) (if (eq? v 'not) [] [(cdr p) (if v 1 0)]))) flags))
                                     (if most ["max_repo_creation" most] []) (if seen ["visibility" seen] [])))
-               (when (pair? columns) (apply set-account! u columns)))))))
+               (when (pair? columns) (apply set-account! u columns)))
+             (when (eq? #f (given "active" 'not)) (closed! u "admin"))))))   ; so the directory doesn't open it again
       (unless (string=? password "") (end-other-sessions! (row-id u) #f))
       (ok (user-for c (user-by-id (row-id u)))))))
 (define-account! "DELETE" ""

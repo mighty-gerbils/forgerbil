@@ -136,6 +136,24 @@ is_("the fork's code gets no secret, the target's does", (False, True), tuple(k 
 if "marked" in got: MJ = context(got["marked"])["token"]; is_("and its token only reads", True, api(MJ, "GET", f"repos/{A}") == 200 and api(MJ, "POST", f"repos/{A}/issues", {"title": "bad"}) in (401, 403, 404))
 is_("the run says so, and why", (True, False), tuple("Secrets were withheld from this run: KEY" in shown(last_run(f"r.workflow_id = '{x}.yml'").split("|")[0]) for x in ("marked", "aimed")))
 for t in got.values(): near.log(t["id"], 0, ["x"]); near.state(t["id"], 1, [(1, 0, 1)])
+# trust taken back: what was let through before asks anew when it begins again, whole or by one job (forkejo#78)
+def finish(): [(near.log(t["id"], 0, ["x"]), near.state(t["id"], 1, [(1, 0, 1)])) for _ in range(9) for t in near.fetch(9)]
+trusting = lambda how_: page("drew", f"/{A}/pulls/{n}/action-user-trust", {"trust": how_})[0] in (200, 303)
+fork_run = lambda where: db(f"SELECT id || ' ' || \"index\" FROM action_run WHERE is_fork_pull_request = 1 AND {where} ORDER BY id DESC LIMIT 1").split()
+once_let = fork_run("workflow_id = 'evil.yml' AND approved_by <> 0"); is_("always", True, trusting("always")); put("kim-all", "kim/kims", "trusted.txt", "x", branch="evil"); quiet(); trusted = fork_run("workflow_id = 'evil.yml' AND approved_by = 0 AND need_approval = 0"); is_("trusted, it begins at once", True, bool(trusted) and trusted != once_let); finish(); quiet()
+is_("revoked", True, trusting("revoke")); quiet(); finish()
+for (W, WI), name in ((once_let, "let once"), (trusted, "begun while trusted")):
+    for x in ("rerun", "jobs/0/rerun"):
+        page("drew", f"/{A}/actions/runs/{WI}/cancel", {}); page("drew", f"/{A}/actions/runs/{WI}/{x}", {}); quiet(); is_(f"{name}, {x} after revoke: it waits", "7|1|7", how()); is_(f"{name}, {x}: nobody gets it", [], near.fetch(9))
+    page("drew", f"/{A}/actions/runs/{WI}/cancel", {})
+# stopped before anybody let it run, the author trusted later, one job begun again: what needs it goes on too (forkejo#86)
+put("kim-all", "kim/kims", F + "two.yml", "on: pull_request\njobs: {build: {runs-on: docker, steps: [{run: build-two}]}, test: {runs-on: docker, needs: build, steps: [{run: test-two}]}}\n", new_branch="two"); c, t = api("kim-all", "POST", f"repos/{A}/pulls", {"title": "two", "head": "kim:two", "base": "main"}, False); is_("another pull request", 201, c); quiet(); two_n = json.loads(t)["number"]
+W, WI = fork_run("workflow_id = 'two.yml'"); page("drew", f"/{A}/actions/runs/{WI}/cancel", {}); quiet(); is_("stopped before anybody let it run", "3|0|3", how()); is_("trusted from the other one", True, trusting("always")); quiet(); finish(); quiet()
+steps = lambda got: sorted(x for t in got for x in ("build-two", "test-two") if x in text_of(t))
+text_of = lambda t: t["workflow_payload"].decode() if isinstance(t["workflow_payload"], bytes) else t["workflow_payload"]
+page("drew", f"/{A}/actions/runs/{WI}/jobs/0/rerun", {}); quiet(); got = near.fetch(9); is_("the first job begins", ["build-two"], steps(got)); [(near.log(t["id"], 0, ["x"]), near.state(t["id"], 1, [(1, 0, 1)])) for t in got]; quiet()
+got = near.fetch(9); is_("and then what needs it", ["test-two"], steps(got)); [(near.log(t["id"], 0, ["x"]), near.state(t["id"], 1, [(1, 0, 1)])) for t in got]; quiet()
+trusting("revoke"); api("all", "PATCH", f"repos/{A}/pulls/{two_n}", {"state": "closed"}); quiet(); finish(); quiet()
 # switched off is switched off for pull requests of others too
 page("drew", f"/{A}/actions/disable?workflow=aimed.yml", {}); before = db("SELECT count(*) FROM action_run WHERE workflow_id = 'aimed.yml'"); api("all", "DELETE", f"repos/{A}/issues/{n}/labels/{lid}"); api("all", "POST", f"repos/{A}/issues/{n}/labels", {"labels": [lid]}); quiet(); is_("a disabled workflow for pull_request_target stays off", before, db("SELECT count(*) FROM action_run WHERE workflow_id = 'aimed.yml'"))
 # a stranger's run names a group of the repository's: it neither stops nor holds up what is in it

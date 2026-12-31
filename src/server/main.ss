@@ -217,7 +217,7 @@
   (keeping/look-for-leftovers!)
   (let ((address (listening-at)) (log (console-log-sink)))
     (using (log : LogSink) (log.set-level! WARN))
-    (using (server (new-http-server (ServerConfig listen: [address] log: log max-request-line: 16384 max-headers: 65536
+    (using (server (new-http-server (ServerConfig listen: [address] backlog: 1024 log: log max-request-line: 16384 max-headers: 65536
                                                       request-timeout: hour response-timeout: hour idle-timeout: (IOTimeout 60)  ; for a whole request and a whole answer: a big push or clone over a slow line takes long. Who sends slowly on purpose is the proxy's to stop
                                                       mux: (ServerMux (make-one-handler (new-closure-handler handle))))) : Server)
       (look-again!) (keep-sessions!) (start-sending!) (start-mail!) (start-letters!) (start-oauth!) (start-incoming!) ; before the first request can want them

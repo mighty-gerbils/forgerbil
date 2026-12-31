@@ -2,7 +2,7 @@
 
 For Ober. Step by step, with a way back at every point.
 
-> **Only with v0.2.4 or newer**, best v0.3.2, and nothing older on PostgreSQL 15 or older: there v0.3.1 cannot create a repository. Older ones have holes that are closed since. v0.1.0 has faults that let a stranger bring the server down, and some that weaken branch protection. If that image is on the server, `podman load` of the new one takes its name.
+> **Only with v0.2.4 or newer**, best v0.3.3, and nothing older on PostgreSQL 15 or older: there v0.3.1 cannot create a repository. Older ones have holes that are closed since. v0.1.0 has faults that let a stranger bring the server down, and some that weaken branch protection. If that image is on the server, `podman load` of the new one takes its name.
 
 **What happens:** Forgejo stops, Forgerbil starts in its place, on the same database, the same repositories and the same `app.ini`, at the same ports. The proxy isn't touched. Addresses, accounts, passwords, tokens, SSH keys and the host key stay. Everybody signs in once more.
 
@@ -79,13 +79,13 @@ Stop here and ask Drew if:
 podman --version        # 4.4 or newer, for the service file in C2
 ```
 
-The image that passed all tests is a file of the [release v0.3.2](https://git.cons.io/mighty-gerbils/forgerbil/releases/tag/v0.3.2), for x86-64:
+The image that passed all tests is a file of the [release v0.3.3](https://git.cons.io/mighty-gerbils/forgerbil/releases/tag/v0.3.3), for x86-64:
 
 ```sh
-cd /root; U=https://git.cons.io/mighty-gerbils/forgerbil/releases/download/v0.3.2
-curl -fLO "$U/forgerbil-0.3.2-linux-amd64-image.tar.gz"; curl -fLO "$U/sha256sums.txt"
+cd /root; U=https://git.cons.io/mighty-gerbils/forgerbil/releases/download/v0.3.3
+curl -fLO "$U/forgerbil-0.3.3-linux-amd64-image.tar.gz"; curl -fLO "$U/sha256sums.txt"
 sha256sum --ignore-missing -c sha256sums.txt                       # the file: OK
-podman load < forgerbil-0.3.2-linux-amd64-image.tar.gz
+podman load < forgerbil-0.3.3-linux-amd64-image.tar.gz
 podman image exists localhost/forgerbil:latest && echo there
 ```
 
@@ -372,6 +372,7 @@ All well: tell people. Not well, and not quickly mended: part D. Deciding early 
 ### C6. The days after
 
 - Look at the log once a day: `journalctl -u forgerbil --since today | grep -A5 error`.
+- When pages become slow, look at the proxy's log: scrapers, most likely ([a rule against them](proxy.md#scrapers)).
 - Set up the backup: `podman exec forgerbil forgejo dump --type tar.zst --file -` ([backup.md](backup.md)), or `pg_dump -Fc` first, then `rsync` of `$DATA` and `EXTRA`, and `app.ini` with it (its `SECRET_KEY` is needed to read second factors and secrets). **Into a folder of its own, `/var/backups/forgerbil-daily` for example, never into `$KEEP`:** that is the way back.
 - Keep `$KEEP` (`echo` it) and Forgejo's service file for some weeks.
 - A new version: `podman load` the new image, `systemctl restart forgerbil`. Before that `podman tag localhost/forgerbil:latest localhost/forgerbil:before`, to have the old one.

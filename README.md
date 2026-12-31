@@ -16,7 +16,7 @@
 
 **A forge holds your work and the keys to publish it, so a hole goes before a feature here.**
 
-- **Others' holes are looked for in our own code.** Forgerbil does what Forgejo does, so it could make the same mistakes. All flaws published for Gitea, Forkejo and Forgejo were held against our code, 303 by December 27, 2026, and what we lacked is repaired. New ones are looked at before each release.
+- **Others' holes are looked for in our own code.** Forgerbil does what Forgejo does, so it could make the same mistakes. All flaws published for Gitea, Forkejo and Forgejo were held against our code, 328 by December 30, 2026, and what we lacked is repaired. New ones are looked at before each release.
 - **What must not work is tried.** More than 6,000 tries before each release do what an attacker would. Holes we close are added to them.
 - **Where Forgejo's way and the safe way differ, we take the safe one**, and [write down the difference](AGENTS.md#not-there-yet-and-what-differs).
 - **Strangers' data is limited** in size, number and time, and requests to other servers go only where they may.

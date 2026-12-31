@@ -120,7 +120,7 @@
 ;;; What a rule asks of a pull request before it is merged
 
 (def (granted-approvals rule issue-id)
-  (value (string-append "SELECT count(*) FROM review WHERE issue_id = ? AND type = 1 AND official = 1 AND dismissed = 0" (if (on? (hash-ref rule 'ignore_stale_approvals)) " AND stale = 0" "")) issue-id))
+  (value (string-append "SELECT count(*) FROM review WHERE issue_id = ? AND type = 1 AND official = 1 AND dismissed = 0" (if (or (on? (hash-ref rule 'ignore_stale_approvals)) (on? (hash-ref rule 'dismiss_stale_approvals))) " AND stale = 0" "")) issue-id))
 (def (enough-approvals? rule issue-id) (>= (granted-approvals rule issue-id) (or (hash-ref rule 'required_approvals) 0)))
 (def (rejected? rule issue-id) (and (on? (hash-ref rule 'block_on_rejected_reviews)) (value "SELECT id FROM review WHERE issue_id = ? AND type = 3 AND official = 1 AND dismissed = 0 LIMIT 1" issue-id) #t))
 (def (still-asked? rule issue-id) (and (on? (hash-ref rule 'block_on_official_review_requests)) (value "SELECT id FROM review WHERE issue_id = ? AND type = 4 AND official = 1 LIMIT 1" issue-id) #t))

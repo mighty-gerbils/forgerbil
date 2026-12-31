@@ -2,7 +2,7 @@
 ;;; Stricter than Forgejo: whoever may not see an organisation is told everywhere that it isn't there, also of its members and
 ;;; labels; a token for public things stays with public organisations, one for some repositories changes nothing here.
 (import "../text/lists" :std/net/http/server :std/string/misc "../text/patterns"
-        "../template/value" "settings" "helpers" "db" "model" "web" "issues" "orgs" "api" "api-objects" "api-read"
+        "../template/value" "settings" "helpers" "db" "model" "web" "issues" "orgs" (only-in "repo-changes" mark-shown-of!) "api" "api-objects" "api-read"
         (only-in "issue-sets" colour-of change-label! delete-label!) (only-in "issue-write" insert!) (only-in "invitations" by-invitation? invite! live?) (only-in "issue-forms" blank-text?) (only-in "api-write" nothing colour-asked label-fields))
 (export #t)
 
@@ -97,7 +97,8 @@
     (let* ((given (body c org-fields)) (seen (checked-org! given)) (kept (lambda (name) (or (given name) (text (hash-ref org (string->symbol name)))))))
       (unless (or (not seen) (eqv? seen 0) (eq? (call-only c) 'all)) (stop 403 "token scope is limited to public orgs"))
       (change (lambda ()
-                (change-org! org (kept "full_name") (kept "email") (kept "description") (kept "website") (kept "location") (or seen (hash-ref org 'visibility)) (given "repo_admin_change_team_access" (on? (hash-ref org 'repo_admin_change_team_access))))))
+                (change-org! org (kept "full_name") (kept "email") (kept "description") (kept "website") (kept "location") (or seen (hash-ref org 'visibility)) (given "repo_admin_change_team_access" (on? (hash-ref org 'repo_admin_change_team_access))))
+                (when (and seen (not (eqv? seen (or (hash-ref org 'visibility) 0)))) (hide-with-owner! (row-id org) seen) (mark-shown-of! (row-id org)))))
       (ok (org-json c (user-by-id (row-id org)))))))
 (define-org! "DELETE" "" (lambda (c org) (owner! c org) (change (lambda () (delete-org! org))) (forget-files! org) (nothing 204)))
 (define-org! "GET" "/repos"

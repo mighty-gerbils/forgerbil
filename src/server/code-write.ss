@@ -206,6 +206,8 @@
                 (when home? (git-text directory "symbolic-ref" "HEAD" (string-append "refs/heads/" to)))
                 (let (repo (repo-by-id id))   ; with its new default branch
                   (tell! u repo 'delete (string-append "refs/heads/" from)) (tell! u repo 'create (string-append "refs/heads/" to) here))
+                ;; a look at a pull request that was under way found no row under the old name any more
+                (after-commit! (lambda () (later (lambda () (look-at-pulls-for! (repo-by-id id) to)))))
                 #t))))))))))
 
 ;;; Tags

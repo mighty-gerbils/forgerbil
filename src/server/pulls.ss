@@ -22,8 +22,9 @@
   (let (head (and doer (not (agit? pr)) (repo-by-id (hash-ref pr 'head_repo_id)))) (and head (not (on? (hash-ref head 'is_archived))) (writes-branch? doer head (text (hash-ref pr 'head_branch))))))
 ;; may doer bring its branch up to date: => (values by merging, by rebasing)
 (def (may-update-pull? doer pr)
-  (let (head (repo-by-id (hash-ref pr 'head_repo_id)))
-    (if (not (and doer head (not (agit? pr)) (not (on? (hash-ref head 'is_archived))))) (values #f #f)
+  ;; updating copies the target's code into the head: only for who may read that code
+  (let ((head (repo-by-id (hash-ref pr 'head_repo_id))) (base (repo-by-id (hash-ref pr 'base_repo_id))))
+    (if (not (and doer head base (can? (mode-of doer (hash-ref base 'id)) base 1 1) (not (agit? pr)) (not (on? (hash-ref head 'is_archived))))) (values #f #f)
       (let-values (((merging? rebasing?) (may-update? doer head (text (hash-ref pr 'head_branch))))) (values merging? (and rebasing? (config-on? (unit-config head 3) 'AllowRebaseUpdate #t)))))))
 
 (def (head-ref pr) (string-append "refs/pull/" (number->string (hash-ref pr 'index)) "/head"))

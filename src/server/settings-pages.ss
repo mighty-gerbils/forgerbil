@@ -2,7 +2,7 @@
 ;;; a number in a form only finds what is theirs. What happens is in accounts.ss.
 ;;; Not here yet, so left out of the pages: renaming, pictures, GPG keys, deleting an account.
 (import "../text/lists" (only-in "package-rules" rules-page) (only-in "repositories" try-making) (only-in "choices" gravatar-off?) "adopt" (only-in "commits" first-of) :std/error :std/net/http/server :std/string/misc "../text/patterns"
-        "pictures" (only-in "oauth" oauth-on? apps-of app-object grants-of) "people-changes" (only-in "mirror-rows" go-duration) "../template/value" "settings" "locale" "helpers" "db" (only-in "quota" quota-on?) (only-in "storage-page" storage-overview!) "model" (only-in "gpg-keys" add-gpg-key! verify-gpg-key! delete-gpg-key! gpg-keys-of gpg-key-by) (only-in "signatures" gpg-key-object) "web" "page" "accounts" "mail" (only-in "issues" set-field!) (only-in "issue-write" id-of) (only-in "issue-sets" fault)
+        "pictures" (only-in "oauth" oauth-on? apps-of app-object grants-of) "people-changes" (only-in "repo-changes" mark-shown-of!) (only-in "mirror-rows" go-duration) "../template/value" "settings" "locale" "helpers" "db" (only-in "quota" quota-on?) (only-in "storage-page" storage-overview!) "model" (only-in "gpg-keys" add-gpg-key! verify-gpg-key! delete-gpg-key! gpg-keys-of gpg-key-by) (only-in "signatures" gpg-key-object) "web" "page" "accounts" "mail" (only-in "issues" set-field!) (only-in "issue-write" id-of) (only-in "issue-sets" fault)
         (only-in "issue-forms" go-to json-answer whole yes? longer? sign-in-first) (only-in "orgs" refusal? refusal-words unblock!))
 (export repos-named theirs small-repo whole-list repo-scopes bad adopted-or-why settings-page try-to mail-password-changed! define-page! define-post! define-pages-below! link-to told sent-on told-by-mail! wrong! themes)
 (def (bad text) (make-answer 400 '(("Content-Type" . "text/plain; charset=utf-8") ("X-Content-Type-Options" . "nosniff")) (string->utf8 text)))
@@ -69,7 +69,8 @@
        (else
         (in-transaction
          (lambda () (change-user! u "full_name" (of "full_name") "keep_email_private" (bit f "keep_email_private") "description" (of "biography") "pronouns" (of "pronouns") "website" (of "website") "location" (of "location") "visibility" seen
-                      "keep_activity_private" (bit f "keep_activity_private") "keep_pronouns_private" (bit f "keep_pronouns_private"))))
+                      "keep_activity_private" (bit f "keep_activity_private") "keep_pronouns_private" (bit f "keep_pronouns_private"))
+                    (unless (eqv? seen (or (hash-ref u 'visibility) 0)) (mark-shown-of! (id-of u)))))
         (told rq base "success" (words "settings.update_profile_success")))))))
 ;; => why not, or #f: then the account has the name
 (def (new-name! u name)

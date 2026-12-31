@@ -237,7 +237,7 @@
               (else
                (in-transaction (lambda ()
                                  (run! "UPDATE email_address SET is_activated = ? WHERE id = ?" (if up? 1 0) (id-of e))
-                                 (when first? (change-user! (user-by-id uid) "is_active" (if up? 1 0)))))
+                                 (when first? (set-account! (user-by-id uid) "is_active" (if up? 1 0)))))
                (flash! rq "info" (words "admin.emails.updated"))))
         (let (kept (filter-map (lambda (k) (let (v (string-trim (of k))) (and (not (string=? v "")) (string-append k "=" (query-escape v))))) '("is_activated" "is_primary" "q" "sort"))) (redirect (string-append "/admin/emails" (if (null? kept) "" "?") (joined kept "&"))))))))
 (def (remove-email! rq f)

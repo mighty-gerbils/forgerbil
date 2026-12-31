@@ -2,7 +2,7 @@
 ;;; dashboard and settings. What happens is in orgs.ss. Who may is decided here, in `with-org`: a **security boundary**.
 ;;; Not here yet, so left out of the menu of settings: packages, Actions, storage.
 (import "../text/lists" (only-in "action-settings" settings-of-actions make-actions-place) (only-in "packages" packages-on?) (only-in "package-rules" rules-page) (only-in "repositories" try-making) "invitations" (only-in "accounts" address?) (only-in "mail" mail-on?) :std/net/http/server :std/string/misc "../text/patterns" :std/crypto/digest
-        (only-in "pulls" ref-name?) "pictures" (only-in "funding" put-funding!) (only-in "people-changes" rename-account!) (only-in "oauth" oauth-on? apps-of app-object) (only-in "oauth-pages" apps-page! apps-post!) "../template/value" "settings" "locale" "helpers" "db" (only-in "quota" quota-on?) (only-in "storage-page" storage-overview!) "git" "model" "web" "page" "markup" (only-in "renderers" shown-as) "language" (only-in "code-index" index-on?) "activity" "orgs" (only-in "repo" text? lines-of) (only-in "accounts" words site? site-schemes)
+        (only-in "pulls" ref-name?) "pictures" (only-in "funding" put-funding!) (only-in "people-changes" rename-account!) (only-in "repo-changes" mark-shown-of!) (only-in "oauth" oauth-on? apps-of app-object) (only-in "oauth-pages" apps-page! apps-post!) "../template/value" "settings" "locale" "helpers" "db" (only-in "quota" quota-on?) (only-in "storage-page" storage-overview!) "git" "model" "web" "page" "markup" (only-in "renderers" shown-as) "language" (only-in "code-index" index-on?) "activity" "orgs" (only-in "repo" text? lines-of) (only-in "accounts" words site? site-schemes)
         (only-in "issues" set-field! label-object like unique append-map*) (only-in "issue-write" insert! id-of) (only-in "issue-forms" go-to json-answer whole yes? longer? sign-in-first) (only-in "issue-sets" fault colour-of change-label! delete-label! label-sets label-set)
         (only-in "settings-pages" try-to told sent-on wrong!) "hook-pages" (only-in "api" make-call found-page) (only-in "api-orgs" team-json) (only-in "api-objects" null))
 (export filters! list-params repos-found! usual-order orders order-asked show-profile! marked-text page-number size-of following?
@@ -409,7 +409,7 @@
        (lambda ()
          (change-org! r (of "full_name") email (of "description") site (of "location") seen (yes? (of "repo_admin_change_team_access")))
          (when (admin? (ctx-me o)) (run! "UPDATE user SET max_repo_creation = ? WHERE id = ?" (max -1 most) (id-of r)))
-         (unless (eqv? seen (or (hash-ref r 'visibility) 0)) (hide-with-owner! (id-of r) seen))))
+         (unless (eqv? seen (or (hash-ref r 'visibility) 0)) (hide-with-owner! (id-of r) seen) (mark-shown-of! (id-of r)))))
       (told rq (string-append "/org/" (path-escape (of "name")) "/settings") "success" (words "org.settings.update_setting_success"))))))
 (def (renamed! r name)                      ; => why not, or #f
   (with-catch (lambda (e) (if (refusal? e) (refusal-words e) (raise e))) (lambda () (try-making (lambda () (rename-account! r name #f) #f) (lambda (kind what) (string-append "Its folder couldn't be moved: " (go-text what)))))))

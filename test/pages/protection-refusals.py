@@ -157,6 +157,36 @@ n, c = opened("shut-plan"); later("looked at", "2", lambda: pull(n, "status")); 
 rules(rule_name="main", required_approvals=1, enable_approvals_whitelist=True, approvals_whitelist_username=["drew"], apply_to_admins=True); db("UPDATE protected_branch SET enable_approvals_whitelist = 1, approvals_whitelist_user_i_ds = '[1]'", True); git("fetch", "-q"); push("drew", "origin/main:refs/heads/free")
 git("reset", "-q", "--hard", "origin/main"); commit("aimed.txt", "1\n"); push("drew", "HEAD:refs/heads/aimed"); st, b = api("all", "POST", A + "pulls", {"head": "aimed", "base": "free", "title": "aimed"}, False); n = json.loads(b)["number"]; is_("robin's word counts there", 200, approve("robin-all", n)); official = lambda: db(f"SELECT official FROM review WHERE type = 1 AND issue_id = {issue(n)}"); is_("it does", "1", official())
 is_("now for main", 201, api("all", "PATCH", f"{A}pulls/{n}", {"base": "main"})); is_("where it doesn't", "0", official()); later("looked at", "2", lambda: pull(n, "status")); is_("so it lacks one", 405, into(n)); is_("back", 201, api("all", "PATCH", f"{A}pulls/{n}", {"base": "free"})); is_("there it does", "1", official())
+# dismissing stale approvals: one sent afterwards for an older commit, as from a page opened before the push, doesn't count, restored neither
+rules(**only_drew, required_approvals=1, apply_to_admins=True, dismiss_stale_approvals=True)
+approvals = lambda n: db(f"SELECT stale, dismissed FROM review WHERE type = 1 AND issue_id = {issue(n)} ORDER BY id")
+n, old = opened("late-approval"); c = more("late-approval"); later("its head", c, lambda: head(n)); later("looked at", "2", lambda: pull(n, "status"))
+st, b = api("all", "POST", f"{A}pulls/{n}/reviews", {"event": "APPROVED", "body": "ok", "commit_id": old}, False); is_("approved the old commit", 200, st); rv = json.loads(b)["id"]
+is_("it is stale", "1|0", approvals(n)); is_("not on a late approval of an old commit", 405, into(n))
+is_("dismissed", 200, api("all", "POST", f"{A}pulls/{n}/reviews/{rv}/dismissals", {"message": "old"})); is_("restored", 200, api("all", "POST", f"{A}pulls/{n}/reviews/{rv}/undismissals")); is_("it is still stale", "1|0", approvals(n)); is_("nor on a restored one", 405, into(n))
+is_("approved anew", 200, approve("all", n)); is_("that one counts", 200, into(n))
+# another target brings commits nobody has seen: approvals are stale from then on, also after a force push back to what was approved
+for how in ("dismiss_stale_approvals", "ignore_stale_approvals"):
+    rules(**only_drew, required_approvals=1, apply_to_admins=True, **{how: True}); aim, b = "stage-" + how[:7], "retarget-" + how[:7]
+    git("fetch", "-q"); git("reset", "-q", "--hard", "origin/main"); commit(f"{aim}.txt", "unseen\n"); is_("a branch with more", 0, push("drew", f"HEAD:refs/heads/{aim}").returncode)
+    n, c = opened(b, aim, "origin/" + aim); later("looked at", "2", lambda: pull(n, "status")); is_("approved", 200, approve("all", n)); is_("it counts there", "0|0", approvals(n))
+    is_("now for main", 201, api("all", "PATCH", f"{A}pulls/{n}", {"base": "main"})); is_(how + ": stale for another target", "1|0", approvals(n)); later("looked at", "2", lambda: pull(n, "status")); is_(how + ": not on an approval for another target", 405, into(n))
+    d = more(b); later("its head", d, lambda: head(n)); is_("back to what was approved", 0, push("robin", "-f", f"{c}:refs/heads/{b}").returncode); later("its head is back", c, lambda: head(n)); time.sleep(1)
+    is_(how + ": a force push back doesn't bring it back", "1|1" if how[0] == "d" else "1|0", approvals(n)); later("looked at", "2", lambda: pull(n, "status")); is_(how + ": still not", 405, into(n))
+    is_("approved anew", 200, approve("all", n)); is_(how + ": that one counts", 200, into(n))
+# nor does a review begun before the target changed and sent as an approval afterwards
+rules(**only_drew, required_approvals=1, apply_to_admins=True, ignore_stale_approvals=True); aim, b = "stage-begun", "retarget-begun"
+git("fetch", "-q"); git("reset", "-q", "--hard", "origin/main"); commit(f"{aim}.txt", "unseen\n"); is_("a branch with more", 0, push("drew", f"HEAD:refs/heads/{aim}").returncode)
+n, _ = opened(b, aim, "origin/" + aim); later("looked at", "2", lambda: pull(n, "status"))
+st, t = api("all", "POST", f"{A}pulls/{n}/reviews", {"event": "PENDING", "body": "begun", "comments": [{"path": f"{b}.txt", "new_position": 1, "body": "first"}]}, False); is_("a review begun", 200, st); rv = json.loads(t)["id"]
+is_("then for main", 201, api("all", "PATCH", f"{A}pulls/{n}", {"base": "main"})); is_("sent as an approval", 200, api("all", "POST", f"{A}pulls/{n}/reviews/{rv}", {"event": "APPROVED"}))
+is_("begun for another target: stale", "1|0", approvals(n)); later("looked at", "2", lambda: pull(n, "status")); is_("not on a review begun for another target", 405, into(n))
+is_("approved anew", 200, approve("all", n)); is_("that one counts", 200, into(n))
+# a merge planned for one target isn't carried out into another
+db("DELETE FROM protected_branch", True); git("fetch", "-q"); is_("a target", 0, push("drew", "origin/main:refs/heads/aim-plan").returncode)
+rules(**only_drew, enable_status_check=True, status_check_contexts=["ci"], apply_to_admins=True); is_("and for the other", 201, api("all", "POST", A + "branch_protections", {**only_drew, "rule_name": "aim-plan", "enable_push": True, "enable_status_check": True, "status_check_contexts": ["ci"], "apply_to_admins": True}))
+n, c = opened("moved-plan", "aim-plan"); later("looked at", "2", lambda: pull(n, "status")); is_("planned", 201, into(n, merge_when_checks_succeed=True)); is_("it is", "1", plan(n))
+is_("aimed at main", 201, api("all", "PATCH", f"{A}pulls/{n}", {"base": "main"})); is_("which ends the plan", "0", plan(n)); is_("a check says yes", 201, green(c)); time.sleep(2); is_("not merged into the new target", "0", pull(n, "has_merged"))
 rules(rule_name="kept-2")
 # a branch is renamed while it becomes the default one: whoever is first, the default branch is one that is there, for the database and for git
 home = lambda: [db("SELECT default_branch FROM repository WHERE id = 5"), subprocess.run(["podman", "unshare", "git", "-c", "safe.directory=*", "-C", bare, "symbolic-ref", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()]; push("drew", "origin/main:refs/heads/turn-0"); time.sleep(1)
